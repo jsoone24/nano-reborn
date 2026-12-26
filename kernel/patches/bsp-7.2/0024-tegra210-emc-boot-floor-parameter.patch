@@ -1,0 +1,45 @@
+--- a/drivers/memory/tegra/tegra210-emc-core.c
++++ b/drivers/memory/tegra/tegra210-emc-core.c
+@@ -1832,6 +1832,14 @@ static int tegra210_emc_validate_timings(struct tegra210_emc *emc,
+ static unsigned int tegra210_emc_max_khz = 204000;
+ module_param_named(max_khz, tegra210_emc_max_khz, uint, 0444);
+ MODULE_PARM_DESC(max_khz, "highest EMC rate offered from L4T-format tables (kHz)");
++/*
++ * Boot-time EMC floor (BSP 0024): 0 keeps the boot rate; otherwise an offered
++ * rate (kHz) applied as the clock's minimum after probe, exactly as a write to
++ * debugfs emc/min_rate.
++ */
++static unsigned int tegra210_emc_floor_khz;
++module_param_named(floor_khz, tegra210_emc_floor_khz, uint, 0444);
++MODULE_PARM_DESC(floor_khz, "EMC minimum rate applied at probe (kHz, 0: none)");
+ 
+ static int tegra210_emc_probe(struct platform_device *pdev)
+ {
+@@ -2027,6 +2035,27 @@ static int tegra210_emc_probe(struct platform_device *pdev)
+ 
+ 	tegra210_emc_debugfs_init(emc);
+ 
++	if (tegra210_emc_floor_khz) {
++		unsigned long floor = tegra210_emc_floor_khz * 1000UL;
++
++		for (i = 0; i < emc->provider.num_configs; i++)
++			if (emc->provider.configs[i].rate == floor)
++				break;
++		if (i == emc->provider.num_configs) {
++			dev_warn(emc->dev, "floor_khz %u is not an offered rate\n",
++				 tegra210_emc_floor_khz);
++		} else {
++			err = clk_set_min_rate(emc->clk, floor);
++			if (err < 0)
++				dev_err(emc->dev, "floor_khz %u: %d\n",
++					tegra210_emc_floor_khz, err);
++			else
++				emc->debugfs.min_rate = floor;
++			dev_info(emc->dev, "EMC floor %u kHz: rate %lu Hz\n",
++				 tegra210_emc_floor_khz, clk_get_rate(emc->clk));
++		}
++	}
++
+ 	cd = devm_thermal_of_child_cooling_device_register(emc->dev, np, "emc", emc,
+ 							   &tegra210_emc_cd_ops);
+ 	if (IS_ERR(cd)) {

@@ -1,0 +1,214 @@
+--- a/drivers/soc/tegra/Kconfig
++++ b/drivers/soc/tegra/Kconfig
+@@ -177,6 +177,16 @@
+ 	select PM_GENERIC_DOMAINS
+ 	select REGMAP
+ 
++config TEGRA210_VPR_PROTECT
++	bool "Tegra210 fixed video protection region (VPR) protector"
++	depends on ARCH_TEGRA_210_SOC && ARM64 && HAVE_ARM_SMCCC
++	help
++	  Scrubs a fixed no-map "nvidia,tegra210-vpr-fixed" reserved region and, with
++	  tegra210_vpr.protect=1, asks the secure monitor (TE_SMC_PROGRAM_VPR)
++	  to program the memory-controller video protection range before the
++	  GPU leaves reset. Consumers (nvmap VPR heap, nvgpu secure buffer) are
++	  enabled separately.
++
+ config SOC_TEGRA20_VOLTAGE_COUPLER
+ 	bool "Voltage scaling support for Tegra20 SoCs"
+ 	depends on ARCH_TEGRA_2x_SOC || COMPILE_TEST
+--- a/drivers/soc/tegra/Makefile
++++ b/drivers/soc/tegra/Makefile
+@@ -5,6 +5,7 @@
+ obj-y += common.o
+ obj-$(CONFIG_SOC_TEGRA_FLOWCTRL) += flowctrl.o
+ obj-$(CONFIG_SOC_TEGRA_PMC) += pmc.o
++obj-$(CONFIG_TEGRA210_VPR_PROTECT) += tegra210-vpr.o
+ obj-$(CONFIG_SOC_TEGRA20_VOLTAGE_COUPLER) += regulators-tegra20.o
+ obj-$(CONFIG_SOC_TEGRA30_VOLTAGE_COUPLER) += regulators-tegra30.o
+ obj-$(CONFIG_ARCH_TEGRA_186_SOC) += ari-tegra186.o
+--- /dev/null
++++ b/drivers/soc/tegra/tegra210-vpr.c
+@@ -0,0 +1,162 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Tegra210 fixed Video Protection Region (VPR) protector - first end-to-end
++ * VPR step for the p3450 Nano on a maintained kernel.
++ *
++ * L4T R32 (tegra_vpr.c) programs the memory-controller video-protect range
++ * through the secure monitor with TE_SMC_PROGRAM_VPR (0x82000003, x1 = base,
++ * x2 = size in bytes). TF-A (tegra_sip_calls.c, memctrl_v1.c) refuses a base or
++ * size not aligned to 1 MiB and refuses while the GPU is out of reset. This
++ * driver does that for one fixed, no-map reserved region. The node uses its own
++ * compatible "nvidia,tegra210-vpr-fixed": a plain "nvidia,vpr-carveout" node
++ * would be claimed by nvmap's reserved-memory hook, and nvmap probe (legacy
++ * VPR init) then fails with -EOPNOTSUPP while protected-heap admission is
++ * refused, taking /dev/nvmap down. Steps:
++ *
++ *   1. scrub the region through a temporary write-combined mapping,
++ *   2. issue the SMC once (boot parameter tegra210_vpr.protect=1, default 0),
++ *      before nvgpu.ko is loaded, so the GPU is still held in reset,
++ *   3. never map the region again; publish base/size/result in debugfs.
++ *
++ * It does not create an nvmap heap and does not hand memory to nvgpu: those
++ * consumers are gated separately (nvmap VPR admission, nvgpu secure buffer).
++ * The debugfs "cpu_probe" write performs one CPU read of the first protected
++ * word as an MC protection test (expected: tegra-mc "VPR violation").
++ */
++#include <linux/arm-smccc.h>
++#include <linux/debugfs.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/printk.h>
++#include <linux/seq_file.h>
++#include <linux/sizes.h>
++
++#include <soc/tegra/tegra210-vpr.h>
++
++#define TE_SMC_PROGRAM_VPR	0x82000003
++
++static bool protect;
++module_param(protect, bool, 0444);
++MODULE_PARM_DESC(protect, "program the MC video-protect range at boot (default 0)");
++
++static struct {
++	phys_addr_t base;
++	phys_addr_t size;
++	bool found;
++	bool scrubbed;
++	bool protected;
++	long smc_result;
++} vpr;
++
++static int tegra210_vpr_info_show(struct seq_file *s, void *unused)
++{
++	seq_printf(s, "found %d base %pa size %pa scrubbed %d protect_param %d protected %d smc_result %ld\n",
++		   vpr.found, &vpr.base, &vpr.size, vpr.scrubbed, protect,
++		   vpr.protected, vpr.smc_result);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(tegra210_vpr_info);
++
++static ssize_t tegra210_vpr_cpu_probe_write(struct file *file,
++					    const char __user *buf,
++					    size_t count, loff_t *ppos)
++{
++	void *p;
++	u32 value;
++
++	if (!vpr.protected)
++		return -ENODEV;
++
++	p = memremap(vpr.base, PAGE_SIZE, MEMREMAP_WC);
++	if (!p)
++		return -ENOMEM;
++	value = READ_ONCE(*(u32 *)p);
++	memunmap(p);
++	pr_info("tegra210-vpr: CPU probe read %#x at %pa (expect tegra-mc VPR violation)\n",
++		value, &vpr.base);
++	return count;
++}
++
++static const struct file_operations tegra210_vpr_cpu_probe_fops = {
++	.owner = THIS_MODULE,
++	.write = tegra210_vpr_cpu_probe_write,
++};
++
++static int __init tegra210_vpr_init(void)
++{
++	struct device_node *np;
++	struct reserved_mem *rmem;
++	struct arm_smccc_res res;
++	struct dentry *dir;
++	void *p;
++
++	if (!of_machine_is_compatible("nvidia,tegra210"))
++		return 0;
++
++	np = of_find_compatible_node(NULL, NULL, "nvidia,tegra210-vpr-fixed");
++	if (!np)
++		return 0;
++	rmem = of_reserved_mem_lookup(np);
++	if (!rmem || !of_property_present(np, "no-map") ||
++	    of_property_present(np, "reusable")) {
++		pr_err("tegra210-vpr: need a no-map, non-reusable reserved region\n");
++		of_node_put(np);
++		return -EINVAL;
++	}
++	of_node_put(np);
++
++	vpr.base = rmem->base;
++	vpr.size = rmem->size;
++	vpr.found = true;
++
++	dir = debugfs_create_dir("tegra210-vpr", NULL);
++	debugfs_create_file("info", 0444, dir, NULL, &tegra210_vpr_info_fops);
++	debugfs_create_file("cpu_probe", 0200, dir, NULL,
++			    &tegra210_vpr_cpu_probe_fops);
++
++	if (!IS_ALIGNED(vpr.base, SZ_1M) || !IS_ALIGNED(vpr.size, SZ_1M) ||
++	    upper_32_bits(vpr.base + vpr.size - 1)) {
++		pr_err("tegra210-vpr: %pa+%pa is not 1 MiB aligned below 4 GiB\n",
++		       &vpr.base, &vpr.size);
++		return -EINVAL;
++	}
++
++	/* Scrub before protection; the CPU must never touch it afterwards. */
++	p = memremap(vpr.base, vpr.size, MEMREMAP_WC);
++	if (!p)
++		return -ENOMEM;
++	memset(p, 0, vpr.size);
++	wmb();
++	memunmap(p);
++	vpr.scrubbed = true;
++
++	if (!protect) {
++		pr_info("tegra210-vpr: %pa+%pa reserved and scrubbed, not protected (tegra210_vpr.protect=0)\n",
++			&vpr.base, &vpr.size);
++		return 0;
++	}
++
++	arm_smccc_smc(TE_SMC_PROGRAM_VPR, vpr.base, vpr.size, 0, 0, 0, 0, 0,
++		      &res);
++	vpr.smc_result = (long)res.a0;
++	vpr.protected = res.a0 == 0;
++	pr_info("tegra210-vpr: TE_SMC_PROGRAM_VPR %pa+%pa -> %ld (%s)\n",
++		&vpr.base, &vpr.size, vpr.smc_result,
++		vpr.protected ? "protected" : "NOT protected");
++	return 0;
++}
++late_initcall_sync(tegra210_vpr_init);
++
++/* Read-only accessor for later consumers (nvmap admission, nvgpu). */
++bool tegra210_vpr_get(phys_addr_t *base, phys_addr_t *size)
++{
++	if (!vpr.protected)
++		return false;
++	*base = vpr.base;
++	*size = vpr.size;
++	return true;
++}
++EXPORT_SYMBOL_GPL(tegra210_vpr_get);
+--- /dev/null
++++ b/include/soc/tegra/tegra210-vpr.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __SOC_TEGRA_TEGRA210_VPR_H__
++#define __SOC_TEGRA_TEGRA210_VPR_H__
++
++#include <linux/types.h>
++
++#if IS_ENABLED(CONFIG_TEGRA210_VPR_PROTECT)
++/* true only after the secure monitor accepted the fixed VPR range */
++bool tegra210_vpr_get(phys_addr_t *base, phys_addr_t *size);
++#else
++static inline bool tegra210_vpr_get(phys_addr_t *base, phys_addr_t *size)
++{
++	return false;
++}
++#endif
++
++#endif

@@ -1,0 +1,52 @@
+Revert BSP 0044 "watchdog core: no kernel keepalive during restart"
+
+0044 stopped the watchdog core worker from pinging any watchdog while
+system_state is HALT/POWER_OFF/RESTART, on the premise that the worker kept
+the restart hang alive. That premise does not hold:
+
+- After systemd-shutdown closes the device without the magic character the
+  watchdog stays active, and watchdog_need_worker() is false for an active
+  watchdog whose timeout does not exceed max_hw_heartbeat_ms (tegra_wdt
+  128 s <= 255 s; max77620 128 s <= 128 s), so no worker pings it anyway.
+- Where the worker does ping for a longer timeout, watchdog_worker_should_
+  ping() already stops at last_keepalive + timeout, i.e. the userspace
+  deadline is honoured upstream.
+
+The change altered core semantics for every watchdog driver without an
+effect on this board. The restart hang is handled by BSP 0102.
+
+--- a/drivers/watchdog/watchdog_dev.c
++++ b/drivers/watchdog/watchdog_dev.c
+@@ -201,20 +201,6 @@ static int watchdog_ping(struct watchdog_device *wdd)
+ 	return __watchdog_ping(wdd);
+ }
+ 
+-/*
+- * Once the kernel is restarting, halting or powering off, userspace can no
+- * longer feed the watchdog, and the reboot/poweroff path is expected to finish
+- * well within the timeout. Kernel keepalive pings from here on would only keep
+- * a hung device_shutdown() alive forever: systemd-shutdown closes the device
+- * without the magic character ("watchdog did not stop!"), so the worker kept
+- * pinging and neither the T210 SoC nor the MAX77620 watchdog ever expired.
+- * watchdog.restart_keepalive=1 restores the previous behaviour.
+- */
+-static bool restart_keepalive;
+-module_param(restart_keepalive, bool, 0644);
+-MODULE_PARM_DESC(restart_keepalive,
+-	"Keep pinging hardware watchdogs from the kernel during restart/halt/power-off (default false)");
+-
+ static bool watchdog_worker_should_ping(struct watchdog_core_data *wd_data)
+ {
+ 	struct watchdog_device *wdd = wd_data->wdd;
+@@ -222,11 +208,6 @@ static bool watchdog_worker_should_ping(struct watchdog_core_data *wd_data)
+ 	if (!wdd)
+ 		return false;
+ 
+-	if (!READ_ONCE(restart_keepalive) &&
+-	    (system_state == SYSTEM_HALT || system_state == SYSTEM_POWER_OFF ||
+-	     system_state == SYSTEM_RESTART))
+-		return false;
+-
+ 	if (watchdog_active(wdd))
+ 		return true;
+ 

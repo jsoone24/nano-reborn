@@ -1,0 +1,25 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: [PATCH] gpu: nvgpu: mm_translation debugfs before the first power-on
+
+The mm HAL ops (get_default_big_page_size) are installed only at the first
+power-on, so reading gpu.0/mm_translation (added by 0059) before then called a
+NULL op. Report the big page sizes as unknown until the ops exist instead of
+powering the GPU from debugfs.
+
+--- a/drivers/gpu/nvgpu/os/linux/debug.c	2026-10-26 12:15:54.943398483 +0900
++++ b/drivers/gpu/nvgpu/os/linux/debug.c	2026-10-26 12:15:54.960776579 +0900
+@@ -235,8 +235,12 @@
+ 
+ 	seq_printf(s, "iommuable %d\n", nvgpu_iommuable(g));
+ 	seq_printf(s, "disable_bigpage %d\n", g->mm.disable_bigpage);
+-	seq_printf(s, "big_page_sizes 0x%x\n",
+-		   nvgpu_mm_get_available_big_page_sizes(g));
++	/* The mm HAL ops are installed at the first power-on. */
++	if (g->ops.mm.get_default_big_page_size)
++		seq_printf(s, "big_page_sizes 0x%x\n",
++			   nvgpu_mm_get_available_big_page_sizes(g));
++	else
++		seq_puts(s, "big_page_sizes unknown (gpu not powered on yet)\n");
+ 	seq_printf(s, "max_comptag_lines %u\n", gr->max_comptag_lines);
+ 	seq_printf(s, "comptag_lines_used %lu\n", used);
+ 	seq_printf(s, "compbit_backing_size %u\n", gr->compbit_backing_size);

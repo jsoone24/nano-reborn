@@ -1,0 +1,124 @@
+{
+  "scope": "Ubuntu packages for the initramfs, from the signed noble-updates index of the Ubuntu ports archive",
+  "signature": {
+    "inrelease_sha256": "6be6a99d2578d85b99269c9fded2cd4931606d100f56a030f6f763c266fe1a26",
+    "keyring_sha256": "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31"
+  },
+  "index": {
+    "path": "output/rootfs/noble-arm64/root/var/lib/apt/lists/ports.ubuntu.com_ubuntu-ports_dists_noble-updates_main_binary-arm64_Packages",
+    "sha256": "4cfa46e353fa717ae49356d2954a38ec717d385310f42ec8156099af0d161fc0",
+    "bytes": 7863492
+  },
+  "packages": [
+    {
+      "package": "busybox-initramfs",
+      "version": "1:1.36.1-6ubuntu3.1",
+      "architecture": "arm64",
+      "filename": "busybox-initramfs_1.36.1-6ubuntu3.1_arm64.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/b/busybox/busybox-initramfs_1.36.1-6ubuntu3.1_arm64.deb",
+      "bytes": 188458,
+      "sha256": "387aba213bb50c62f7cda383a3304ef2e65801672acb4d8346cbeb4c4186756b",
+      "depends": "libc6 (>= 2.38)",
+      "pre_depends": ""
+    },
+    {
+      "package": "cpio",
+      "version": "2.15+dfsg-1ubuntu2.1",
+      "architecture": "arm64",
+      "filename": "cpio_2.15+dfsg-1ubuntu2.1_arm64.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/c/cpio/cpio_2.15+dfsg-1ubuntu2.1_arm64.deb",
+      "bytes": 81806,
+      "sha256": "b7bdb020c1a804c6719662797f9e8eaef945a1717dfa129509f570522d7d636a",
+      "depends": "libc6 (>= 2.38)",
+      "pre_depends": ""
+    },
+    {
+      "package": "dhcpcd-base",
+      "version": "1:10.0.6-1ubuntu3.2",
+      "architecture": "arm64",
+      "filename": "dhcpcd-base_10.0.6-1ubuntu3.2_arm64.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/d/dhcpcd/dhcpcd-base_10.0.6-1ubuntu3.2_arm64.deb",
+      "bytes": 211624,
+      "sha256": "b3ed9726443489be1cb2949c986ffd70145af6ec5507e41742b52397beaf8a43",
+      "depends": "adduser, libc6 (>= 2.38), libssl3t64 (>= 3.0.0), libudev1 (>= 183)",
+      "pre_depends": ""
+    },
+    {
+      "package": "dracut-install",
+      "version": "060+5-1ubuntu3.4",
+      "architecture": "arm64",
+      "filename": "dracut-install_060+5-1ubuntu3.4_arm64.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/d/dracut/dracut-install_060+5-1ubuntu3.4_arm64.deb",
+      "bytes": 32432,
+      "sha256": "e1f59b9ef355a4436fa5bb06105b2a17b889bf5c4c4fcdc0046d5b67191e7f58",
+      "depends": "libc6 (>= 2.38), libkmod2 (>= 22~)",
+      "pre_depends": ""
+    },
+    {
+      "package": "initramfs-tools",
+      "version": "0.142ubuntu25.8",
+      "architecture": "all",
+      "filename": "initramfs-tools_0.142ubuntu25.8_all.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/i/initramfs-tools/initramfs-tools_0.142ubuntu25.8_all.deb",
+      "bytes": 9076,
+      "sha256": "3a75c03e5d409f4e266b3d908e3278a439a221d0576db55eab588cac9388cefe",
+      "depends": "initramfs-tools-core (= 0.142ubuntu25.8), linux-base",
+      "pre_depends": ""
+    },
+    {
+      "package": "initramfs-tools-bin",
+      "version": "0.142ubuntu25.8",
+      "architecture": "arm64",
+      "filename": "initramfs-tools-bin_0.142ubuntu25.8_arm64.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/i/initramfs-tools/initramfs-tools-bin_0.142ubuntu25.8_arm64.deb",
+      "bytes": 21488,
+      "sha256": "f965d18d0e1aaf6f0c6015e809d20b3a1acdd538d1e463765695601c9a2855a9",
+      "depends": "libc6 (>= 2.34), libgcc-s1 (>= 3.0), libudev1 (>= 183)",
+      "pre_depends": ""
+    },
+    {
+      "package": "initramfs-tools-core",
+      "version": "0.142ubuntu25.8",
+      "architecture": "all",
+      "filename": "initramfs-tools-core_0.142ubuntu25.8_all.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/i/initramfs-tools/initramfs-tools-core_0.142ubuntu25.8_all.deb",
+      "bytes": 50458,
+      "sha256": "1a26fed5136ae049e5abc33995ac362f7af26bd7470e6a49c596474da0c3e1b8",
+      "depends": "busybox-initramfs (>= 1:1.30.1-4ubuntu5~), dhcpcd-base, dracut-install, e2fsprogs, initramfs-tools-bin (= 0.142ubuntu25.8), klibc-utils (>= 2.0.4-8~), cpio (>= 2.12), kmod, udev, coreutils (>= 8.24), logsave | e2fsprogs (<< 1.45.3-1~)",
+      "pre_depends": ""
+    },
+    {
+      "package": "klibc-utils",
+      "version": "2.0.13-4ubuntu0.2",
+      "architecture": "arm64",
+      "filename": "klibc-utils_2.0.13-4ubuntu0.2_arm64.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/k/klibc/klibc-utils_2.0.13-4ubuntu0.2_arm64.deb",
+      "bytes": 114042,
+      "sha256": "bb2e4a43c448f4c20c1517f1195ee6021afc99e873d6141abca77416d0d3cd4b",
+      "depends": "libklibc (= 2.0.13-4ubuntu0.2)",
+      "pre_depends": ""
+    },
+    {
+      "package": "libklibc",
+      "version": "2.0.13-4ubuntu0.2",
+      "architecture": "arm64",
+      "filename": "libklibc_2.0.13-4ubuntu0.2_arm64.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/k/klibc/libklibc_2.0.13-4ubuntu0.2_arm64.deb",
+      "bytes": 51870,
+      "sha256": "c29e8544a3fb747770a29355e8b0c730c44af735ecceec49337beca9258c0856",
+      "depends": "",
+      "pre_depends": ""
+    },
+    {
+      "package": "linux-base",
+      "version": "4.5ubuntu9+24.04.2",
+      "architecture": "all",
+      "filename": "linux-base_4.5ubuntu9+24.04.2_all.deb",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/l/linux-base/linux-base_4.5ubuntu9+24.04.2_all.deb",
+      "bytes": 19622,
+      "sha256": "b6ea776f8a0b0ce788d8920b3d6a7843ac731ec12d41e6718da9294fdacff633",
+      "depends": "debconf (>= 0.5) | debconf-2.0",
+      "pre_depends": ""
+    }
+  ]
+}

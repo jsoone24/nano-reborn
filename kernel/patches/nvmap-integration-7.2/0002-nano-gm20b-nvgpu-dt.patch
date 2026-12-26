@@ -1,0 +1,45 @@
+--- a/arch/arm64/boot/dts/nvidia/Makefile
++++ b/arch/arm64/boot/dts/nvidia/Makefile
+@@ -4,6 +4,7 @@
+ DTC_FLAGS_tegra210-p2371-2180 := -@
+ DTC_FLAGS_tegra210-p3450-0000 := -@
+ DTC_FLAGS_tegra210-p3450-0000-nvmap := -@
++DTC_FLAGS_tegra210-p3450-0000-nvgpu := -@
+ DTC_FLAGS_tegra210-p3541-0000 := -@
+ DTC_FLAGS_tegra186-p2771-0000 := -@
+ DTC_FLAGS_tegra186-p3509-0000+p3636-0001 := -@
+@@ -23,6 +24,7 @@
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2571.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvmap.dtb
++dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvgpu.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3541-0000.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-smaug.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2894-0050-a08.dtb
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Jetson Nano (p3450) with nvmap and the R32 nvgpu GM20B driver. The GPU
++ * node takes nvgpu's "nvidia,tegra210-gm20b" compatible (Nouveau binds
++ * "nvidia,gm20b") and adds the clocks and resets nvgpu's T210 platform glue
++ * uses: EMC floor ("emc"), fuse clock ("fuse") and the MC GPU hot-reset
++ * ("mc", L4T tegra_mc_flush). vdd-supply comes from the p3450 board file.
++ */
++#include <dt-bindings/memory/tegra210-mc.h>
++#include "tegra210-p3450-0000-nvmap.dts"
++
++/ {
++	gpu@57000000 {
++		compatible = "nvidia,tegra210-gm20b";
++		clocks = <&tegra_car TEGRA210_CLK_GPU>,
++			 <&tegra_car TEGRA210_CLK_PLL_P_OUT5>,
++			 <&tegra_car TEGRA210_CLK_PLL_G_REF>,
++			 <&tegra_car TEGRA210_CLK_EMC>,
++			 <&tegra_car TEGRA210_CLK_FUSE>;
++		clock-names = "gpu", "pwr", "ref", "emc", "fuse";
++		resets = <&tegra_car 184>, <&mc TEGRA210_MC_RESET_GPU>;
++		reset-names = "gpu", "mc";
++	};
++};

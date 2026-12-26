@@ -1,0 +1,110 @@
+--- a/nvmap_vpr.c
++++ b/nvmap_vpr.c
+@@ -2,7 +2,12 @@
+ /* Typed supplier lifetime; hardware binding and resize policy are external. */
+ #include <linux/rwsem.h>
++#include <linux/atomic.h>
++#include <linux/wait.h>
+ #include "nvmap-vpr-floor-provider.h"
+ static DECLARE_RWSEM(nvmap_vpr_floor_access);
+ static struct nvmap_vpr_floor_provider *nvmap_vpr_floor_bound;
++static bool nvmap_vpr_floor_retiring;
++static atomic_t nvmap_vpr_supplier_live=ATOMIC_INIT(0);
++static DECLARE_WAIT_QUEUE_HEAD(nvmap_vpr_supplier_wait);
+ 
+ #include <linux/err.h>
+@@ -47,5 +52,5 @@
+  if(!provider||!provider->device||!provider->private||!provider->set_floor)return -EINVAL;
+  down_write(&nvmap_vpr_floor_access);
+- if(nvmap_vpr_floor_bound)error=-EBUSY;
++ if(nvmap_vpr_floor_bound||atomic_read(&nvmap_vpr_supplier_live))error=-EBUSY;
+  else if(!get_device(provider->device))error=-ENODEV;
+  else nvmap_vpr_floor_bound=provider;
+@@ -60,9 +65,41 @@
+  if(!nvmap_vpr_floor_bound)error=-ENOENT;
+  else if(nvmap_vpr_floor_bound!=provider)error=-EPERM;
+- else if(nvmap_vpr_supplier_busy(provider))error=-EBUSY;
++ else if(nvmap_vpr_floor_retiring||nvmap_vpr_supplier_busy(provider))error=-EBUSY;
+  else {nvmap_vpr_floor_bound=NULL;put_device(provider->device);}
+  up_write(&nvmap_vpr_floor_access);
+  return error;
+ }
++
++int nvmap_vpr_floor_retire(struct nvmap_vpr_floor_provider *provider)
++{
++ struct device *device;
++ int error=0;
++ if(!provider)return -EINVAL;
++ down_write(&nvmap_vpr_floor_access);
++ if(!nvmap_vpr_floor_bound)error=-ENOENT;
++ else if(nvmap_vpr_floor_bound!=provider)error=-EPERM;
++ else if(nvmap_vpr_floor_retiring)error=-EBUSY;
++ else nvmap_vpr_floor_retiring=true;
++ up_write(&nvmap_vpr_floor_access);
++ if(error)return error;
++ /* New admission is closed. Original consumers may still finish their
++  * callbacks and return owned resources while the provider stays alive.
++  * Do not hold the write semaphore across their release/drain.
++  * This wait is deliberately not a timeout/refusal: driver core cannot
++  * preserve managed state after a void.remove callback returns.
++  */
++ wait_event(nvmap_vpr_supplier_wait,
++            !atomic_read(&nvmap_vpr_supplier_live));
++ /* Reacquiring the writer also drains any earlier short callback. */
++ down_write(&nvmap_vpr_floor_access);
++ device=provider->device;
++ nvmap_vpr_floor_bound=NULL;
++ nvmap_vpr_floor_retiring=false;
++ up_write(&nvmap_vpr_floor_access);
++ /* Only the owned snapshot is accessed beyond publication retirement. */
++ put_device(device);
++ return 0;
++}
++
+ int nvmap_vpr_set_floor(struct device *device,size_t floor)
+ {
+@@ -74,4 +111,5 @@
+  if(!provider)error=-EPROBE_DEFER;
+  else if(provider->device!=device)error=-ENODEV;
++ else if(nvmap_vpr_floor_retiring)error=-ESHUTDOWN;
+  else if(!try_module_get(provider->owner))error=-ENODEV;
+  else {error=provider->set_floor(provider,floor);module_put(provider->owner);}
+@@ -94,4 +132,5 @@
+  else if(!provider)error=-EPROBE_DEFER;
+  else if(provider->device!=device)error=-ENODEV;
++ else if(nvmap_vpr_floor_retiring)error=-ESHUTDOWN;
+  else if(nvmap_vpr_supplier_token==U64_MAX)error=-EOVERFLOW;
+  else if(!try_module_get(provider->owner))error=-ENODEV;
+@@ -102,4 +141,5 @@
+   record->device=provider->device;record->owner=provider->owner;
+   record->token=++nvmap_vpr_supplier_token;
++   atomic_inc(&nvmap_vpr_supplier_live);
+   list_add_tail(&record->list,&nvmap_vpr_suppliers);
+   *consumer=(struct nvmap_vpr_supplier){.record=record,.token=record->token};
+@@ -121,5 +161,11 @@
+   * the already-owned device/module snapshots are used after detaching.
+   */
+- put_device(record->device);module_put(record->owner);kfree(record);return 0;
++ put_device(record->device);module_put(record->owner);kfree(record);
++ /* Keep retirement and replacement registration fenced until the owned
++  * module/device snapshots and record are actually released.
++  */
++ if(atomic_dec_and_test(&nvmap_vpr_supplier_live))
++  wake_up_all(&nvmap_vpr_supplier_wait);
++ return 0;
+ }
+ int nvmap_vpr_supplier_set_floor(struct nvmap_vpr_supplier *consumer,size_t floor)
+--- a/nvmap-vpr-floor-provider.h
++++ b/nvmap-vpr-floor-provider.h
+@@ -16,4 +16,11 @@
+ int nvmap_vpr_floor_register(struct nvmap_vpr_floor_provider *);
+ int nvmap_vpr_floor_unregister(struct nvmap_vpr_floor_provider *);
++/* Blocking, nonrecursive publication closure plus callback/consumer/ref drain.
++ * The caller keeps provider/private state alive and usable until success.
++ * Existing consumers must have an independent path to return their resources;
++ * a live consumer cannot retire its own provider synchronously.
++ * Module/device references alone do not preserve devres-managed state.
++ */
++int nvmap_vpr_floor_retire(struct nvmap_vpr_floor_provider *);
+ int nvmap_vpr_set_floor(struct device *, size_t);
+ 

@@ -1,0 +1,134 @@
+Put the capture data of each frame on its buffer, for the EXIF block of photos.
+
+The source turns on the capture metadata of its Argus stream (IEGLOutputStreamSettings::setMetadataEnable) and reads
+ICaptureMetadata of each frame: exposure time, ISO value, gains, scene brightness and sensor timestamp. The camera's name
+is ICameraProperties::getModelName. jnr_capture_meta.h puts the values on the buffer as a custom meta. The images, the
+caps, the properties and the "GstBufferMetaData" of the element are not changed.
+
+The plugin information says BSD, the licence of the files, and names this build. The files are under the BSD licence
+with three clauses, and so is this patch.
+
+Apply it after examples/public_camera_source/0001-nvarguscamerasrc-end-with-an-error-when-the-service-stops.patch.
+
+--- a/gst-nvarguscamera/gstnvarguscamerasrc.cpp
++++ b/gst-nvarguscamera/gstnvarguscamerasrc.cpp
+@@ -46,6 +46,7 @@
+ 
+ #include <Argus/Argus.h>
+ #include <EGLStream/EGLStream.h>
++#include <EGLStream/ArgusCaptureMetadata.h>
+ #include <EGLStream/NV/ImageNativeBuffer.h>
+ #include <iostream>
+ #include <fstream>
+@@ -406,6 +407,27 @@
+   UniqueObj<CaptureSession> &m_session;
+ };
+ 
++/* What the public Argus interfaces say about the frame, for the EXIF block of a photo. */
++static void getCaptureData(const UniqueObj<Frame>& frame, const gchar *cameraName, struct jnr_capture *c)
++{
++  jnr_capture_init(c);
++  c->wall_us = g_get_real_time();
++  g_strlcpy(c->camera, cameraName, sizeof(c->camera));
++
++  const IArgusCaptureMetadata *iContainer = interface_cast<const IArgusCaptureMetadata>(frame);
++  if (!iContainer)
++    return;
++  const ICaptureMetadata *iMetadata = interface_cast<const ICaptureMetadata>(iContainer->getMetadata());
++  if (!iMetadata)
++    return;
++  c->sensor_ns = iMetadata->getSensorTimestamp();
++  c->exposure_ns = iMetadata->getSensorExposureTime();
++  c->iso = iMetadata->getSensorSensitivity();
++  c->analog_gain = iMetadata->getSensorAnalogGain();
++  c->isp_gain = iMetadata->getIspDigitalGain();
++  c->lux = iMetadata->getSceneLux();
++}
++
+ bool StreamConsumer::threadInitialize(GstNvArgusCameraSrc *src)
+ {
+   // Create the FrameConsumer.
+@@ -774,6 +796,7 @@
+ 
+       src->frameInfo->frameNum = iFrame->getNumber();
+       src->frameInfo->frameTime = iFrame->getTime();
++      getCaptureData(frame, src->cameraName, &src->frameInfo->capture);
+ 
+       g_mutex_lock (&src->argus_buffers_queue_lock);
+       g_queue_push_tail (src->argus_buffers, (src->frameInfo));
+@@ -869,6 +892,9 @@
+     ORIGINATE_ERROR("Invalid camera device specified %d specified, %d max index",
+                                       cameraIndex, static_cast<int32_t>(cameraDevices.size())-1);
+ 
++  const ICameraProperties *iModel = interface_cast<const ICameraProperties>(cameraDevices[cameraIndex]);
++  g_strlcpy(src->cameraName, iModel ? iModel->getModelName().c_str() : "", sizeof(src->cameraName));
++
+   // Create the capture session using the specified device.
+   captureSession.reset(iCameraProvider->createCaptureSession(cameraDevices[cameraIndex]));
+   ICaptureSession *iCaptureSession = interface_cast<ICaptureSession>(captureSession);
+@@ -906,6 +932,9 @@
+       else
+         iStreamSettings->setPixelFormat(PIXEL_FMT_YCbCr_420_888);
+       iStreamSettings->setResolution(streamSize);
++      // makes IArgusCaptureMetadata available on the frames; without it the photos have the time and the camera only
++      if (iStreamSettings->setMetadataEnable(true) != STATUS_OK)
++        GST_ARGUS_PRINT("No capture metadata on this stream\n");
+     }
+     if (src->streamSettings.get() == NULL)
+       ORIGINATE_ERROR("Failed to get streamSettings");
+@@ -2016,6 +2045,8 @@
+       goto done;
+     }
+ 
++    jnr_capture_meta_set (buffer, &consumerFrameInfo->capture);
++
+     if (src->bufApi == FALSE) {
+       GstMiniObject *miniobj = NULL;
+ 
+@@ -2780,6 +2811,7 @@
+    */
+   GST_DEBUG_CATEGORY_INIT (gst_nv_argus_camera_src_debug, "nvarguscamerasrc",
+     0, "nvarguscamerasrc");
++  jnr_capture_meta_register ();
+ 
+   return gst_element_register (nvarguscamerasrc, "nvarguscamerasrc", GST_RANK_PRIMARY,
+     GST_TYPE_NVARGUSCAMERASRC);
+@@ -2805,9 +2837,9 @@
+   "nVidia ARGUS Source Component",
+   nvarguscamerasrc_init,
+   "1.0.0",
+-  "Proprietary",
+-  "NvARGUSCameraSrc",
+-  "http://nvidia.com/"
++  "BSD",
++  "Nano Reborn build of gst-nvarguscamera",
++  "https://developer.nvidia.com/embedded/jetson-linux"
+ )
+ 
+ #ifdef __cplusplus
+--- a/gst-nvarguscamera/gstnvarguscamerasrc.hpp
++++ b/gst-nvarguscamera/gstnvarguscamerasrc.hpp
+@@ -37,6 +37,7 @@
+ #include "nvbuf_utils.h"
+ #include "gstnvarguscamera_utils.h"
+ #include "gstnvdsbufferpool.h"
++#include "jnr_capture_meta.h"
+ 
+ G_BEGIN_DECLS
+ 
+@@ -114,6 +115,7 @@
+   gint fd;
+   guint64 frameNum;
+   guint64 frameTime;
++  struct jnr_capture capture;
+ } NvArgusFrameInfo;
+ 
+ struct _GstNvArgusCameraSrc
+@@ -221,6 +223,7 @@
+   Argus::UniqueObj<Argus::OutputStreamSettings> streamSettings;
+   Argus::UniqueObj<Argus::Request> request;
+   NvArgusFrameInfo *frameInfo;
++  gchar cameraName[64];
+ };
+ 
+ struct _GstNvArgusCameraSrcClass

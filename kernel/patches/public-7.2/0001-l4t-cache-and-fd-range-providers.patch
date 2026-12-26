@@ -1,0 +1,217 @@
+--- a/arch/arm64/mm/Makefile
++++ b/arch/arm64/mm/Makefile
+@@ -3,6 +3,7 @@ obj-y				:= dma-mapping.o extable.o fault.o init.o \
+ 				   cache.o copypage.o flush.o \
+ 				   ioremap.o mmap.o pgd.o mem_encrypt.o mmu.o \
+ 				   context.o proc.o pageattr.o fixmap.o
++obj-y				+= l4t-cache.o l4t-providers.o
+ obj-$(CONFIG_ARM64_CONTPTE)	+= contpte.o
+ obj-$(CONFIG_HUGETLB_PAGE)	+= hugetlbpage.o
+ obj-$(CONFIG_PTDUMP)		+= ptdump.o
+--- /dev/null
++++ b/arch/arm64/mm/l4t-cache.S
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Set/way data-cache maintenance used by L4T R32 drivers, ported from the L4T
++ * Linux 4.9 arch/arm64/mm/cache.S. Copyright (C) 2001 Deep Blue Solutions Ltd.
++ * Copyright (C) 2012 ARM Ltd. Set/way operations act only on the caches of the
++ * executing CPU's hierarchy and are not coherent with other observers; L4T
++ * relies on them on Tegra210's single Cortex-A57 cluster without a system
++ * cache. The CCSIDR decoding assumes the 32-bit format (no FEAT_CCIDX), as on
++ * Cortex-A57.
++ *
++ * Corrupted registers: x0-x7, x9-x11
++ */
++
++#include <linux/linkage.h>
++#include <asm/assembler.h>
++
++.macro l4t_op_dcache_all op			// op=csw clean, op=cisw flush
++	cbz	x3, 5f				// if loc is 0, then no need to clean
++	mov	x10, #0				// start clean at cache level 0
++1:
++	add	x2, x10, x10, lsr #1		// work out 3x current cache level
++	lsr	x1, x0, x2			// extract cache type bits from clidr
++	and	x1, x1, #7			// mask of the bits for current cache only
++	cmp	x1, #2				// see what cache we have at this level
++	b.lt	4f				// skip if no cache, or just i-cache
++	save_and_disable_irq x9			// make CSSELR and CCSIDR access atomic
++	msr	csselr_el1, x10			// select current cache level in csselr
++	isb					// isb to sych the new cssr&csidr
++	mrs	x1, ccsidr_el1			// read the new ccsidr
++	restore_irq x9
++	and	x2, x1, #7			// extract the length of the cache lines
++	add	x2, x2, #4			// add 4 (line length offset)
++	mov	x4, #0x3ff
++	and	x4, x4, x1, lsr #3		// find maximum number on the way size
++	clz	w5, w4				// find bit position of way size increment
++	mov	x7, #0x7fff
++	and	x7, x7, x1, lsr #13		// extract max number of the index size
++2:
++	mov	x9, x4				// create working copy of max way size
++3:
++	lsl	x6, x9, x5
++	orr	x11, x10, x6			// factor way and cache number into x11
++	lsl	x6, x7, x2
++	orr	x11, x11, x6			// factor index number into x11
++	dc	\op, x11			// op=csw/cisw, clean/flush by set/way
++	subs	x9, x9, #1			// decrement the way
++	b.ge	3b
++	subs	x7, x7, #1			// decrement the index
++	b.ge	2b
++4:
++	add	x10, x10, #2			// increment cache number
++	cmp	x3, x10
++	b.gt	1b
++5:
++	mov	x10, #0				// switch back to cache level 0
++	msr	csselr_el1, x10			// select current cache level in csselr
++	dsb	sy
++	isb
++	ret
++.endm
++
++/* __flush_dcache_all(void *unused): clean+invalidate the whole D-cache. */
++SYM_FUNC_START(__flush_dcache_all)
++	dmb	sy				// ensure ordering with previous memory accesses
++	mrs	x0, clidr_el1			// read clidr
++	and	x3, x0, #0x7000000		// extract loc from clidr
++	lsr	x3, x3, #23			// left align loc bit field
++	l4t_op_dcache_all cisw
++SYM_FUNC_END(__flush_dcache_all)
++
++/* __clean_dcache_all(void *unused): clean the whole D-cache. */
++SYM_FUNC_START(__clean_dcache_all)
++	dmb	sy
++	mrs	x0, clidr_el1
++	and	x3, x0, #0x7000000
++	lsr	x3, x3, #23
++	l4t_op_dcache_all csw
++SYM_FUNC_END(__clean_dcache_all)
++
++/* __clean_dcache_louis(void *unused): clean to the LoUIS. */
++SYM_FUNC_START(__clean_dcache_louis)
++	dsb	sy
++	mrs	x0, clidr_el1
++	and	x3, x0, #0xe00000		// extract louis from clidr
++	lsr	x3, x3, #20			// left align louis bit field
++	l4t_op_dcache_all csw
++SYM_FUNC_END(__clean_dcache_louis)
+--- /dev/null
++++ b/arch/arm64/mm/l4t-providers.c
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * C-side L4T R32 providers: VA page clean and the Tegra whole-dcache
++ * entry points, as in L4T 4.9 arch/arm64/mm/flush.c and
++ * drivers/platform/tegra/tegra-mce.c (Tegra210 default branch).
++ */
++#include <linux/errno.h>
++#include <linux/export.h>
++#include <linux/mm.h>
++#include <linux/of.h>
++#include <linux/l4t-providers.h>
++#include <asm/cacheflush.h>
++
++void __clean_dcache_page(struct page *page)
++{
++	unsigned long start = (unsigned long)page_address(page);
++
++	dcache_clean_poc(start, start + PAGE_SIZE);
++}
++EXPORT_SYMBOL_GPL(__clean_dcache_page);
++
++EXPORT_SYMBOL_GPL(__flush_dcache_all);
++EXPORT_SYMBOL_GPL(__clean_dcache_all);
++EXPORT_SYMBOL_GPL(__clean_dcache_louis);
++
++/* T186/T194 used ROC/MCE firmware flushes that are not provided here. */
++static bool l4t_needs_firmware_cache_ops(void)
++{
++	return of_machine_is_compatible("nvidia,tegra186") ||
++	       of_machine_is_compatible("nvidia,tegra194");
++}
++
++int tegra_flush_dcache_all(void *unused)
++{
++	if (l4t_needs_firmware_cache_ops())
++		return -ENOTSUPP;
++	__flush_dcache_all(unused);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(tegra_flush_dcache_all);
++
++int tegra_clean_dcache_all(void *unused)
++{
++	if (l4t_needs_firmware_cache_ops())
++		return -ENOTSUPP;
++	__clean_dcache_all(unused);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(tegra_clean_dcache_all);
+--- a/fs/file.c
++++ b/fs/file.c
+@@ -24,6 +24,8 @@
+ #include <net/sock.h>
+ #include <linux/init_task.h>
+ 
++#include <linux/l4t-providers.h>
++
+ #include "internal.h"
+ 
+ static noinline bool __file_ref_put_badval(file_ref_t *ref, unsigned long cnt)
+@@ -622,6 +624,21 @@ int get_unused_fd_flags(unsigned flags)
+ }
+ EXPORT_SYMBOL(get_unused_fd_flags);
+ 
++/*
++ * L4T provider: allocate a free fd of the caller's own table within
++ * [start, sysctl_nr_open). Like the original, the bound is the global
++ * table limit rather than RLIMIT_NOFILE, so a start above the soft limit
++ * (nvmap's CONFIG_NVMAP_FD_START 0x400) remains usable.
++ */
++int tegra_alloc_fd(struct files_struct *files, unsigned int start,
++		   unsigned int flags)
++{
++	if (files != current->files)
++		return -EINVAL;
++	return alloc_fd(start, sysctl_nr_open, flags);
++}
++EXPORT_SYMBOL_GPL(tegra_alloc_fd);
++
+ static void __put_unused_fd(struct files_struct *files, unsigned int fd)
+ {
+ 	struct fdtable *fdt = files_fdtable(files);
+--- /dev/null
++++ b/include/linux/l4t-providers.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Kernel-side providers that L4T R32 drivers (nvmap) link against.
++ * Additive port of the Linux 4.9 L4T arch/arm64 and Tegra platform
++ * entry points; no upstream behaviour is changed.
++ */
++#ifndef _LINUX_L4T_PROVIDERS_H
++#define _LINUX_L4T_PROVIDERS_H
++
++struct files_struct;
++struct page;
++
++/* Whole data-cache maintenance by set/way on the calling CPU. */
++void __flush_dcache_all(void *unused);
++void __clean_dcache_all(void *unused);
++/* Clean by set/way to the Level of Unification Inner Shareable. */
++void __clean_dcache_louis(void *unused);
++/* Clean one lowmem page to the Point of Coherency by VA. */
++void __clean_dcache_page(struct page *page);
++
++/* Tegra whole-dcache entry points: 0, or -ENOTSUPP on SoCs whose
++ * L4T implementation needs a firmware/MCE provider (T186/T194). */
++int tegra_flush_dcache_all(void *unused);
++int tegra_clean_dcache_all(void *unused);
++
++int tegra_alloc_fd(struct files_struct *files, unsigned int start,
++		   unsigned int flags);
++
++#endif

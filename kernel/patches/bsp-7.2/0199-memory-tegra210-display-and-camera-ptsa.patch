@@ -1,0 +1,1133 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: memory: tegra: program the Tegra210 display and camera PTSA
+
+Upstream never programs the PTSA registers of the display, camera and RING1
+arbiters of the Tegra210 memory controller, so the display has no guaranteed
+share of the memory bandwidth and can run dry while the EMC runs at 204 MHz.
+The new module jnr_t210_disp_ptsa computes the values as the L4T R32 kernel
+does from the bandwidth that tegra-drm and tegra-video request, and holds the
+EMC at a high rate at boot until the activity monitor driver is bound. The
+comment at the top of the file describes the parameters.
+
+Subscribes to the notifier of 0160.
+
+---
+--- a/drivers/memory/tegra/Kconfig
++++ b/drivers/memory/tegra/Kconfig
+@@ -87,6 +87,16 @@ config TEGRA210_EMC_MAX_KHZ
+ 	  of the Nano LPDDR4 tables (the edition setting). The boot parameter
+ 	  still overrides it.
+ 
++config TEGRA210_DISP_PTSA
++	tristate "Tegra210 display and camera share of the memory bandwidth (PTSA)"
++	depends on ARCH_TEGRA_210_SOC && TEGRA210_EMC
++	help
++	  Programs the PTSA registers of the memory controller for the display
++	  heads and the camera input from the bandwidth that their drivers
++	  request, as the L4T R32 kernel does. Without it scanout can run dry
++	  while the EMC runs at its lowest rate. The module is called
++	  jnr_t210_disp_ptsa.
++
+ config TEGRA_EMC_COMMON
+ 	tristate
+ 
+--- a/drivers/memory/tegra/Makefile
++++ b/drivers/memory/tegra/Makefile
+@@ -22,6 +22,7 @@ obj-$(CONFIG_TEGRA114_EMC) += tegra114-e
+ obj-$(CONFIG_TEGRA124_EMC) += tegra124-emc.o
+ obj-$(CONFIG_TEGRA210_EMC_TABLE) += tegra210-emc-table.o
+ obj-$(CONFIG_TEGRA210_EMC) += tegra210-emc.o
++obj-$(CONFIG_TEGRA210_DISP_PTSA) += jnr_t210_disp_ptsa.o
+ obj-$(CONFIG_ARCH_TEGRA_186_SOC) += tegra186-emc.o
+ obj-$(CONFIG_ARCH_TEGRA_194_SOC) += tegra186-emc.o
+ obj-$(CONFIG_ARCH_TEGRA_234_SOC) += tegra186-emc.o
+--- /dev/null
++++ b/drivers/memory/tegra/jnr_t210_disp_ptsa.c
+@@ -0,0 +1,943 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * jnr_t210_disp_ptsa - Tegra210 display/VI PTSA (isochronous arbitration) as
++ * stock L4T R32 programs it, for the upstream 7.2.8 tegra-drm/tegra210-mc stack.
++ *
++ * Root cause: upstream tegra210-mc
++ * never programs the MC PTSA (priority tier snap arbiter) registers of the
++ * display rings (DIS, DISB), the VI ring (VE) or RING1, so the display gets no
++ * guaranteed in-band share of the DRAM bandwidth. At the 204 MHz EMC rate any
++ * concurrent non-isochronous traffic burst can then starve scanout until the
++ * ACTMON governor raises the EMC rate. R32 sets these registers from the head
++ * bandwidths in t21x_calc_disp_and_camera_ptsa() (tegra21x_la.c).
++ *
++ * This module reads the isochronous peak bandwidth that tegra-drm (and
++ * tegra-video, BSP 0084) already request per MC client through the
++ * interconnect framework (BSP 0067/0069 MC provider nodes), computes the R32
++ * DIS/DISB/VE/RING1 values with the R32 arithmetic (jnr_t210_ptsa_calc.h) and
++ * writes them. A poll re-evaluates every poll_ms: new head bandwidth, a new
++ * MPCORER/FTOP rate after an EMC rate change (RING1 includes them), and lost
++ * register contents (e.g. after SC7) are re-applied. enable=0 or unloading
++ * restores the register values found at the first apply.
++ *
++ * Nothing else is touched: latency allowance, grant decrement and the
++ * per-rate la_scale registers stay as the MC and the EMC tables set them. A
++ * read-only dump of the arbitration registers is in debugfs
++ * jnr_t210_disp_ptsa/regs.
++ *
++ * v2 candidates, all off by default so that the
++ * defaults behave exactly as v1:
++ *  ring1_mode=1  RING1 uses the largest MPCORER/FTOP rate fields seen so far
++ *                instead of the current ones. R32 recomputes RING1 only on a
++ *                display/camera bandwidth change (latency_allowance.c), so its
++ *                RING1 does not follow EMC switches either.
++ *  stock_init=1  also write the PTSA min/max of every other client, the RING2
++ *                rate and DIS_EXTRA_SNAP_LEVELS as R32 t21x_init_ptsa() and
++ *                program_ptsa() do (tegra21x_la.c). The MPCORER/FTOP rates,
++ *                PTSA_GRANT_DECREMENT and TIMING_CONTROL are never written:
++ *                the EMC table owns them per rate.
++ *  hold_iso_mbps a device PM QoS minimum-frequency request of hold_khz on the
++ *                ACTMON (devfreq parent) device while the display ISO peak
++ *                (DC + DCB) is at least this many MB/s; 0 = off.
++ *
++ * v4 icc_sync (kernel/modules/jnr_t210_disp_ptsa_v4, kernel BSP 0160), on by
++ * default where the kernel offers it:
++ *  icc_sync=1    re-evaluate synchronously when tegra-drm or tegra-video
++ *                changes a DC/DCB/VI interconnect request (the tegra210-mc
++ *                notifier, called before the EMC rate change and before the
++ *                modeset that needs it). The poll stays as the backstop for
++ *                MPCORER/FTOP changes and lost registers. If the module's
++ *                lock is busy (a poll is running), the poll is re-queued at
++ *                once instead. On a kernel without BSP 0160 nothing changes
++ *                (state shows icc_nb=0).
++ *
++ * v3 boot hold, on by default:
++ *  boot_hold=1   at load, if the ACTMON device has no bound driver yet
++ *                (tegra30-devfreq not probed), request boot_hold_khz of EMC
++ *                bandwidth through an interconnect path of the ACTMON device
++ *                (MPCORER -> EMC, non-isochronous, the same route as the
++ *                devfreq OPP bandwidth). Until tegra30-devfreq binds nothing
++ *                raises the EMC above its 204 MHz boot rate, and the boot-time
++ *                CPU/GPU/VI traffic then starves scanout even with PTSA
++ *                programmed. The request is dropped once the ACTMON driver has
++ *                been bound for boot_hold_grace_ms, after boot_hold_max_ms
++ *                from load, on boot_hold=0 or at unload; it is never taken
++ *                again. The EMC provider (tegra210-emc apply_rate) still
++ *                clamps the result to its max_rate (thermal/debugfs cap), and
++ *                dropping the request lets the provider lower the clock again
++ *                (a clock min-rate would not: the EMC clock is
++ *                CLK_GET_RATE_NOCACHE). A device PM QoS request (hold_iso_mbps)
++ *                cannot do this job: it only acts through a devfreq instance,
++ *                which does not exist yet in that window.
++ */
++#include <linux/debugfs.h>
++#include <linux/device.h>
++#include <linux/interconnect.h>
++#include <linux/interconnect-provider.h>
++#include <linux/io.h>
++#include <linux/jiffies.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/notifier.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/pm_qos.h>
++#include <linux/seq_file.h>
++#include <linux/workqueue.h>
++
++#include <dt-bindings/memory/tegra210-mc.h>
++#include <soc/tegra/mc.h>
++
++#include "jnr_t210_ptsa_calc.h"
++
++/* MC registers (mc-regs-t21x.h, R32.7.6) */
++#define MC_EMEM_ARB_CFG				0x90
++#define MC_EMEM_ARB_MISC0			0xd8
++#define MC_EMEM_ARB_RING1_THROTTLE		0xe0
++#define MC_TIMING_CONTROL			0xfc
++#define MC_DIS_EXTRA_SNAP_LEVELS		0x2ac
++#define MC_LATENCY_ALLOWANCE_DC_0		0x2e8
++#define MC_LATENCY_ALLOWANCE_DC_1		0x2ec
++#define MC_LATENCY_ALLOWANCE_DC_2		0x2f0
++#define MC_LATENCY_ALLOWANCE_DCB_0		0x2f4
++#define MC_LATENCY_ALLOWANCE_DCB_1		0x2f8
++#define MC_LATENCY_ALLOWANCE_DCB_2		0x2fc
++#define MC_LATENCY_ALLOWANCE_DC_3		0x3c8
++#define MC_DIS_PTSA_RATE			0x41c
++#define MC_DIS_PTSA_MIN				0x420
++#define MC_DIS_PTSA_MAX				0x424
++#define MC_DISB_PTSA_RATE			0x428
++#define MC_DISB_PTSA_MIN			0x42c
++#define MC_DISB_PTSA_MAX			0x430
++#define MC_VE_PTSA_RATE				0x434
++#define MC_VE_PTSA_MIN				0x438
++#define MC_VE_PTSA_MAX				0x43c
++#define MC_MLL_MPCORER_PTSA_RATE		0x44c
++#define MC_RING1_PTSA_RATE			0x47c
++#define MC_RING1_PTSA_MIN			0x480
++#define MC_RING1_PTSA_MAX			0x484
++#define MC_FTOP_PTSA_RATE			0x50c
++#define MC_SCALED_LA_DISPLAY0A			0x690
++#define MC_SCALED_LA_DISPLAY0AB			0x694
++#define MC_SCALED_LA_DISPLAY0B			0x698
++#define MC_SCALED_LA_DISPLAY0BB			0x69c
++#define MC_SCALED_LA_DISPLAY0C			0x6a0
++#define MC_SCALED_LA_DISPLAY0CB			0x6a4
++#define MC_PTSA_GRANT_DECREMENT			0x960
++/* other PTSA registers written by R32 program_ptsa() (mc-regs-t21x.h) */
++#define MC_RING2_PTSA_RATE			0x440
++#define MC_RING2_PTSA_MIN			0x444
++#define MC_RING2_PTSA_MAX			0x448
++#define MC_MLL_MPCORER_PTSA_MIN			0x450
++#define MC_MLL_MPCORER_PTSA_MAX			0x454
++#define MC_SMMU_SMMU_PTSA_RATE			0x458
++#define MC_SMMU_SMMU_PTSA_MIN			0x45c
++#define MC_SMMU_SMMU_PTSA_MAX			0x460
++#define MC_A9AVPPC_PTSA_MIN			0x48c
++#define MC_A9AVPPC_PTSA_MAX			0x490
++#define MC_VE2_PTSA_RATE			0x494
++#define MC_VE2_PTSA_MIN				0x498
++#define MC_VE2_PTSA_MAX				0x49c
++#define MC_ISP_PTSA_RATE			0x4a0
++#define MC_ISP_PTSA_MIN				0x4a4
++#define MC_ISP_PTSA_MAX				0x4a8
++#define MC_PCX_PTSA_MIN				0x4b0
++#define MC_PCX_PTSA_MAX				0x4b4
++#define MC_SAX_PTSA_MIN				0x4bc
++#define MC_SAX_PTSA_MAX				0x4c0
++#define MC_MSE_PTSA_MIN				0x4c8
++#define MC_MSE_PTSA_MAX				0x4cc
++#define MC_SD_PTSA_MIN				0x4d4
++#define MC_SD_PTSA_MAX				0x4d8
++#define MC_AHB_PTSA_MIN				0x4e0
++#define MC_AHB_PTSA_MAX				0x4e4
++#define MC_APB_PTSA_MIN				0x4ec
++#define MC_APB_PTSA_MAX				0x4f0
++#define MC_AVP_PTSA_MIN				0x4f8
++#define MC_AVP_PTSA_MAX				0x4fc
++#define MC_FTOP_PTSA_MIN			0x510
++#define MC_FTOP_PTSA_MAX			0x514
++#define MC_HOST_PTSA_MIN			0x51c
++#define MC_HOST_PTSA_MAX			0x520
++#define MC_USBX_PTSA_MIN			0x528
++#define MC_USBX_PTSA_MAX			0x52c
++#define MC_USBD_PTSA_MIN			0x534
++#define MC_USBD_PTSA_MAX			0x538
++#define MC_GK_PTSA_MIN				0x540
++#define MC_GK_PTSA_MAX				0x544
++#define MC_AUD_PTSA_MIN				0x54c
++#define MC_AUD_PTSA_MAX				0x550
++#define MC_VICPC_PTSA_MIN			0x558
++#define MC_VICPC_PTSA_MAX			0x55c
++
++#define PTSA_M(v)	((u32)(v) & JNR_PTSA_MINMAX_MASK)
++
++/* Registers this module writes, in write order (rings before RING1). */
++static const u32 ptsa_offs[] = {
++	MC_DIS_PTSA_MIN, MC_DIS_PTSA_MAX, MC_DIS_PTSA_RATE,
++	MC_DISB_PTSA_MIN, MC_DISB_PTSA_MAX, MC_DISB_PTSA_RATE,
++	MC_VE_PTSA_MIN, MC_VE_PTSA_MAX, MC_VE_PTSA_RATE,
++	MC_RING1_PTSA_MIN, MC_RING1_PTSA_MAX, MC_RING1_PTSA_RATE,
++};
++#define NUM_PTSA ARRAY_SIZE(ptsa_offs)
++
++/*
++ * stock_init=1: R32 t21x_init_ptsa() values for the clients this module does
++ * not compute, in program_ptsa() order (T210, not T210B01: VE2 -5/31). JPG and
++ * GK2 are initialised there but never written by program_ptsa(). The R32
++ * ve2/smmu/isp rates are zero (no camera ISO); RING2 rate is 12.
++ */
++static const struct {
++	u32 off, val, mask;
++} stock_regs[] = {
++#define MM(c, mn, mx) \
++	{ MC_##c##_PTSA_MIN, PTSA_M(mn), JNR_PTSA_MINMAX_MASK }, \
++	{ MC_##c##_PTSA_MAX, PTSA_M(mx), JNR_PTSA_MINMAX_MASK }
++#define RT(c, r) { MC_##c##_PTSA_RATE, (r), JNR_PTSA_RATE_MASK }
++	{ MC_DIS_EXTRA_SNAP_LEVELS, 0, 0xffffffff },
++	MM(VE2, -5, 31), RT(VE2, 0),
++	MM(RING2, -2, 0), RT(RING2, 12),
++	MM(MLL_MPCORER, -4, 4),
++	MM(SMMU_SMMU, 1, 1), RT(SMMU_SMMU, 0),
++	MM(ISP, -5, 31), RT(ISP, 0),
++	MM(A9AVPPC, -5, 16),
++	MM(AVP, -2, 0), MM(MSE, -2, 0), MM(GK, -2, 0), MM(VICPC, -2, 0),
++	MM(APB, -2, 0), MM(PCX, -2, 0), MM(HOST, -2, 0), MM(AHB, -2, 0),
++	MM(SAX, -2, 0), MM(AUD, -5, 31), MM(SD, -2, 0), MM(USBX, -2, 0),
++	MM(USBD, -2, 0), MM(FTOP, -2, 0),
++#undef MM
++#undef RT
++};
++#define NUM_STOCK ARRAY_SIZE(stock_regs)
++
++static const struct {
++	const char *name;
++	u32 off;
++} dump_regs[] = {
++#define R(x) { #x, x }
++	R(MC_EMEM_ARB_CFG), R(MC_EMEM_ARB_MISC0), R(MC_EMEM_ARB_RING1_THROTTLE),
++	R(MC_TIMING_CONTROL), R(MC_DIS_EXTRA_SNAP_LEVELS),
++	R(MC_LATENCY_ALLOWANCE_DC_0), R(MC_LATENCY_ALLOWANCE_DC_1),
++	R(MC_LATENCY_ALLOWANCE_DC_2), R(MC_LATENCY_ALLOWANCE_DC_3),
++	R(MC_LATENCY_ALLOWANCE_DCB_0), R(MC_LATENCY_ALLOWANCE_DCB_1),
++	R(MC_LATENCY_ALLOWANCE_DCB_2),
++	R(MC_SCALED_LA_DISPLAY0A), R(MC_SCALED_LA_DISPLAY0AB),
++	R(MC_SCALED_LA_DISPLAY0B), R(MC_SCALED_LA_DISPLAY0BB),
++	R(MC_SCALED_LA_DISPLAY0C), R(MC_SCALED_LA_DISPLAY0CB),
++	R(MC_PTSA_GRANT_DECREMENT),
++	R(MC_DIS_PTSA_RATE), R(MC_DIS_PTSA_MIN), R(MC_DIS_PTSA_MAX),
++	R(MC_DISB_PTSA_RATE), R(MC_DISB_PTSA_MIN), R(MC_DISB_PTSA_MAX),
++	R(MC_VE_PTSA_RATE), R(MC_VE_PTSA_MIN), R(MC_VE_PTSA_MAX),
++	R(MC_RING1_PTSA_RATE), R(MC_RING1_PTSA_MIN), R(MC_RING1_PTSA_MAX),
++	R(MC_MLL_MPCORER_PTSA_RATE), R(MC_FTOP_PTSA_RATE),
++	R(MC_RING2_PTSA_RATE), R(MC_RING2_PTSA_MIN), R(MC_RING2_PTSA_MAX),
++	R(MC_MLL_MPCORER_PTSA_MIN), R(MC_MLL_MPCORER_PTSA_MAX),
++	R(MC_SMMU_SMMU_PTSA_RATE), R(MC_SMMU_SMMU_PTSA_MIN),
++	R(MC_SMMU_SMMU_PTSA_MAX),
++	R(MC_VE2_PTSA_RATE), R(MC_VE2_PTSA_MIN), R(MC_VE2_PTSA_MAX),
++	R(MC_ISP_PTSA_RATE), R(MC_ISP_PTSA_MIN), R(MC_ISP_PTSA_MAX),
++	R(MC_A9AVPPC_PTSA_MIN), R(MC_A9AVPPC_PTSA_MAX),
++	R(MC_AVP_PTSA_MIN), R(MC_AVP_PTSA_MAX), R(MC_MSE_PTSA_MIN),
++	R(MC_MSE_PTSA_MAX), R(MC_GK_PTSA_MIN), R(MC_GK_PTSA_MAX),
++	R(MC_VICPC_PTSA_MIN), R(MC_VICPC_PTSA_MAX), R(MC_APB_PTSA_MIN),
++	R(MC_APB_PTSA_MAX), R(MC_PCX_PTSA_MIN), R(MC_PCX_PTSA_MAX),
++	R(MC_HOST_PTSA_MIN), R(MC_HOST_PTSA_MAX), R(MC_AHB_PTSA_MIN),
++	R(MC_AHB_PTSA_MAX), R(MC_SAX_PTSA_MIN), R(MC_SAX_PTSA_MAX),
++	R(MC_AUD_PTSA_MIN), R(MC_AUD_PTSA_MAX), R(MC_SD_PTSA_MIN),
++	R(MC_SD_PTSA_MAX), R(MC_USBX_PTSA_MIN), R(MC_USBX_PTSA_MAX),
++	R(MC_USBD_PTSA_MIN), R(MC_USBD_PTSA_MAX), R(MC_FTOP_PTSA_MIN),
++	R(MC_FTOP_PTSA_MAX),
++#undef R
++};
++
++static struct {
++	struct mutex lock;		/* all fields below */
++	struct tegra_mc *mc;
++	struct platform_device *pdev;
++	struct delayed_work work;
++	struct dentry *dir;
++	bool ready;
++	bool applied;			/* our values are in the registers */
++	u32 saved[NUM_PTSA];		/* values found at the first apply */
++	u32 want[NUM_PTSA];		/* last computed values */
++	u32 dc0_mbps, dc1_mbps, vi_mbps, mpcorer, ftop;
++	u32 mpcorer_max, ftop_max;	/* ring1_mode 1 */
++	unsigned long applies, reapplies, restores;
++	/* stock_init */
++	bool stock_applied;
++	u32 stock_saved[NUM_STOCK];
++	unsigned long stock_applies, stock_reapplies, stock_restores;
++	/* hold_iso_mbps */
++	struct platform_device *actmon;
++	struct dev_pm_qos_request qos;
++	s32 hold_cur;			/* kHz requested, 0 = none */
++	int hold_err;
++	unsigned long hold_ons, hold_offs;
++	/* boot_hold */
++	struct device *bh_dev;		/* ACTMON device, referenced */
++	struct icc_path *bh_path;
++	int bh_state;			/* enum bh_state */
++	int bh_err;
++	const char *bh_reason;
++	s64 bh_load_ms, bh_on_ms, bh_bound_ms, bh_off_ms;
++	unsigned long bh_tries;
++	/* icc_sync (v4) */
++	int (*icc_unreg)(struct notifier_block *nb);	/* NULL: not registered */
++	struct notifier_block icc_nb;
++	atomic_long_t icc_calls, icc_syncs, icc_deferred;
++} st = { .lock = __MUTEX_INITIALIZER(st.lock) };
++
++/* Kernel BSP 0160 (include/soc/tegra/mc.h); looked up with symbol_get(). */
++int tegra210_mc_icc_register_notifier(struct notifier_block *nb);
++int tegra210_mc_icc_unregister_notifier(struct notifier_block *nb);
++
++static bool enable = true;
++static unsigned int poll_ms = 100;
++static bool vi_iso = true;
++static unsigned int margin_fp = 1100;	/* DDA_BW_MARGIN_FP */
++static unsigned int ring1_mode;		/* 0 track (v1), 1 largest seen */
++static bool stock_init;
++static unsigned int hold_iso_mbps;	/* 0: no EMC hold */
++static unsigned int hold_khz = 1600000;
++static bool boot_hold = true;
++static unsigned int boot_hold_khz = 1600000;
++static unsigned int boot_hold_grace_ms = 2000;
++static unsigned int boot_hold_max_ms = 60000;
++static bool icc_sync = true;
++
++enum bh_state { BH_OFF, BH_WAIT, BH_ON, BH_DONE };
++static const char *const bh_names[] = { "off", "wait", "on", "done" };
++
++static bool poll_active(void)
++{
++	int bh = READ_ONCE(st.bh_state);
++
++	return READ_ONCE(enable) || READ_ONCE(hold_iso_mbps) ||
++	       bh == BH_WAIT || bh == BH_ON;
++}
++
++static bool bh_active(void)
++{
++	int bh = READ_ONCE(st.bh_state);
++
++	return bh == BH_WAIT || bh == BH_ON;
++}
++
++/* Poll period in ms, 0: no poll. A pending boot hold always polls. */
++static unsigned int poll_period(void)
++{
++	unsigned int ms = READ_ONCE(poll_ms);
++
++	if (!poll_active())
++		return 0;
++	if (!ms)
++		return bh_active() ? 100 : 0;
++	return max(ms, 10U);
++}
++
++static u32 rd(u32 off)
++{
++	return readl_relaxed(st.mc->regs + off);
++}
++
++static void wr(u32 val, u32 off)
++{
++	writel_relaxed(val, st.mc->regs + off);
++}
++
++/* kBps peak of the largest request per head / VI, as BSP 0069 aggregates it. */
++static void read_iso_peaks(u32 *dc0, u32 *dc1, u32 *vi)
++{
++	const struct tegra_mc_client *client;
++	struct icc_node *node;
++	u32 a = 0, b = 0, v = 0, bw;
++
++	if (st.mc->provider.dev != st.mc->dev)
++		goto out;
++
++	list_for_each_entry(node, &st.mc->provider.nodes, node_list) {
++		client = node->data;
++		if (!client)
++			continue;
++		bw = READ_ONCE(node->peak_bw);
++		switch (client->swgroup) {
++		case TEGRA_SWGROUP_DC:
++			a = max(a, bw);
++			break;
++		case TEGRA_SWGROUP_DCB:
++			b = max(b, bw);
++			break;
++		case TEGRA_SWGROUP_VI:
++			v = max(v, bw);
++			break;
++		default:
++			break;
++		}
++	}
++out:
++	/* kBps -> MBps, rounded up as tegra_dc_handle_latency_allowance() */
++	*dc0 = a ? a / 1000 + 1 : 0;
++	*dc1 = b ? b / 1000 + 1 : 0;
++	*vi = v ? v / 1000 + 1 : 0;
++}
++
++static void compute(u32 *want)
++{
++	struct jnr_ptsa_regs p;
++
++	read_iso_peaks(&st.dc0_mbps, &st.dc1_mbps, &st.vi_mbps);
++	st.mpcorer = rd(MC_MLL_MPCORER_PTSA_RATE) & JNR_PTSA_RATE_MASK;
++	st.ftop = rd(MC_FTOP_PTSA_RATE) & JNR_PTSA_RATE_MASK;
++	st.mpcorer_max = max(st.mpcorer_max, st.mpcorer);
++	st.ftop_max = max(st.ftop_max, st.ftop);
++	jnr_t21x_calc_ptsa(&p, st.dc0_mbps, st.dc1_mbps,
++			   READ_ONCE(vi_iso) ? st.vi_mbps : 0,
++			   READ_ONCE(margin_fp),
++			   READ_ONCE(ring1_mode) ? st.mpcorer_max : st.mpcorer,
++			   READ_ONCE(ring1_mode) ? st.ftop_max : st.ftop);
++	want[0] = p.dis_min;   want[1] = p.dis_max;   want[2] = p.dis_rate;
++	want[3] = p.disb_min;  want[4] = p.disb_max;  want[5] = p.disb_rate;
++	want[6] = p.ve_min;    want[7] = p.ve_max;    want[8] = p.ve_rate;
++	want[9] = p.ring1_min; want[10] = p.ring1_max; want[11] = p.ring1_rate;
++}
++
++/* Called with st.lock held. */
++static void apply_locked(void)
++{
++	u32 want[NUM_PTSA];
++	bool lost = false, changed;
++	unsigned int i;
++
++	if (!st.ready)
++		return;
++
++	if (!st.applied)
++		for (i = 0; i < NUM_PTSA; i++)
++			st.saved[i] = rd(ptsa_offs[i]);
++
++	compute(want);
++	changed = !st.applied || memcmp(want, st.want, sizeof(want));
++	if (st.applied && !changed)
++		for (i = 0; i < NUM_PTSA; i++)
++			if ((rd(ptsa_offs[i]) & JNR_PTSA_RATE_MASK) != want[i])
++				lost = true;
++	if (!changed && !lost)
++		return;
++
++	for (i = 0; i < NUM_PTSA; i++)
++		wr(want[i], ptsa_offs[i]);
++	rd(ptsa_offs[NUM_PTSA - 1]);	/* flush */
++	memcpy(st.want, want, sizeof(want));
++	if (lost)
++		st.reapplies++;
++	else
++		st.applies++;
++	st.applied = true;
++}
++
++static void restore_locked(void)
++{
++	unsigned int i;
++
++	if (!st.ready || !st.applied)
++		return;
++	for (i = 0; i < NUM_PTSA; i++)
++		wr(st.saved[i], ptsa_offs[i]);
++	rd(ptsa_offs[NUM_PTSA - 1]);
++	st.applied = false;
++	st.restores++;
++}
++
++/* stock_init: write (or re-write lost) R32 init values; saved at first write. */
++static void stock_apply_locked(void)
++{
++	bool lost = false;
++	unsigned int i;
++
++	if (!st.ready)
++		return;
++	if (!st.stock_applied) {
++		for (i = 0; i < NUM_STOCK; i++)
++			st.stock_saved[i] = rd(stock_regs[i].off);
++	} else {
++		for (i = 0; i < NUM_STOCK; i++)
++			if ((rd(stock_regs[i].off) & stock_regs[i].mask) !=
++			    stock_regs[i].val)
++				lost = true;
++		if (!lost)
++			return;
++	}
++	for (i = 0; i < NUM_STOCK; i++)
++		wr(stock_regs[i].val, stock_regs[i].off);
++	rd(stock_regs[NUM_STOCK - 1].off);
++	if (lost)
++		st.stock_reapplies++;
++	else
++		st.stock_applies++;
++	st.stock_applied = true;
++}
++
++static void stock_restore_locked(void)
++{
++	unsigned int i;
++
++	if (!st.ready || !st.stock_applied)
++		return;
++	for (i = 0; i < NUM_STOCK; i++)
++		wr(st.stock_saved[i], stock_regs[i].off);
++	rd(stock_regs[NUM_STOCK - 1].off);
++	st.stock_applied = false;
++	st.stock_restores++;
++}
++
++/*
++ * hold_iso_mbps: minimum EMC frequency (kHz, devfreq units) through the
++ * ACTMON device PM QoS while the display ISO peak reaches the threshold.
++ * devfreq clamps every governor target to it; removing it returns control to
++ * ACTMON. The request lives on the device, not on the devfreq instance, so it
++ * survives a tegra30-devfreq reload.
++ */
++static void hold_eval_locked(void)
++{
++	u32 dc0, dc1, vi, thr = READ_ONCE(hold_iso_mbps);
++	s32 want = 0;
++	int err;
++
++	if (!st.ready || !st.actmon ||
++	    !dev_pm_qos_request_active(&st.qos))
++		return;
++	if (thr) {
++		read_iso_peaks(&dc0, &dc1, &vi);
++		if (dc0 + dc1 >= thr)
++			want = min_t(unsigned int, READ_ONCE(hold_khz), S32_MAX);
++	}
++	if (want == st.hold_cur)
++		return;
++	err = dev_pm_qos_update_request(&st.qos, want);
++	if (err < 0) {
++		st.hold_err = err;
++		return;
++	}
++	if (want)
++		st.hold_ons++;
++	else
++		st.hold_offs++;
++	st.hold_cur = want;
++}
++
++/*
++ * boot_hold: EMC bandwidth floor from module load until tegra30-devfreq has
++ * been bound to the ACTMON device for boot_hold_grace_ms. One shot.
++ */
++static s64 now_ms(void)
++{
++	return ktime_to_ms(ktime_get_boottime());
++}
++
++/* kHz of EMC clock -> kBps at 16 bytes per clock (2 channels, DDR, 32 bit) */
++static u32 bh_kbps(void)
++{
++	return min_t(u64, (u64)READ_ONCE(boot_hold_khz) * 16, U32_MAX);
++}
++
++static void bh_release_locked(const char *reason)
++{
++	int err;
++
++	if (st.bh_state == BH_ON && st.bh_path) {
++		err = icc_set_bw(st.bh_path, 0, 0);
++		if (err < 0)
++			st.bh_err = err;
++	}
++	if (st.bh_path) {
++		icc_put(st.bh_path);
++		st.bh_path = NULL;
++	}
++	if (st.bh_state == BH_ON)
++		pr_info("jnr_t210_disp_ptsa: boot EMC hold off (%s) after %lld ms\n",
++			reason, now_ms() - st.bh_on_ms);
++	else if (st.bh_state == BH_WAIT)
++		pr_info("jnr_t210_disp_ptsa: boot EMC hold not taken (%s, tries %lu, err %d)\n",
++			reason, st.bh_tries, st.bh_err);
++	if (st.bh_state == BH_WAIT || st.bh_state == BH_ON) {
++		st.bh_state = BH_DONE;
++		st.bh_reason = reason;
++		st.bh_off_ms = now_ms();
++	}
++}
++
++static void bh_eval_locked(void)
++{
++	struct icc_path *path;
++	s64 t = now_ms();
++	int err;
++
++	if (st.bh_state != BH_WAIT && st.bh_state != BH_ON)
++		return;
++	if (!READ_ONCE(boot_hold)) {
++		bh_release_locked("param");
++		return;
++	}
++	if (st.bh_bound_ms < 0 && device_is_bound(st.bh_dev))
++		st.bh_bound_ms = t;
++	if (st.bh_bound_ms >= 0 &&
++	    t - st.bh_bound_ms >= READ_ONCE(boot_hold_grace_ms)) {
++		bh_release_locked("actmon_bound");
++		return;
++	}
++	if (t - st.bh_load_ms >= READ_ONCE(boot_hold_max_ms)) {
++		bh_release_locked("timeout");
++		return;
++	}
++	if (st.bh_state == BH_ON)
++		return;
++
++	/* BH_WAIT: (re)try until the EMC provider accepts the request. */
++	st.bh_tries++;
++	if (!st.bh_path) {
++		path = of_icc_get(st.bh_dev, NULL);
++		if (IS_ERR_OR_NULL(path)) {
++			st.bh_err = path ? PTR_ERR(path) : -ENODEV;
++			if (!path)
++				bh_release_locked("no_path");
++			return;
++		}
++		st.bh_path = path;
++	}
++	err = icc_set_bw(st.bh_path, 0, bh_kbps());
++	if (err < 0) {
++		st.bh_err = err;
++		return;
++	}
++	st.bh_err = 0;
++	st.bh_state = BH_ON;
++	st.bh_on_ms = t;
++	pr_info("jnr_t210_disp_ptsa: boot EMC hold on: %u kHz (%u kBps) until ACTMON devfreq is bound + %u ms (max %u ms)\n",
++		boot_hold_khz, bh_kbps(), boot_hold_grace_ms, boot_hold_max_ms);
++}
++
++/* Called with st.lock held: bring every function in line with the params. */
++static void eval_locked(void)
++{
++	if (READ_ONCE(enable))
++		apply_locked();
++	if (READ_ONCE(enable) && READ_ONCE(stock_init))
++		stock_apply_locked();
++	else
++		stock_restore_locked();
++	hold_eval_locked();
++	bh_eval_locked();
++}
++
++static void poll_fn(struct work_struct *w)
++{
++	unsigned int ms;
++
++	mutex_lock(&st.lock);
++	eval_locked();
++	mutex_unlock(&st.lock);
++
++	ms = poll_period();
++	if (ms)
++		schedule_delayed_work(&st.work, msecs_to_jiffies(ms));
++}
++
++/*
++ * v4: the tegra210-mc ISO ICC notifier. Runs inside icc_set_bw() with the
++ * interconnect bandwidth lock held. The poll and the boot hold call
++ * icc_set_bw() under st.lock, so only a trylock is safe here; when it fails
++ * the poll is re-queued to run at once.
++ */
++static int icc_nb_fn(struct notifier_block *nb, unsigned long event, void *data)
++{
++	atomic_long_inc(&st.icc_calls);
++	if (!READ_ONCE(icc_sync) || !READ_ONCE(enable))
++		return NOTIFY_DONE;
++	if (mutex_trylock(&st.lock)) {
++		apply_locked();
++		mutex_unlock(&st.lock);
++		atomic_long_inc(&st.icc_syncs);
++	} else {
++		mod_delayed_work(system_wq, &st.work, 0);
++		atomic_long_inc(&st.icc_deferred);
++	}
++	return NOTIFY_OK;
++}
++
++static void icc_nb_register(void)
++{
++	int (*reg)(struct notifier_block *nb);
++	int (*unreg)(struct notifier_block *nb);
++	int err;
++
++	reg = symbol_get(tegra210_mc_icc_register_notifier);
++	unreg = symbol_get(tegra210_mc_icc_unregister_notifier);
++	if (!reg || !unreg)
++		goto out;
++	st.icc_nb.notifier_call = icc_nb_fn;
++	err = reg(&st.icc_nb);
++	if (err) {
++		pr_warn("jnr_t210_disp_ptsa: ICC notifier registration failed (%d), poll only\n", err);
++		goto out;
++	}
++	symbol_put(tegra210_mc_icc_register_notifier);
++	st.icc_unreg = unreg;
++	return;
++out:
++	if (reg)
++		symbol_put(tegra210_mc_icc_register_notifier);
++	if (unreg)
++		symbol_put(tegra210_mc_icc_unregister_notifier);
++}
++
++static void icc_nb_unregister(void)
++{
++	if (!st.icc_unreg)
++		return;
++	st.icc_unreg(&st.icc_nb);
++	st.icc_unreg = NULL;
++	symbol_put(tegra210_mc_icc_unregister_notifier);
++}
++
++static int enable_set(const char *val, const struct kernel_param *kp)
++{
++	int err = param_set_bool(val, kp);
++
++	if (err || !st.ready)
++		return err;
++
++	cancel_delayed_work_sync(&st.work);
++	mutex_lock(&st.lock);
++	if (!enable)
++		restore_locked();
++	eval_locked();
++	mutex_unlock(&st.lock);
++	if (poll_period())
++		schedule_delayed_work(&st.work, msecs_to_jiffies(poll_period()));
++	return 0;
++}
++
++static int reeval(int err)
++{
++	if (err || !st.ready)
++		return err;
++	mutex_lock(&st.lock);
++	eval_locked();
++	mutex_unlock(&st.lock);
++	if (poll_period()) {
++		cancel_delayed_work_sync(&st.work);
++		schedule_delayed_work(&st.work, 0);
++	}
++	return 0;
++}
++
++static int reeval_bool_set(const char *val, const struct kernel_param *kp)
++{
++	return reeval(param_set_bool(val, kp));
++}
++
++static int reeval_uint_set(const char *val, const struct kernel_param *kp)
++{
++	return reeval(param_set_uint(val, kp));
++}
++
++static const struct kernel_param_ops enable_ops = {
++	.set = enable_set,
++	.get = param_get_bool,
++};
++
++static const struct kernel_param_ops reeval_bool_ops = {
++	.set = reeval_bool_set,
++	.get = param_get_bool,
++};
++
++static const struct kernel_param_ops reeval_uint_ops = {
++	.set = reeval_uint_set,
++	.get = param_get_uint,
++};
++
++module_param_cb(enable, &enable_ops, &enable, 0644);
++MODULE_PARM_DESC(enable, "program R32 display/VI PTSA (1, default) or restore the values found (0)");
++module_param_cb(poll_ms, &reeval_uint_ops, &poll_ms, 0644);
++MODULE_PARM_DESC(poll_ms, "re-evaluation period in ms (default 100, minimum 10; 0: only on parameter writes)");
++module_param_cb(vi_iso, &reeval_bool_ops, &vi_iso, 0644);
++MODULE_PARM_DESC(vi_iso, "treat a VI ICC request as isochronous in the VE ring (R32: VI is always ISO; default 1)");
++module_param_cb(margin_fp, &reeval_uint_ops, &margin_fp, 0644);
++MODULE_PARM_DESC(margin_fp, "ISO bandwidth margin, x1000 (R32 DDA_BW_MARGIN_FP 1100)");
++module_param_cb(ring1_mode, &reeval_uint_ops, &ring1_mode, 0644);
++MODULE_PARM_DESC(ring1_mode, "RING1 CPU share: 0 current MPCORER/FTOP rates (v1, default), 1 largest rates seen (static as R32)");
++module_param_cb(stock_init, &reeval_bool_ops, &stock_init, 0644);
++MODULE_PARM_DESC(stock_init, "also program the R32 t21x_init_ptsa min/max of all other clients and the RING2 rate (default 0)");
++module_param_cb(hold_iso_mbps, &reeval_uint_ops, &hold_iso_mbps, 0644);
++MODULE_PARM_DESC(hold_iso_mbps, "request EMC >= hold_khz while display DC+DCB ISO peak >= this MB/s (0: off, default)");
++module_param_cb(hold_khz, &reeval_uint_ops, &hold_khz, 0644);
++MODULE_PARM_DESC(hold_khz, "EMC minimum in kHz for hold_iso_mbps (default 1600000)");
++module_param_cb(boot_hold, &reeval_bool_ops, &boot_hold, 0644);
++MODULE_PARM_DESC(boot_hold, "at load, request boot_hold_khz of EMC bandwidth until ACTMON devfreq is bound (1, default); 0 drops it, it is never re-taken");
++module_param(boot_hold_khz, uint, 0444);
++MODULE_PARM_DESC(boot_hold_khz, "boot hold EMC rate in kHz (default 1600000)");
++module_param(boot_hold_grace_ms, uint, 0644);
++MODULE_PARM_DESC(boot_hold_grace_ms, "keep the boot hold this long after the ACTMON driver is bound (default 2000)");
++module_param(boot_hold_max_ms, uint, 0644);
++MODULE_PARM_DESC(boot_hold_max_ms, "drop the boot hold this long after load in any case (default 60000)");
++module_param(icc_sync, bool, 0644);
++MODULE_PARM_DESC(icc_sync, "re-evaluate at once on a DC/DCB/VI interconnect change, where the kernel has the tegra210-mc notifier (BSP 0160; 1, default)");
++
++static int regs_show(struct seq_file *s, void *unused)
++{
++	unsigned int i;
++
++	mutex_lock(&st.lock);
++	for (i = 0; i < ARRAY_SIZE(dump_regs); i++)
++		seq_printf(s, "%-28s 0x%03x 0x%08x\n", dump_regs[i].name,
++			   dump_regs[i].off, rd(dump_regs[i].off));
++	mutex_unlock(&st.lock);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(regs);
++
++static int state_show(struct seq_file *s, void *unused)
++{
++	unsigned int i;
++
++	mutex_lock(&st.lock);
++	seq_printf(s, "enable=%d applied=%d applies=%lu reapplies=%lu restores=%lu\n",
++		   enable, st.applied, st.applies, st.reapplies, st.restores);
++	seq_printf(s, "dc0_mbps=%u dc1_mbps=%u vi_mbps=%u mpcorer_rate=0x%x ftop_rate=0x%x margin_fp=%u vi_iso=%d\n",
++		   st.dc0_mbps, st.dc1_mbps, st.vi_mbps, st.mpcorer, st.ftop,
++		   margin_fp, vi_iso);
++	for (i = 0; i < NUM_PTSA; i++)
++		seq_printf(s, "0x%03x want=0x%03x saved=0x%03x hw=0x%03x\n",
++			   ptsa_offs[i], st.want[i], st.saved[i],
++			   rd(ptsa_offs[i]));
++	seq_printf(s, "ring1_mode=%u mpcorer_max=0x%x ftop_max=0x%x\n",
++		   ring1_mode, st.mpcorer_max, st.ftop_max);
++	seq_printf(s, "stock_init=%d applied=%d applies=%lu reapplies=%lu restores=%lu\n",
++		   stock_init, st.stock_applied, st.stock_applies,
++		   st.stock_reapplies, st.stock_restores);
++	for (i = 0; i < NUM_STOCK; i++)
++		seq_printf(s, "stock 0x%03x want=0x%03x saved=0x%03x hw=0x%03x\n",
++			   stock_regs[i].off, stock_regs[i].val,
++			   st.stock_saved[i], rd(stock_regs[i].off));
++	seq_printf(s, "hold_iso_mbps=%u hold_khz=%u actmon=%d hold_cur_khz=%d ons=%lu offs=%lu err=%d\n",
++		   hold_iso_mbps, hold_khz, !!st.actmon, st.hold_cur,
++		   st.hold_ons, st.hold_offs, st.hold_err);
++	seq_printf(s, "boot_hold=%d state=%s khz=%u kbps=%u grace_ms=%u max_ms=%u load_ms=%lld on_ms=%lld bound_ms=%lld off_ms=%lld reason=%s tries=%lu err=%d bound_now=%d\n",
++		   boot_hold, bh_names[st.bh_state], boot_hold_khz, bh_kbps(),
++		   boot_hold_grace_ms, boot_hold_max_ms, st.bh_load_ms,
++		   st.bh_on_ms, st.bh_bound_ms, st.bh_off_ms,
++		   st.bh_reason ? st.bh_reason : "-", st.bh_tries, st.bh_err,
++		   st.bh_dev ? device_is_bound(st.bh_dev) : -1);
++	seq_printf(s, "icc_sync=%d icc_nb=%d calls=%ld syncs=%ld deferred=%ld\n",
++		   icc_sync, !!st.icc_unreg, atomic_long_read(&st.icc_calls),
++		   atomic_long_read(&st.icc_syncs), atomic_long_read(&st.icc_deferred));
++	mutex_unlock(&st.lock);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(state);
++
++static int __init jnr_ptsa_init(void)
++{
++	struct device_node *np;
++	struct tegra_mc *mc;
++
++	np = of_find_compatible_node(NULL, NULL, "nvidia,tegra210-mc");
++	if (!np)
++		return -ENODEV;
++	st.pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!st.pdev)
++		return -ENODEV;
++	mc = platform_get_drvdata(st.pdev);
++	if (!mc || !mc->regs || mc->dev != &st.pdev->dev) {
++		put_device(&st.pdev->dev);
++		return -EPROBE_DEFER;
++	}
++	st.mc = mc;
++	INIT_DELAYED_WORK(&st.work, poll_fn);
++
++	np = of_find_compatible_node(NULL, NULL, "nvidia,tegra210-actmon");
++	if (np) {
++		st.actmon = of_find_device_by_node(np);
++		of_node_put(np);
++	}
++	st.bh_load_ms = now_ms();
++	st.bh_on_ms = st.bh_bound_ms = st.bh_off_ms = -1;
++	if (st.actmon) {
++		st.bh_dev = get_device(&st.actmon->dev);
++		if (!READ_ONCE(boot_hold))
++			st.bh_reason = "param";
++		else if (device_is_bound(st.bh_dev))
++			st.bh_reason = "actmon_already_bound";
++		else
++			st.bh_state = BH_WAIT;
++	} else {
++		st.bh_reason = "no_actmon";
++	}
++	if (st.actmon) {
++		st.hold_err = dev_pm_qos_add_request(&st.actmon->dev, &st.qos,
++						     DEV_PM_QOS_MIN_FREQUENCY,
++						     PM_QOS_MIN_FREQUENCY_DEFAULT_VALUE);
++		if (st.hold_err < 0) {
++			pr_warn("jnr_t210_disp_ptsa: no ACTMON QoS request (%d), hold_iso_mbps inert\n",
++				st.hold_err);
++			put_device(&st.actmon->dev);
++			st.actmon = NULL;
++		}
++	}
++
++	st.dir = debugfs_create_dir("jnr_t210_disp_ptsa", NULL);
++	debugfs_create_file("regs", 0444, st.dir, NULL, &regs_fops);
++	debugfs_create_file("state", 0444, st.dir, NULL, &state_fops);
++
++	mutex_lock(&st.lock);
++	st.ready = true;
++	eval_locked();
++	mutex_unlock(&st.lock);
++	if (poll_period())
++		schedule_delayed_work(&st.work, msecs_to_jiffies(poll_period()));
++	icc_nb_register();
++
++	if (st.bh_state == BH_OFF)
++		pr_info("jnr_t210_disp_ptsa: boot EMC hold not used (%s)\n",
++			st.bh_reason);
++	pr_info("jnr_t210_disp_ptsa: enable=%d dc0=%u dc1=%u vi=%u MB/s DIS rate 0x%03x RING1 rate 0x%03x (found 0x%03x/0x%03x) icc_nb=%d\n",
++		enable, st.dc0_mbps, st.dc1_mbps, st.vi_mbps, st.want[2],
++		st.want[11], st.saved[2], st.saved[11], !!st.icc_unreg);
++	return 0;
++}
++
++static void __exit jnr_ptsa_exit(void)
++{
++	/* First: no notifier may re-queue the poll after it is cancelled. */
++	icc_nb_unregister();
++	WRITE_ONCE(enable, false);
++	WRITE_ONCE(hold_iso_mbps, 0);
++	cancel_delayed_work_sync(&st.work);
++	debugfs_remove_recursive(st.dir);
++	mutex_lock(&st.lock);
++	bh_release_locked("unload");
++	if (st.bh_dev) {
++		put_device(st.bh_dev);
++		st.bh_dev = NULL;
++	}
++	if (st.actmon) {
++		dev_pm_qos_remove_request(&st.qos);
++		put_device(&st.actmon->dev);
++		st.actmon = NULL;
++	}
++	stock_restore_locked();
++	restore_locked();
++	st.ready = false;
++	mutex_unlock(&st.lock);
++	put_device(&st.pdev->dev);
++	pr_info("jnr_t210_disp_ptsa: unloaded, PTSA restored (restores=%lu)\n",
++		st.restores);
++}
++
++module_init(jnr_ptsa_init);
++module_exit(jnr_ptsa_exit);
++MODULE_DESCRIPTION("Tegra210 display/VI PTSA programming as L4T R32 (Nano Reborn)");
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/drivers/memory/tegra/jnr_t210_ptsa_calc.h
+@@ -0,0 +1,141 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Tegra210 (LPDDR4) display/VI PTSA arithmetic, transcribed from NVIDIA L4T
++ * R32.7.6 kernel/nvidia/drivers/platform/tegra/mc/tegra21x_la.c
++ * (t21x_calc_disp_and_camera_ptsa, tegra_la_get_t21x_specific) and la_priv.h
++ * (__fraction2dda_fp, fraction2dda_fp). No kernel headers: this file is also
++ * compiled on the host by tests/test_display_underflow.py.
++ * Copyright (C) 2012-2018, NVIDIA CORPORATION. All rights reserved. (the R32.7.6 sources named above)
++ *
++ * The products are formed in 64 bit; R32 forms them in 32 bit, which is equal
++ * for every head bandwidth below about 22 GB/s (far above any T210 mode).
++ */
++#ifndef JNR_T210_PTSA_CALC_H
++#define JNR_T210_PTSA_CALC_H
++
++#ifdef __KERNEL__
++#include <linux/types.h>
++#else
++#include <stdint.h>
++typedef uint32_t u32;
++typedef uint64_t u64;
++#endif
++
++#define JNR_LA_FP_FACTOR		1000U	/* LA_FP_FACTOR */
++#define JNR_LA_ADDITIONAL_FP_FACTOR	10U	/* LA_ADDITIONAL_FP_FACTOR */
++#define JNR_EMEM_PTSA_RATE_WIDTH	12	/* EMEM_PTSA_RATE_WIDTH */
++#define JNR_PTSA_RATE_MASK		0xfffU	/* MC_PTSA_RATE_DEFAULT_MASK, MAX_DDA_RATE */
++#define JNR_PTSA_MINMAX_MASK		0x3fU	/* MC_PTSA_{MIN,MAX}_DEFAULT_MASK */
++#define JNR_ONE_DDA_FRAC_FP		10U	/* ONE_DDA_FRAC_FP */
++/* tegra_la_get_t21x_specific(), ON_LPDDR4(): lo_gd_fpa = 176, 25 MHz minimum */
++#define JNR_LO_GD_FPA			176U
++/* low_freq_bw = emc_min_freq_mhz_fp(25000) * 2 * LA_DRAM_WIDTH_BITS(64) / 8 / 1000 */
++#define JNR_LOW_FREQ_BW_MBPS		400U
++/* EMEM_PTSA_MINMAX_WIDTH 5: max_max = 31; min -5 (ISO) or -2 (non-ISO) */
++#define JNR_PTSA_ISO_MIN		((u32)(-5) & JNR_PTSA_MINMAX_MASK)	/* 0x3b */
++#define JNR_PTSA_ISO_MAX		31U
++#define JNR_PTSA_NISO_MIN		((u32)(-2) & JNR_PTSA_MINMAX_MASK)	/* 0x3e */
++#define JNR_PTSA_NISO_MAX		0U
++
++/* la_priv.h __fraction2dda_fp(fraction_fpa, div, MC_PTSA_RATE_DEFAULT_MASK) */
++static inline u32 jnr_fraction2dda_fpa(u32 fraction_fpa, u32 div)
++{
++	const u32 one_fpa = JNR_LA_FP_FACTOR * JNR_LA_ADDITIONAL_FP_FACTOR;
++	u32 dda = 0, r;
++	int i;
++
++	fraction_fpa /= div;
++	for (i = 0; i < JNR_EMEM_PTSA_RATE_WIDTH; i++) {
++		fraction_fpa *= 2;
++		r = fraction_fpa / one_fpa;
++		dda = (dda << 1) | r;
++		fraction_fpa -= r * one_fpa;
++	}
++	if (fraction_fpa > 0 && dda != JNR_PTSA_RATE_MASK)
++		dda++;
++
++	return dda < JNR_PTSA_RATE_MASK ? dda : JNR_PTSA_RATE_MASK;
++}
++
++/* la_priv.h fraction2dda_fp(fraction_fp, div, mask) */
++static inline u32 jnr_fraction2dda_fp(u32 fraction_fp, u32 div)
++{
++	return jnr_fraction2dda_fpa(fraction_fp * JNR_LA_ADDITIONAL_FP_FACTOR, div);
++}
++
++/*
++ * dis_frac_fp = LA_FPA_TO_FP(lo_gd_fpa * total_dc0_bw * DDA_BW_MARGIN_FP /
++ *                            la_real_to_fp(low_freq_bw))
++ * margin_fp is DDA_BW_MARGIN_FP (1100 = 1.1).
++ */
++static inline u32 jnr_iso_frac_fp(u32 bw_mbps, u32 margin_fp)
++{
++	u64 v = (u64)JNR_LO_GD_FPA * ((u64)bw_mbps * margin_fp);
++
++	v /= (u64)JNR_LOW_FREQ_BW_MBPS * JNR_LA_FP_FACTOR;
++	v /= JNR_LA_ADDITIONAL_FP_FACTOR;
++	return v > 0xffffffffULL / 100 ? 0xffffffffU / 100 : (u32)v;
++}
++
++/* PTSA rate of an ISO ring client (DIS, DISB, VE when VI is ISO). */
++static inline u32 jnr_iso_ptsa_rate(u32 bw_mbps, u32 margin_fp)
++{
++	return jnr_fraction2dda_fp(jnr_iso_frac_fp(bw_mbps, margin_fp), 4) &
++	       JNR_PTSA_RATE_MASK;
++}
++
++struct jnr_ptsa_regs {
++	u32 dis_rate, dis_min, dis_max;
++	u32 disb_rate, disb_min, disb_max;
++	u32 ve_rate, ve_min, ve_max;
++	u32 ring1_rate, ring1_min, ring1_max;
++};
++
++/*
++ * t21x_calc_disp_and_camera_ptsa() for the display heads and VI (VE ring),
++ * with VE2/ISP not isochronous (no ISP ISO bandwidth is requested on 7.2.8).
++ * mpcorer_rate and ftop_rate are the current MC_MLL_MPCORER_PTSA_RATE and
++ * MC_FTOP_PTSA_RATE register values (written per EMC rate from the trained
++ * table's la_scale_regs). R32 adds the raw register words and writes the sum;
++ * the Nano tables write e.g. FTOP 0x0080001a, whose bits above the 12-bit rate
++ * field would only reach the ignored upper bits of RING1_PTSA_RATE, so only the
++ * rate fields are added here. vi_mbps 0 means VI is not isochronous.
++ */
++static inline void jnr_t21x_calc_ptsa(struct jnr_ptsa_regs *p, u32 dc0_mbps,
++				      u32 dc1_mbps, u32 vi_mbps,
++				      u32 margin_fp, u32 mpcorer_rate,
++				      u32 ftop_rate)
++{
++	u32 ring1;
++
++	p->dis_min = JNR_PTSA_ISO_MIN;
++	p->dis_max = JNR_PTSA_ISO_MAX;
++	p->dis_rate = jnr_iso_ptsa_rate(dc0_mbps, margin_fp);
++
++	p->disb_min = JNR_PTSA_ISO_MIN;
++	p->disb_max = JNR_PTSA_ISO_MAX;
++	p->disb_rate = jnr_iso_ptsa_rate(dc1_mbps, margin_fp);
++
++	if (vi_mbps) {
++		p->ve_min = JNR_PTSA_ISO_MIN;
++		p->ve_max = JNR_PTSA_ISO_MAX;
++		p->ve_rate = jnr_iso_ptsa_rate(vi_mbps, margin_fp);
++	} else {
++		p->ve_min = JNR_PTSA_NISO_MIN;
++		p->ve_max = JNR_PTSA_NISO_MAX;
++		p->ve_rate = jnr_fraction2dda_fp(JNR_ONE_DDA_FRAC_FP, 4) &
++			     JNR_PTSA_RATE_MASK;
++	}
++
++	p->ring1_min = JNR_PTSA_ISO_MIN;
++	p->ring1_max = JNR_PTSA_ISO_MAX;
++	ring1 = p->dis_rate + p->disb_rate + p->ve_rate;
++	ring1 /= 2;		/* ON_LPDDR4() */
++	ring1 += (mpcorer_rate & JNR_PTSA_RATE_MASK) + (ftop_rate & JNR_PTSA_RATE_MASK);
++	if (ring1 == 0)
++		ring1 = 1;
++	/* R32 writes the unmasked sum; the register field is 12 bit. */
++	p->ring1_rate = ring1 < JNR_PTSA_RATE_MASK ? ring1 : JNR_PTSA_RATE_MASK;
++}
++
++#endif

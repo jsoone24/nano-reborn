@@ -1,0 +1,98 @@
+clk: tegra210: VENC MBIST WAR trace and PLLD_BASE toggle switch
+
+The VENC MBIST WAR runs at each pd_venc power-up (the VI probe at boot and
+each later VI runtime resume, e.g. a camera start). Under pll_d_lock it sets
+PLLD_BASE.CSI_CLKSOURCE for about 1 us and restores PLLD_BASE. PLL_D feeds
+SOR0 (DP-1, DC0) and not SOR1 (HDMI, PLL_D2). Hypothesis, not proven: that
+PLLD_BASE read-modify- write during DC0 scanout disturbs the DC0 pixel clock.
+
+- clk_tegra210.venc_war_plld (bool, 0644, default Y = upstream): N keeps
+  the LVL2 clock-gate overrides and skips the PLLD_BASE toggle.
+- clk_tegra210.mbist_trace (bool, 0644, default Y): logs time, PLLD_BASE
+  before/set/end and the PLL_D enable count of each VENC WAR, printed after
+  the spinlock is dropped.
+
+R32 4.9 performs the same PLLD_BASE toggle (with PLL_D_DSI_OUT enabled
+around it instead of PLL_D), so the switch is a test arm, not a claimed
+fix.
+
+--- a/drivers/clk/tegra/clk-tegra210.c
++++ b/drivers/clk/tegra/clk-tegra210.c
+@@ -18,6 +18,7 @@
+ #include <dt-bindings/clock/tegra210-car.h>
+ #include <dt-bindings/reset/tegra210-car.h>
+ #include <linux/sizes.h>
++#include <linux/timekeeping.h>
+ #include <soc/tegra/pmc.h>
+ 
+ #include "clk.h"
+@@ -638,16 +639,48 @@ static void tegra210_generic_mbist_war(struct tegra210_domain_mbist_war *mbist)
+ 	fence_udelay(1, clk_base);
+ }
+ 
++/*
++ * BSP 0162: the VENC (VI/CSI partition) MBIST WAR runs at every pd_venc
++ * power-up, i.e. at the VI probe during boot and at each later VI runtime
++ * resume, while DC0 may be scanning out from PLL_D (SOR0 parent). It sets
++ * PLLD_BASE.CSI_CLKSOURCE for ~1 us and restores PLLD_BASE. That
++ * read-modify-write may disturb the DC0 pixel clock (not proven).
++ *
++ * venc_war_plld (default Y, upstream behaviour): N keeps the LVL2 clock
++ * gate overrides of the WAR but skips the PLLD_BASE CSI_CLKSOURCE toggle.
++ * mbist_trace (default Y): log the PLLD_BASE values and the CLOCK_BOOTTIME
++ * time of each VENC WAR, after the lock is dropped.
++ */
++static bool tegra210_venc_war_plld = true;
++module_param_named(venc_war_plld, tegra210_venc_war_plld, bool, 0644);
++MODULE_PARM_DESC(venc_war_plld,
++		 "VENC MBIST WAR toggles PLLD_BASE CSI_CLKSOURCE (upstream, BSP 0162, default Y)");
++
++static bool tegra210_mbist_trace = true;
++module_param_named(mbist_trace, tegra210_mbist_trace, bool, 0644);
++MODULE_PARM_DESC(mbist_trace, "log each VENC MBIST WAR (BSP 0162, default Y)");
++
+ static void tegra210_venc_mbist_war(struct tegra210_domain_mbist_war *mbist)
+ {
+-	u32 csi_src, ovra, ovre;
++	u32 csi_src, csi_set = 0, csi_end, ovra, ovre;
++	bool plld_toggle = READ_ONCE(tegra210_venc_war_plld);
+ 	unsigned long flags = 0;
++	unsigned int plld_cnt = 0;
++	u64 t_ns;
++
++	if (mbist->num_clks > 1 && mbist->clks)
++		plld_cnt = __clk_get_enable_count(mbist->clks[1].clk);
+ 
+ 	spin_lock_irqsave(&pll_d_lock, flags);
+ 
++	t_ns = ktime_get_boottime_ns();
+ 	csi_src = readl_relaxed(clk_base + PLLD_BASE);
+-	writel_relaxed(csi_src | PLLD_BASE_CSI_CLKSOURCE, clk_base + PLLD_BASE);
+-	fence_udelay(1, clk_base);
++	if (plld_toggle) {
++		writel_relaxed(csi_src | PLLD_BASE_CSI_CLKSOURCE,
++			       clk_base + PLLD_BASE);
++		fence_udelay(1, clk_base);
++		csi_set = readl_relaxed(clk_base + PLLD_BASE);
++	}
+ 
+ 	ovra = readl_relaxed(clk_base + LVL2_CLK_GATE_OVRA);
+ 	writel_relaxed(ovra | BIT(15), clk_base + LVL2_CLK_GATE_OVRA);
+@@ -657,10 +690,16 @@ static void tegra210_venc_mbist_war(struct tegra210_domain_mbist_war *mbist)
+ 
+ 	writel_relaxed(ovra, clk_base + LVL2_CLK_GATE_OVRA);
+ 	writel_relaxed(ovre, clk_base + LVL2_CLK_GATE_OVRE);
+-	writel_relaxed(csi_src, clk_base + PLLD_BASE);
++	if (plld_toggle)
++		writel_relaxed(csi_src, clk_base + PLLD_BASE);
+ 	fence_udelay(1, clk_base);
++	csi_end = readl_relaxed(clk_base + PLLD_BASE);
+ 
+ 	spin_unlock_irqrestore(&pll_d_lock, flags);
++
++	if (tegra210_mbist_trace)
++		pr_info("tegra210-clk: venc mbist war t_ns=%llu plld_base=0x%08x set=0x%08x end=0x%08x plld_toggle=%d pll_d_enable_count=%u (incl. WAR ref, BSP 0162)\n",
++			t_ns, csi_src, csi_set, csi_end, plld_toggle, plld_cnt);
+ }
+ 
+ static void tegra210_disp_mbist_war(struct tegra210_domain_mbist_war *mbist)

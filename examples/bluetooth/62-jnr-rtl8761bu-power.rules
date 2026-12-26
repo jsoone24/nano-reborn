@@ -1,0 +1,7 @@
+# Nano Reborn: keep the Realtek RTL8761BU Bluetooth USB dongle (0bda:8771) out of USB runtime suspend.
+# btusb turns USB autosuspend on for its devices; for this dongle it stays off.
+# Only this vendor/product is touched; USB autosuspend stays enabled for every other device.
+# Line 1: the USB device itself when it appears. Line 2: btusb's probe re-enables autosuspend (usb_enable_autosuspend)
+# after line 1 ran, so on the btusb bind of its interface the parent USB device is set to "on" again.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="8771", ATTR{power/control}="on"
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="btusb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="8771", ATTR{../power/control}="on"

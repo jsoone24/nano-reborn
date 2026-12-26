@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=L4T-README
+Comment=README files: desktop tools, USB, Wi-Fi, remote desktop, documents
+Icon=folder
+Exec=/usr/libexec/jetson-desktop/l4t-readme
+Terminal=false
+StartupNotify=true
+Categories=Documentation;
+X-Nano-Reborn=jetson-desktop

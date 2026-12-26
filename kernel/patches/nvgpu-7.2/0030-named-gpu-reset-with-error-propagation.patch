@@ -1,0 +1,25 @@
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -1449,10 +1449,22 @@
+ 	err = nvgpu_read_fuse_overrides(gk20a);
+ 
+ #ifdef CONFIG_RESET_CONTROLLER
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/* The upstream GPU node has two resets (CAR "gpu", MC "mc"): take
++	 * the CAR reset by name and do not hide a missing reset. */
++	platform->reset_control = devm_reset_control_get_exclusive(&dev->dev, "gpu");
++	if (IS_ERR(platform->reset_control)) {
++		err = dev_err_probe(&dev->dev, PTR_ERR(platform->reset_control),
++				    "GPU reset\n");
++		platform->reset_control = NULL;
++		goto return_err;
++	}
++#else
+ 	platform->reset_control = devm_reset_control_get(&dev->dev, NULL);
+ 	if (IS_ERR(platform->reset_control))
+ 		platform->reset_control = NULL;
+ #endif
++#endif
+ 
+ 	err = nvgpu_probe(gk20a, "gpu.0", INTERFACE_NAME, &nvgpu_class);
+ 	if (err)

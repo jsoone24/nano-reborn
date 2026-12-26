@@ -1,0 +1,128 @@
+--- a/nvmap_dmabuf.c
++++ b/nvmap_dmabuf.c
+@@ -37,6 +37,7 @@
+ #include "nvmap_priv.h"
+ #include "nvmap_ioctl.h"
+ #include "nvmap-sg-map.h"
++#include "nvmap-dma-policy.h"
+ 
+ /**
+  * List node for maps of nvmap handles via the dma_buf API. These store the
+@@ -132,7 +133,7 @@
+ 
+ static inline bool access_vpr_phys(struct device *dev)
+ {
+-	if (!device_is_iommuable(dev))
++	if (nvmap_dma_translation_mode(dev) == 0)
+ 		return true;
+ 
+ 	/*
+@@ -152,7 +153,7 @@
+ static void __nvmap_dmabuf_free_sgt_locked(struct nvmap_handle_sgt *nvmap_sgt)
+ {
+ 	struct nvmap_handle_info *info = nvmap_sgt->owner;
+-	DEFINE_DMA_ATTRS(attrs);
++	const unsigned long attrs = NVMAP_DMA_MAP_ATTRS;
+ 
+ 	list_del(&nvmap_sgt->maps_entry);
+ 
+@@ -162,10 +163,8 @@
+ 			access_vpr_phys(nvmap_sgt->dev)) {
+ 		sg_dma_address(nvmap_sgt->sgt->sgl) = 0;
+ 	} else {
+-		dma_set_attr(DMA_ATTR_SKIP_IOVA_GAP, __DMA_ATTR(attrs));
+-		dma_set_attr(DMA_ATTR_SKIP_CPU_SYNC, __DMA_ATTR(attrs));
+ 		nvmap_dma_unmap_sg(nvmap_sgt->dev, nvmap_sgt->sgt,
+-				   nvmap_sgt->dir, __DMA_ATTR(attrs));
++				   nvmap_sgt->dir, attrs);
+ 	}
+ 	__nvmap_free_sg_table(NULL, info->handle, nvmap_sgt->sgt);
+ 
+@@ -291,9 +290,15 @@
+ {
+ 	struct nvmap_handle_info *info = attach->dmabuf->priv;
+ 	int ents = 0;
++	int map_error = -ENOMEM;
++	int translation = nvmap_dma_translation_mode(attach->dev);
+ 	bool dma_mapped = false;
+ 	struct sg_table *sgt;
+-	DEFINE_DMA_ATTRS(attrs);
++	const unsigned long attrs = NVMAP_DMA_MAP_ATTRS;
++
++	/* Unknown IOMMU domains cannot use this standard DMA path. */
++	if (translation < 0)
++		return ERR_PTR(translation);
+ 
+ 	trace_nvmap_dmabuf_map_dma_buf(attach->dmabuf, attach->dev);
+ 
+@@ -322,11 +327,11 @@
+ 			access_vpr_phys(attach->dev)) {
+ 		sg_dma_address(sgt->sgl) = 0;
+ 	} else {
+-		dma_set_attr(DMA_ATTR_SKIP_IOVA_GAP, __DMA_ATTR(attrs));
+-		dma_set_attr(DMA_ATTR_SKIP_CPU_SYNC, __DMA_ATTR(attrs));
+-		ents = nvmap_dma_map_sg(attach->dev, sgt, dir, __DMA_ATTR(attrs));
+-		if (ents <= 0)
++		ents = nvmap_dma_map_sg(attach->dev, sgt, dir, attrs);
++		if (ents <= 0) {
++			map_error = ents ? ents : -ENOMEM;
+ 			goto err_map;
++		}
+ 		dma_mapped = true;
+ 	}
+ 
+@@ -342,12 +347,12 @@
+ 
+ err_prep:
+ 	if (dma_mapped)
+-		nvmap_dma_unmap_sg(attach->dev, sgt, dir, __DMA_ATTR(attrs));
++		nvmap_dma_unmap_sg(attach->dev, sgt, dir, attrs);
+ err_map:
+ 	__nvmap_free_sg_table(NULL, info->handle, sgt);
+ 	atomic_dec(&info->handle->pin);
+ 	mutex_unlock(&info->maps_lock);
+-	return ERR_PTR(-ENOMEM);
++	return ERR_PTR(map_error);
+ }
+ 
+ __weak struct sg_table *nvmap_dmabuf_map_dma_buf(
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -28,6 +28,8 @@
+ #include <linux/wait.h>
+ #include <linux/atomic.h>
+ #include <linux/dma-buf.h>
++
++bool dmabuf_is_nvmap(struct dma_buf *dmabuf);
+ #include <linux/syscalls.h>
+ #include <linux/mm.h>
+ #include <linux/miscdevice.h>
+--- /dev/null
++++ b/nvmap-dma-policy.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_DMA_POLICY_H
++#define NVMAP_DMA_POLICY_H
++#include <linux/iommu.h>
++#include <linux/dma-mapping.h>
++
++/* The old SKIP_IOVA_GAP bit collides with modern PRIVILEGED. Never alias it.
++ * Modern dma-iommu maps the supplied SG range without L4T prefetch pages.
++ * CPU cache ownership remains explicit in nvmap begin/end access callbacks.
++ */
++#define NVMAP_DMA_MAP_ATTRS DMA_ATTR_SKIP_CPU_SYNC
++
++/* Group membership alone also includes identity domains. Unsupported domains
++ * must fail the standard DMA path rather than masquerade as physical access.
++ */
++static inline int nvmap_dma_translation_mode(struct device *dev)
++{
++    struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
++
++    if (!domain || domain->type == IOMMU_DOMAIN_IDENTITY)
++        return 0;
++    if (iommu_is_dma_domain(domain))
++        return 1;
++    return -EOPNOTSUPP;
++}
++#endif

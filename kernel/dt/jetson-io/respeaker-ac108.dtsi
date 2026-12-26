@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * ReSpeaker 4-microphone boards: one X-Powers AC108 on I2C pins 3 and 5, audio on
+ * I2S4 as four slots (DSP mode A). The board has a 24 MHz clock for the codec
+ * (codec-mclk in Seeed's seeed-4mic-voicecard-overlay.dts); the codec drives the
+ * bit clock and the frame clock. Define AC108_ADDR and AC108_NODE first.
+ *
+ * Copyright (c) 2020-2021 NVIDIA CORPORATION. All rights reserved.
+ * Copyright (c) 2026 Nano Reborn contributors
+ */
+#define HDR40_I2S_DIN
+#include "jetson-nano-hdr40-i2s.dtsi"
+
+&{/} {
+	ac108_mclk: clock-ac108-mclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+		clock-output-names = "ac108-mclk";
+	};
+};
+
+&{/i2c@7000c400} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	AC108_NODE {
+		compatible = "x-powers,ac108";
+		reg = <AC108_ADDR>;
+		#sound-dai-cells = <0>;
+		clocks = <&ac108_mclk>;
+		sound-name-prefix = "x";
+
+		port {
+			ac108_ep: endpoint {
+				remote-endpoint = <&i2s4_dap_ep>;
+			};
+		};
+	};
+};
+
+&i2s4_dap_ep {
+	remote-endpoint = <&ac108_ep>;
+	dai-format = "dsp_a";
+	bitclock-master = <&ac108_ep>;
+	frame-master = <&ac108_ep>;
+};
+
+&{/sound} {
+	widgets = "Microphone", "x Mic";
+
+	routing =
+		/* AC108 -> I2S4 */
+		"I2S4 DAP-Capture",	"x Capture",
+		/* microphones, as in the R32.7.6 overlay */
+		"x MIC1N",	"x Mic",
+		"x MIC1P",	"x Mic",
+		"x MIC2N",	"x Mic",
+		"x MIC2P",	"x Mic",
+		"x MIC3N",	"x Mic",
+		"x MIC3P",	"x Mic",
+		"x MIC4N",	"x Mic",
+		"x MIC4P",	"x Mic";
+};

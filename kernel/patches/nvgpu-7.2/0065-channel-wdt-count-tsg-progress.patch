@@ -1,0 +1,181 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: [PATCH] gpu: nvgpu: channel watchdog counts TSG-wide progress
+
+The per-channel watchdog only treats movement of the channel's own
+{gp,pb}_get as progress. User space can submit a job on a second channel
+of a TSG that waits, for example on a semaphore, for the first channel.
+Behind a deep compute queue that second channel cannot advance until the
+compute channel has drained, so it is force-reset after ch_wdt_timeout_ms
+although the TSG keeps completing jobs.
+
+Add a per-TSG progress counter, bumped when a tracked job of any channel
+in the TSG completes and when a channel watchdog sees its own GET
+advance, and rewind a channel watchdog when the counter moved since the
+timer was (re)started. This mirrors what gk20a_fifo_check_tsg_ctxsw_timeout()
+already does for the ctxsw timeout. A real hang stops job completions
+and GET movement on every channel of the TSG, so it is still recovered
+after ch_wdt_timeout_ms.
+
+debugfs gpu.0/ch_wdt_tsg_progress (default Y) restores the old
+per-channel-only behaviour when set to N; gpu.0/ch_wdt_tsg_rewinds
+counts rewinds caused only by sibling progress.
+
+--- a/drivers/gpu/nvgpu/common/fifo/channel.c	2026-10-29 19:31:05.133489910 +0900
++++ b/drivers/gpu/nvgpu/common/fifo/channel.c	2026-10-29 19:31:33.385672081 +0900
+@@ -1396,6 +1396,34 @@
+ 	return nvgpu_gp_free_count(c);
+ }
+ 
++/*
++ * Forward progress of a whole TSG for the channel watchdog.
++ *
++ * Channels of one TSG share a GR context and are ordered against each other
++ * by userspace (for example with semaphores). A channel that only
++ * waits for a sibling (for example a CUDA context synchronize behind a deep
++ * compute queue on another channel) cannot move its own {gp,pb}_get until
++ * the sibling has drained, although the TSG advances the whole time. Count
++ * completed tracked jobs and observed {gp,pb}_get movement of any channel
++ * in the TSG as progress, like gk20a_fifo_check_tsg_ctxsw_timeout() already
++ * does for the ctxsw timeout. A real hang still stops every such signal.
++ */
++static void gk20a_channel_tsg_progress(struct channel_gk20a *ch)
++{
++	struct tsg_gk20a *tsg = tsg_gk20a_from_ch(ch);
++
++	if (tsg != NULL) {
++		nvgpu_atomic_inc(&tsg->wdt_progress);
++	}
++}
++
++static int gk20a_channel_tsg_progress_read(struct channel_gk20a *ch)
++{
++	struct tsg_gk20a *tsg = tsg_gk20a_from_ch(ch);
++
++	return (tsg != NULL) ? nvgpu_atomic_read(&tsg->wdt_progress) : 0;
++}
++
+ static void __gk20a_channel_timeout_start(struct channel_gk20a *ch)
+ {
+ 	if (gk20a_channel_check_timedout(ch)) {
+@@ -1405,6 +1433,7 @@
+ 
+ 	ch->timeout.gp_get = ch->g->ops.fifo.userd_gp_get(ch->g, ch);
+ 	ch->timeout.pb_get = ch->g->ops.fifo.userd_pb_get(ch->g, ch);
++	ch->timeout.tsg_progress = gk20a_channel_tsg_progress_read(ch);
+ 	ch->timeout.running = true;
+ 	nvgpu_timeout_init(ch->g, &ch->timeout.timer,
+ 			ch->timeout.limit_ms,
+@@ -1545,6 +1574,7 @@
+ 	u32 new_gp_get;
+ 	u64 pb_get;
+ 	u64 new_pb_get;
++	int tsg_progress;
+ 
+ 	nvgpu_log_fn(g, " ");
+ 
+@@ -1558,6 +1588,7 @@
+ 	nvgpu_spinlock_acquire(&ch->timeout.lock);
+ 	gp_get = ch->timeout.gp_get;
+ 	pb_get = ch->timeout.pb_get;
++	tsg_progress = ch->timeout.tsg_progress;
+ 	nvgpu_spinlock_release(&ch->timeout.lock);
+ 
+ 	new_gp_get = g->ops.fifo.userd_gp_get(ch->g, ch);
+@@ -1565,6 +1596,14 @@
+ 
+ 	if (new_gp_get != gp_get || new_pb_get != pb_get) {
+ 		/* Channel has advanced, timer keeps going but resets */
++		gk20a_channel_tsg_progress(ch);
++		gk20a_channel_timeout_rewind(ch);
++	} else if (g->ch_wdt_tsg_progress &&
++		   gk20a_channel_tsg_progress_read(ch) != tsg_progress) {
++		/* A sibling in the TSG has advanced; this one may wait on it */
++		g->ch_wdt_tsg_rewinds++;
++		nvgpu_log_info(g, "ch %d wdt rewound by TSG progress",
++			       ch->chid);
+ 		gk20a_channel_timeout_rewind(ch);
+ 	} else if (nvgpu_timeout_peek_expired(&ch->timeout.timer) == 0) {
+ 		/* Seems stuck but waiting to time out */
+@@ -2056,6 +2095,9 @@
+ 
+ 		WARN_ON(c->sync == NULL);
+ 
++		/* A completed job is forward progress for the whole TSG. */
++		gk20a_channel_tsg_progress(c);
++
+ 		if (c->sync != NULL) {
+ 			if (c->has_os_fence_framework_support &&
+ 				g->os_channel.os_fence_framework_inst_exists(c)) {
+diff -ruN a/drivers/gpu/nvgpu/include/nvgpu/channel.h b/drivers/gpu/nvgpu/include/nvgpu/channel.h
+--- a/drivers/gpu/nvgpu/include/nvgpu/channel.h	2026-10-29 19:31:05.138145649 +0900
++++ b/drivers/gpu/nvgpu/include/nvgpu/channel.h	2026-10-29 19:31:33.379058659 +0900
+@@ -173,6 +173,8 @@
+ 	bool running;
+ 	u32 gp_get;
+ 	u64 pb_get;
++	/* TSG wdt_progress value seen when the timer was (re)started */
++	int tsg_progress;
+ 
+ 	/* lock not needed */
+ 	u32 limit_ms;
+diff -ruN a/drivers/gpu/nvgpu/include/nvgpu/gk20a.h b/drivers/gpu/nvgpu/include/nvgpu/gk20a.h
+--- a/drivers/gpu/nvgpu/include/nvgpu/gk20a.h	2026-10-29 19:31:05.145838791 +0900
++++ b/drivers/gpu/nvgpu/include/nvgpu/gk20a.h	2026-10-29 19:31:33.380083198 +0900
+@@ -1494,6 +1494,14 @@
+ 	u32 gr_idle_timeout_default;
+ 	bool timeouts_disabled_by_user;
+ 	unsigned int ch_wdt_timeout_ms;
++	/*
++	 * Count progress of any channel in the same TSG as progress for a
++	 * channel watchdog (default on). Off restores the per-channel-only
++	 * R32 behaviour.
++	 */
++	bool ch_wdt_tsg_progress;
++	/* Watchdog rewinds caused only by TSG sibling progress (debugfs) */
++	u32 ch_wdt_tsg_rewinds;
+ 	u32 fifo_eng_timeout_us;
+ 
+ 	struct nvgpu_mutex power_lock;
+diff -ruN a/drivers/gpu/nvgpu/include/nvgpu/tsg.h b/drivers/gpu/nvgpu/include/nvgpu/tsg.h
+--- a/drivers/gpu/nvgpu/include/nvgpu/tsg.h	2026-10-29 19:31:05.141842901 +0900
++++ b/drivers/gpu/nvgpu/include/nvgpu/tsg.h	2026-10-29 19:31:33.379451719 +0900
+@@ -81,6 +81,14 @@
+ 
+ 	struct nvgpu_tsg_sm_error_state *sm_error_states;
+ 
++	/*
++	 * Bumped whenever a tracked job of any channel in this TSG completes
++	 * or a channel watchdog sees its {gp,pb}_get advance. Channel
++	 * watchdogs of the TSG treat a change as progress (see
++	 * gk20a->ch_wdt_tsg_progress).
++	 */
++	nvgpu_atomic_t wdt_progress;
++
+ #define NVGPU_SM_EXCEPTION_TYPE_MASK_NONE		(0x0U)
+ #define NVGPU_SM_EXCEPTION_TYPE_MASK_FATAL		(0x1U << 0)
+ 	u32 sm_exception_mask_type;
+diff -ruN a/drivers/gpu/nvgpu/os/linux/debug.c b/drivers/gpu/nvgpu/os/linux/debug.c
+--- a/drivers/gpu/nvgpu/os/linux/debug.c	2026-10-29 19:31:05.154722054 +0900
++++ b/drivers/gpu/nvgpu/os/linux/debug.c	2026-10-29 19:31:33.383756901 +0900
+@@ -398,6 +398,10 @@
+ 
+ 	debugfs_create_u32("ch_wdt_timeout_ms", S_IRUGO|S_IWUSR,
+ 		l->debugfs, &g->ch_wdt_timeout_ms);
++	debugfs_create_bool("ch_wdt_tsg_progress", S_IRUGO|S_IWUSR,
++		l->debugfs, &g->ch_wdt_tsg_progress);
++	debugfs_create_u32("ch_wdt_tsg_rewinds", S_IRUGO,
++		l->debugfs, &g->ch_wdt_tsg_rewinds);
+ 
+ 	debugfs_create_u32("disable_syncpoints", S_IRUGO,
+ 		l->debugfs, &g->disable_syncpoints);
+diff -ruN a/drivers/gpu/nvgpu/os/linux/driver_common.c b/drivers/gpu/nvgpu/os/linux/driver_common.c
+--- a/drivers/gpu/nvgpu/os/linux/driver_common.c	2026-10-29 19:31:05.150975543 +0900
++++ b/drivers/gpu/nvgpu/os/linux/driver_common.c	2026-10-29 19:31:33.383302480 +0900
+@@ -125,6 +125,7 @@
+ 		g->gr_idle_timeout_default = (u32)ULONG_MAX;
+ 	}
+ 	g->ch_wdt_timeout_ms = platform->ch_wdt_timeout_ms;
++	g->ch_wdt_tsg_progress = true;
+ 	g->fifo_eng_timeout_us = GRFIFO_TIMEOUT_CHECK_PERIOD_US;
+ }
+ 

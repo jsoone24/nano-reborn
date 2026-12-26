@@ -1,0 +1,66 @@
+soctherm: report the stock L4T thermal trend for passive trips
+
+Upstream soctherm has no .get_trend, so get_tz_trend() compares raw
+consecutive samples. The T210 sensors move by one 0.5 C step from sample to
+sample, so above a passive trip step_wise sees RAISING and DROPPING alternate
+and changes the cooling state at random. BSP 0062 papered over this with fixed
+cooling-state floors.
+
+The stock L4T driver (kernel-4.9 soctherm.c tegra_thermctl_get_trend)
+reports, relative to the trip: above it a rising or unchanged sample is
+RAISING and a falling one STABLE; below it DROPPING; at it STABLE. Port that
+to the 7.2 callback signature (the trip is passed in). With it step_wise
+raises the state while the zone stays hot, holds it while it cools above the
+trip and releases it below. tegra_soctherm.stock_trend=0 restores the
+sample-difference trend at runtime; an invalid trip temperature falls back
+to it too.
+
+--- a/drivers/thermal/tegra/soctherm.c
++++ b/drivers/thermal/tegra/soctherm.c
+@@ -730,8 +730,46 @@ static int tegra_thermctl_set_trips(struct thermal_zone_device *tz, int lo, int
+ 	return 0;
+ }
+ 
++/*
++ * Trend for passive (step_wise) trips, as the stock L4T soctherm driver reports
++ * it (tegra_thermctl_get_trend, kernel-4.9 soctherm.c): above the trip a rising
++ * or unchanged sample is RAISING and a falling one is STABLE, so sensor noise
++ * of one LSB never steps the cooling state back down while the zone is still
++ * above the trip; at or below the trip the state is released. Without this
++ * callback the core compares raw consecutive samples, and step_wise
++ * random-walks the cooling state on noise above the trip.
++ * tegra_soctherm.stock_trend=0 restores the core's sample-difference trend.
++ */
++static bool stock_trend = true;
++module_param(stock_trend, bool, 0644);
++MODULE_PARM_DESC(stock_trend,
++		 "Report the stock L4T thermal trend for passive trips (default true)");
++
++static int tegra_thermctl_get_trend(struct thermal_zone_device *tz,
++				    const struct thermal_trip *trip,
++				    enum thermal_trend *trend)
++{
++	int temp = READ_ONCE(tz->temperature);
++	int last = READ_ONCE(tz->last_temperature);
++	int trip_temp = READ_ONCE(trip->temperature);
++
++	if (!READ_ONCE(stock_trend) || trip_temp == THERMAL_TEMP_INVALID)
++		return -EINVAL;	/* core falls back to the sample difference */
++
++	if (temp > trip_temp)
++		*trend = temp >= last ? THERMAL_TREND_RAISING :
++					THERMAL_TREND_STABLE;
++	else if (temp < trip_temp)
++		*trend = THERMAL_TREND_DROPPING;
++	else
++		*trend = THERMAL_TREND_STABLE;
++
++	return 0;
++}
++
+ static const struct thermal_zone_device_ops tegra_of_thermal_ops = {
+ 	.get_temp = tegra_thermctl_get_temp,
++	.get_trend = tegra_thermctl_get_trend,
+ 	.set_trip_temp = tegra_thermctl_set_trip_temp,
+ 	.set_trips = tegra_thermctl_set_trips,
+ };

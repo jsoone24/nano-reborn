@@ -1,0 +1,81 @@
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -75,6 +75,10 @@
+ 
+ #include <nvgpu/linux/dma.h>
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++#include <linux/nvmap-vpr-lease.h>
++#endif
++
+ #include "gm20b/clk_gm20b.h"
+ 
+ #include "scale.h"
+@@ -131,6 +135,27 @@
+ 	secure_buffer->destroy = NULL;
+ }
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++/* One GM20B per T210: the secure buffer is a protected nvmap VPR lease. */
++static struct nvmap_vpr_lease gk20a_tegra_vpr_lease;
++
++static void gk20a_tegra_secure_lease_destroy(struct gk20a *g,
++				struct secure_page_buffer *secure_buffer)
++{
++	int err = nvmap_vpr_lease_release(&gk20a_tegra_vpr_lease);
++
++	if (err) {
++		/* Keep the buffer description; nvmap retirement keeps waiting. */
++		nvgpu_err(g, "VPR secure buffer lease release failed: %d", err);
++		return;
++	}
++	secure_buffer->destroy = NULL;
++	secure_buffer->size = 0;
++	secure_buffer->phys = 0;
++	secure_buffer->used = 0;
++}
++#endif
++
+ static int gk20a_tegra_secure_alloc(struct gk20a *g,
+ 			     struct gr_ctx_buffer_desc *desc,
+ 			     size_t size)
+@@ -762,16 +787,32 @@
+ 
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
+ 	/*
+-	 * The modern kernel has no protected VPR supplier yet (Full gate):
+-	 * tegra_vpr_dev is only nvmap's uninitialised placeholder device and
+-	 * must never reach the DMA API (dma_direct_alloc oopses on it).
+-	 * Run without VPR, the same path L4T takes
+-	 * on platforms with VPR disabled.
++	 * tegra_vpr_dev never reaches the DMA API here (it oopses in
++	 * dma_direct_alloc). The secure buffer is a lease from
++	 * nvmap's protected fixed VPR heap (nvmap.vpr_admit=1 with the
++	 * tegra210-vpr protector); without it, run without VPR exactly as
++	 * before, the path L4T takes on platforms with VPR disabled.
+ 	 */
+ 	(void)attrs;
+ 	(void)iova;
+-	(void)secure_buffer;
+-	nvgpu_info(g, "no VPR supplier: secure buffer and VPR disabled");
++	{
++		int err = nvmap_vpr_lease_acquire(platform->secure_buffer_size,
++						  &gk20a_tegra_vpr_lease);
++
++		if (err) {
++			nvgpu_log_info(g, "VPR lease: %d", err);
++			nvgpu_info(g, "no VPR supplier: secure buffer and VPR disabled");
++			return 0;
++		}
++	}
++	secure_buffer->size = platform->secure_buffer_size;
++	secure_buffer->phys = gk20a_tegra_vpr_lease.phys;
++	secure_buffer->used = 0;
++	secure_buffer->destroy = gk20a_tegra_secure_lease_destroy;
++	g->ops.secure_alloc = gk20a_tegra_secure_alloc;
++	__nvgpu_set_enabled(g, NVGPU_SUPPORT_VPR, true);
++	nvgpu_info(g, "JNR_VPR_SECURE_BUFFER %zu bytes at %pa (protected lease)",
++		   secure_buffer->size, &gk20a_tegra_vpr_lease.phys);
+ 	return 0;
+ #endif
+ 	attrs |= DMA_ATTR_NO_KERNEL_MAPPING;

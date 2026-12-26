@@ -1,0 +1,17 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -184,3 +184,14 @@
+ 		};
+ 	};
+ };
++
++/*
++ * HDMI hot-plug after the cboot -> kernel handover. Upstream's VDD_HUB_3V3
++ * (gpio-6, PA6) has no consumer, so the regulator core switches it off. The
++ * stock Nano DT never releases PA6 (output-high in run mode). Keep the rail on
++ * as stock does. MAX77620 GPIO1 is left as upstream.
++ */
++&vdd_hub_3v3 {
++	regulator-always-on;
++	regulator-boot-on;
++};

@@ -1,0 +1,20 @@
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -3444,11 +3444,13 @@
+  * core power timers at init and, at syscore suspend, the CPU power timers
+  * (32 kHz) and the core power request output enable. Upstream arm64 leaves
+  * them untouched because tegra_pm_validate_suspend_mode() is ARM-only, so
+- * the "nvidia,suspend-mode" DT data is unused. Off by default; a deep
+- * suspend experiment enables it with
+- * /sys/module/pmc/parameters/t210_sc7_params. s2idle never calls it.
++ * the "nvidia,suspend-mode" DT data is unused. With them the Nano resumes
++ * from SC7 on the RTC alarm. On by default, so that the device tree values
++ * apply; writing 0 to
++ * /sys/module/pmc/parameters/t210_sc7_params restores upstream behaviour.
++ * s2idle never calls it.
+  */
+-static bool t210_sc7_params;
++static bool t210_sc7_params = true;
+ module_param(t210_sc7_params, bool, 0644);
+ MODULE_PARM_DESC(t210_sc7_params,
+ 		 "T210: program L4T SC7 PMC power timers and PWRREQ_OE at system suspend");

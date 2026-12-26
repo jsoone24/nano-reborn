@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright (c) 2019 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Nano Reborn contributors (changes, 2026)
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms and conditions of the GNU General Public License,
+# version 2, as published by the Free Software Foundation.
+#
+# This program is distributed in the hope it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+# more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+# Nano Reborn: first-boot setup dispatcher.
+# Adapted from NVIDIA nvidia-l4t-oem-config 32.7.6 nv-oem-config.service (GPL-2.0-only), based on Ubuntu
+# oem-config.service. Changes: runs only while /var/lib/nano-reborn/oem-config.pending exists, after the
+# image's first-boot unit (partition/filesystem growth, SSH host keys, machine-id).
+[Unit]
+Description=Nano Reborn system configuration dispatcher (HDMI desktop or serial console)
+# Nothing in the setup isolates any more; the unit still stays out of a manual isolate (it finishes on its own once an
+# administrator exists; an isolate would make it fail and leave the system degraded).
+IgnoreOnIsolate=yes
+After=nano-reborn-firstboot.service nano-reborn-boot-report.service systemd-udev-trigger.service systemd-user-sessions.service
+ConditionPathExists=/var/lib/nano-reborn/oem-config.pending
+ConditionKernelCommandLine=!single
+ConditionKernelCommandLine=!rescue
+ConditionKernelCommandLine=!emergency
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/nano-reborn/oem-config/jnr-oem-config-dispatch
+ExecStopPost=/usr/lib/nano-reborn/oem-config/jnr-oem-config-post

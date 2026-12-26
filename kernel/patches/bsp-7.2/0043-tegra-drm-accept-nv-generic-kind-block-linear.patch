@@ -1,0 +1,101 @@
+drm/tegra: accept (and optionally advertise) NVIDIA's kind-0xfe spelling of 2D
+block-linear modifiers.
+
+A client that canonicalizes modifiers as drm_fourcc.h describes uses
+DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, h); upstream tegra-drm
+7.2.8 lists and decodes only the kind-0 16BX2_BLOCK(h) spelling, although
+drm_fourcc_canonicalize_nvidia_format_mod() defines them as the same layout.
+
+Change:
+- fb.c tegra_fb_get_tiling: with nv_generic_kind_accept=1 map kind 0xfe (c=0,
+   g=0, other bits zero) to kind 0 before the switch.
+- dc.c primary plane: with nv_generic_kind_advertise=1 (load time) T124+
+   advertise the six kind-0xfe modifiers in addition. Runtime toggle:
+   /sys/module/tegra_drm/parameters/nv_generic_kind_accept (0644, checked at
+   every atomic check); nv_generic_kind_advertise is 0444. Default off =
+   upstream behaviour.
+
+--- a/drivers/gpu/drm/tegra/dc.c
++++ b/drivers/gpu/drm/tegra/dc.c
+@@ -714,6 +714,25 @@ static const u64 tegra124_modifiers[] = {
+ 	DRM_FORMAT_MOD_INVALID
+ };
+ 
++/* Tegra124_modifiers plus the kind-0xfe spellings (fb.c). */
++static const u64 tegra124_modifiers_nv_kind[] = {
++	DRM_FORMAT_MOD_LINEAR,
++	DRM_FORMAT_MOD_NVIDIA_16BX2_BLOCK(0),
++	DRM_FORMAT_MOD_NVIDIA_16BX2_BLOCK(1),
++	DRM_FORMAT_MOD_NVIDIA_16BX2_BLOCK(2),
++	DRM_FORMAT_MOD_NVIDIA_16BX2_BLOCK(3),
++	DRM_FORMAT_MOD_NVIDIA_16BX2_BLOCK(4),
++	DRM_FORMAT_MOD_NVIDIA_16BX2_BLOCK(5),
++	DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, 0),
++	DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, 1),
++	DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, 2),
++	DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, 3),
++	DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, 4),
++	DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, 5),
++	DRM_FORMAT_MOD_INVALID
++};
++extern bool tegra_nv_generic_kind_advertise;
++
+ static int tegra_plane_atomic_check(struct drm_plane *plane,
+ 				    struct drm_atomic_commit *state)
+ {
+@@ -923,6 +942,8 @@ static struct drm_plane *tegra_primary_plane_create(struct drm_device *drm,
+ 	num_formats = dc->soc->num_primary_formats;
+ 	formats = dc->soc->primary_formats;
+ 	modifiers = dc->soc->modifiers;
++	if (tegra_nv_generic_kind_advertise && modifiers == tegra124_modifiers)
++		modifiers = tegra124_modifiers_nv_kind;
+ 
+ 	err = tegra_plane_interconnect_init(plane);
+ 	if (err) {
+--- a/drivers/gpu/drm/tegra/fb.c
++++ b/drivers/gpu/drm/tegra/fb.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <linux/console.h>
++#include <linux/moduleparam.h>
+ 
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
+@@ -34,6 +35,24 @@ bool tegra_fb_is_bottom_up(struct drm_framebuffer *framebuffer)
+ 	return false;
+ }
+ 
++/*
++ * A client that canonicalizes modifiers as drm_fourcc.h describes spells
++ * uncompressed 2D block-linear surfaces as
++ * DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, s, 0, 0xfe, h): page kind 0xfe, the
++ * "generic" kind that drm_fourcc_canonicalize_nvidia_format_mod() maps the
++ * legacy kind-0 16BX2_BLOCK(h) modifiers to. Both spellings describe the same
++ * memory layout. Runtime toggle (checked at every plane atomic check):
++ * /sys/module/tegra_drm/parameters/nv_generic_kind_accept. Advertising the
++ * kind-0xfe spellings in IN_FORMATS is load-time only:
++ * tegra_drm.nv_generic_kind_advertise=1.
++ */
++bool tegra_nv_generic_kind_accept;
++module_param_named(nv_generic_kind_accept, tegra_nv_generic_kind_accept, bool, 0644);
++MODULE_PARM_DESC(nv_generic_kind_accept, "Accept NVIDIA block-linear modifiers with page kind 0xfe");
++bool tegra_nv_generic_kind_advertise;
++module_param_named(nv_generic_kind_advertise, tegra_nv_generic_kind_advertise, bool, 0444);
++MODULE_PARM_DESC(nv_generic_kind_advertise, "Also list kind-0xfe block-linear modifiers in IN_FORMATS (load time)");
++
+ int tegra_fb_get_tiling(struct drm_framebuffer *framebuffer,
+ 			struct tegra_bo_tiling *tiling)
+ {
+@@ -46,6 +65,11 @@ int tegra_fb_get_tiling(struct drm_framebuffer *framebuffer,
+ 			tiling->sector_layout = TEGRA_BO_SECTOR_LAYOUT_GPU;
+ 
+ 		modifier &= ~DRM_FORMAT_MOD_NVIDIA_SECTOR_LAYOUT;
++
++		/* Generic kind 0xfe, no compression, GOB generation 0 -> kind 0. */
++		if (READ_ONCE(tegra_nv_generic_kind_accept) && (modifier & 0x10) &&
++		    (modifier & 0x00ffffffffffffe0ULL) == (0xfeULL << 12))
++			modifier &= ~(0xffULL << 12);
+ 	}
+ 
+ 	switch (modifier) {

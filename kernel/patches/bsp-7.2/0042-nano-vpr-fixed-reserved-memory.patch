@@ -1,0 +1,26 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -195,3 +195,23 @@
+ 	regulator-always-on;
+ 	regulator-boot-on;
+ };
++
++/*
++ * VPR V2 (BSP 0041): a fixed 32 MiB no-map region inside the stock VPR window
++ * (stock R32: "nvidia,vpr-carveout", 400 MiB reusable, 4 MiB aligned,
++ * alloc-ranges 0x80000000 + 0x70000000). The compatible is deliberately not
++ * "nvidia,vpr-carveout": nvmap claims that one and its legacy VPR init returns
++ * -EOPNOTSUPP (nvmap 0032 refusal), failing the whole nvmap probe. The MC is
++ * programmed only with tegra210_vpr.protect=1.
++ */
++/ {
++	reserved-memory {
++		vpr_fixed: vpr-fixed {
++			compatible = "nvidia,tegra210-vpr-fixed";
++			size = <0x0 0x02000000>;
++			alignment = <0x0 0x00400000>;
++			alloc-ranges = <0x0 0x80000000 0x0 0x70000000>;
++			no-map;
++		};
++	};
++};

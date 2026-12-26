@@ -1,0 +1,12 @@
+# Unified patches deliberately contain a context-prefix space before source tabs.
+# Validate them by application/build; stripping that space would corrupt the patch.
+kernel/patches/**/*.patch -whitespace
+
+# On a build computer these can be links to folders on another disk. They are never part of a published tree:
+# publish the output of "git archive".
+/.local export-ignore
+/artifacts export-ignore
+/cache export-ignore
+/downloads export-ignore
+/output export-ignore
+/third_party export-ignore

@@ -1,0 +1,127 @@
+drm/tegra: sor: DP boot retrain policy and sink identification
+
+BSP 0066 retrains every DP link that was first enabled before userspace became
+DRM master, 5 s after the enable, even when the link status reads good, for
+sinks that show no picture from the cold-boot fbdev link. It is not known
+whether such a sink needs the late retrain or only the link-status/IRQ_HPD
+handling.
+
+Make the policy explicit: dp_boot_retrain=0 never (link-status check and
+IRQ_HPD only) dp_boot_retrain=1 always once (0066 behaviour, still the
+default) dp_boot_retrain=2 only for sinks listed in
+tegra_sor_dp_boot_retrain_sinks[] or after a failed first link check and log
+the sink's DPCD 0x400 identification (OUI, device id, revisions) at the first
+check, which is what a quirk table entry needs.
+
+Also document why the master test stays lockless: the fbdev client holds
+master_mutex across the commit that reaches tegra_sor_dp_enable()
+(drm_master_internal_acquire), so taking it there would self-deadlock.
+
+--- a/drivers/gpu/drm/tegra/sor.c
++++ b/drivers/gpu/drm/tegra/sor.c
+@@ -46,10 +46,50 @@
+ /* maximum number of consecutive retrains without a good link in between */
+ #define TEGRA_SOR_DP_MAX_RETRAINS 3
+ 
+-static bool dp_boot_retrain = true;
+-module_param(dp_boot_retrain, bool, 0644);
++/*
++ * Boot retrain policy for a DP link first enabled before userspace became DRM
++ * master (the fbdev initial configuration):
++ *   0 - never; only the link-status check and IRQ_HPD can retrain;
++ *   1 - always retrain once (the BSP 0066 behaviour; Dell U2725QE in PbP
++ *       showed no picture from the cold-boot fbdev link);
++ *   2 - only when the sink is listed in tegra_sor_dp_boot_retrain_sinks[] or
++ *       the first link check fails.
++ * The first check logs the sink identification (DPCD 0x400) so that a sink
++ * that needs the late retrain can be listed and the default moved to 2.
++ */
++#define TEGRA_SOR_DP_BOOT_RETRAIN_OFF		0
++#define TEGRA_SOR_DP_BOOT_RETRAIN_ALWAYS	1
++#define TEGRA_SOR_DP_BOOT_RETRAIN_QUIRK		2
++
++static unsigned int dp_boot_retrain = TEGRA_SOR_DP_BOOT_RETRAIN_ALWAYS;
++module_param(dp_boot_retrain, uint, 0644);
+ MODULE_PARM_DESC(dp_boot_retrain,
+-		 "Retrain a DP link that was enabled before userspace took over (default: true)");
++		 "Retrain a DP link enabled before userspace took over: 0 never, 1 always (default), 2 listed sinks or failed check");
++
++/* sinks known to ignore a valid early link (DPCD 0x400 OUI + device id) */
++static const struct tegra_sor_dp_sink_id {
++	u8 oui[3];
++	u8 device_id[6];
++} tegra_sor_dp_boot_retrain_sinks[] = {
++	/* filled from the "DP sink" log line of the attribution run */
++};
++
++static bool tegra_sor_dp_sink_needs_boot_retrain(const struct drm_dp_desc *desc)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(tegra_sor_dp_boot_retrain_sinks); i++) {
++		const struct tegra_sor_dp_sink_id *id =
++			&tegra_sor_dp_boot_retrain_sinks[i];
++
++		if (!memcmp(desc->ident.oui, id->oui, sizeof(id->oui)) &&
++		    !memcmp(desc->ident.device_id, id->device_id,
++			    sizeof(id->device_id)))
++			return true;
++	}
++
++	return false;
++}
+ 
+ #define SOR_REKEY 0x38
+ 
+@@ -2814,9 +2854,16 @@
+ 	 * show a picture and don't signal an IRQ_HPD either. Retrain the link
+ 	 * once if it was first enabled before userspace became DRM master.
+ 	 */
++	/*
++	 * The master test is a lockless boot heuristic on purpose: the fbdev
++	 * client holds master_mutex across the commit that ends up here
++	 * (drm_master_internal_acquire), so taking it would self-deadlock. A
++	 * racing SET_MASTER at most costs or saves one boot retrain.
++	 */
+ 	if (!sor->dp_boot_checked) {
+-		sor->dp_boot_retrain_pending = dp_boot_retrain &&
+-				       !READ_ONCE(encoder->dev->master);
++		sor->dp_boot_retrain_pending =
++			READ_ONCE(dp_boot_retrain) != TEGRA_SOR_DP_BOOT_RETRAIN_OFF &&
++			!READ_ONCE(encoder->dev->master);
+ 		sor->dp_boot_checked = true;
+ 	}
+ 
+@@ -3073,6 +3120,32 @@
+ 	boot_retrain = sor->dp_boot_retrain_pending;
+ 	sor->dp_boot_retrain_pending = false;
+ 
++	if (boot_retrain) {
++		struct drm_dp_desc desc;
++
++		if (drm_dp_read_desc(sor->aux, &desc, false) == 0) {
++			dev_info(sor->dev,
++				 "DP sink: OUI %3phD device id %*phD (\"%.*s\") hw %u.%u sw %u.%u\n",
++				 desc.ident.oui,
++				 (int)sizeof(desc.ident.device_id),
++				 desc.ident.device_id,
++				 (int)strnlen((const char *)desc.ident.device_id,
++					      sizeof(desc.ident.device_id)),
++				 (const char *)desc.ident.device_id,
++				 desc.ident.hw_rev >> 4, desc.ident.hw_rev & 0xf,
++				 desc.ident.sw_major_rev,
++				 desc.ident.sw_minor_rev);
++
++			if (READ_ONCE(dp_boot_retrain) ==
++			    TEGRA_SOR_DP_BOOT_RETRAIN_QUIRK &&
++			    !tegra_sor_dp_sink_needs_boot_retrain(&desc))
++				boot_retrain = false;
++		} else if (READ_ONCE(dp_boot_retrain) ==
++			   TEGRA_SOR_DP_BOOT_RETRAIN_QUIRK) {
++			boot_retrain = false;
++		}
++	}
++
+ 	/* acknowledge other IRQ_HPD sources (CP_IRQ, test requests, ...) */
+ 	err = drm_dp_dpcd_read_byte(sor->aux, DP_DEVICE_SERVICE_IRQ_VECTOR,
+ 				    &vector);

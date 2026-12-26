@@ -1,0 +1,20 @@
+--- a/drivers/gpu/nvgpu/os/linux/debug_clk_gv100.c
++++ b/drivers/gpu/nvgpu/os/linux/debug_clk_gv100.c
+@@ -19,6 +19,7 @@
+ #include "gv100/clk_gv100.h"
+ 
+ #include "os_linux.h"
++#include "debug_clk_gv100.h"
+ 
+ void nvgpu_clk_arb_pstate_change_lock(struct gk20a *g, bool lock);
+ 
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -6,6 +6,7 @@
+ ccflags-y += -I$(srctree.nvgpu)/include/uapi
+ # Downstream platform declarations; implementations still require a real port.
+ ccflags-y += -I$(srctree.nvidia)/include
++ccflags-y += -I$(srctree.nvidia)/../../hardware/nvidia/soc/tegra/kernel-include
+ ccflags-y += -I$(srctree.nvgpu-next)/drivers/gpu/nvgpu
+ 
+ ccflags-y += -I$(srctree)/drivers/devfreq

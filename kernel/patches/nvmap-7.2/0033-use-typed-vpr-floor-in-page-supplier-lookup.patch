@@ -1,0 +1,15 @@
+--- a/nvmap_alloc.c
++++ b/nvmap_alloc.c
+@@ -24,4 +24,5 @@
+ 
+ #include "nvmap_priv.h"
++#include "nvmap-vpr-floor-provider.h"
+ #include "nvmap-page-at.h"
+ 
+@@ -583,5 +584,5 @@
+ 		return dma_dev;
+ 
+-	ret = dma_set_resizable_heap_floor_size(dma_dev, 0);
++	ret = nvmap_vpr_set_floor(dma_dev, 0);
+ 	if (ret)
+ 		return ERR_PTR(ret);

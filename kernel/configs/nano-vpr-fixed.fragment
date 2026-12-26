@@ -1,0 +1,4 @@
+# Builds the fixed-VPR protector (BSP 0041). It does nothing without the DT node in
+# nano-vpr-fixed-dt.dtsi.txt, and it programs the MC only with the boot
+# parameter tegra210_vpr.protect=1.
+CONFIG_TEGRA210_VPR_PROTECT=y

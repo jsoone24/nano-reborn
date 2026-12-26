@@ -1,0 +1,57 @@
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -1109,6 +1109,31 @@
+ EXPORT_SYMBOL(tegra_pmc_powergate_remove_clamping);
+ 
+ /**
++ * tegra_pmc_powergate_apply_clamping() - apply the GPU rail clamps
++ * @pmc: power management controller
++ * @id: partition ID (only TEGRA_POWERGATE_3D with a GPU clamp register)
++ *
++ * L4T nvgpu railgating clamps the GPU outputs before the rail is cut by
++ * writing 1 to GPU_RG_CNTRL and reading it back to post the write. Upstream
++ * only exported the release; this is its counterpart.
++ */
++int tegra_pmc_powergate_apply_clamping(struct tegra_pmc *pmc, unsigned int id)
++{
++	if (!tegra_powergate_is_available(pmc, id))
++		return -EINVAL;
++	if (id != TEGRA_POWERGATE_3D || !pmc->soc->has_gpu_clamps)
++		return -EOPNOTSUPP;
++
++	mutex_lock(&pmc->powergates_lock);
++	tegra_pmc_writel(pmc, 1, GPU_RG_CNTRL);
++	(void)tegra_pmc_readl(pmc, GPU_RG_CNTRL);
++	mutex_unlock(&pmc->powergates_lock);
++
++	return 0;
++}
++EXPORT_SYMBOL(tegra_pmc_powergate_apply_clamping);
++
++/**
+  * tegra_pmc_powergate_sequence_power_up() - power up partition
+  * @pmc: power management controller
+  * @id: partition ID
+--- a/include/soc/tegra/pmc.h
++++ b/include/soc/tegra/pmc.h
+@@ -151,6 +151,7 @@
+ int tegra_pmc_powergate_power_on(struct tegra_pmc *pmc, unsigned int id);
+ int tegra_pmc_powergate_power_off(struct tegra_pmc *pmc, unsigned int id);
+ int tegra_pmc_powergate_remove_clamping(struct tegra_pmc *pmc, unsigned int id);
++int tegra_pmc_powergate_apply_clamping(struct tegra_pmc *pmc, unsigned int id);
+ 
+ /* Must be called with clk disabled, and returns with clk enabled */
+ int tegra_pmc_powergate_sequence_power_up(struct tegra_pmc *pmc,
+@@ -182,6 +183,12 @@
+ {
+ 	return -ENOSYS;
+ }
++
++static inline int
++tegra_pmc_powergate_apply_clamping(struct tegra_pmc *pmc, unsigned int id)
++{
++	return -ENOSYS;
++}
+ 
+ /* Must be called with clk disabled, and returns with clk enabled */
+ static inline int

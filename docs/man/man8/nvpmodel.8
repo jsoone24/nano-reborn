@@ -1,0 +1,164 @@
+'\" t
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVPMODEL 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+nvpmodel \- show and set the power mode of the board
+.SH SYNOPSIS
+.B nvpmodel
+.RB [ \-h ]
+.RB [ \-q | \-m
+.IR ID | \fB\-\-restore\fR | \fB\-\-verify\fR | \fB\-\-import\fR
+.RI [ FILE ]| \fB\-p\fR | \fB\-\-list\fR | \fB\-d\fR
+.IR NAME ]
+.RB [ \-c
+.IR FILE ]
+.RB [ \-f
+.IR FILE ]
+.RB [ \-u
+.IR FILE ]
+.RB [ \-w
+.IR SECONDS ]
+.RB [ \-\-skip\-missing ]
+.RB [ \-\-boot ]
+.RB [ "\-o l4t" ]
+.RB [ \-v ]
+.SH DESCRIPTION
+A power mode says how many CPU cores run and how fast the CPU, the GPU and the memory may be.
+.B nvpmodel
+sets a mode, saves it, and sets it again at every start of the system.
+.PP
+The Jetson Nano has two modes:
+.TS
+l l l l l l.
+ID	Name	CPU cores	CPU maximum	GPU maximum	Memory maximum
+0	MAXN	4	no limit	no limit	no limit
+1	5W	2	918 MHz	640 MHz	1600 MHz
+.TE
+.PP
+A maximum that the kernel does not offer goes down to the next clock rate that it offers.
+Mode 0 is the default.
+.PP
+To change a mode you must be root. To show the mode you need no rights.
+The power mode menu in the top bar of the desktop changes the mode without a password.
+.PP
+This program belongs to Nano Reborn. It has the name and the usual options of the tool in NVIDIA Jetson Linux, but it is not an NVIDIA product.
+.SH OPTIONS
+Without an action, the program shows the mode.
+.SS Actions
+.TP
+.BR \-q ", " \-\-query
+Show the name of the mode, then its ID on a line of its own.
+.TP
+.BR \-m ", " \-\-mode " \fIID\fR"
+Set the mode and save it. If one setting cannot be made, the old settings come back and nothing is saved.
+.TP
+.B \-\-restore
+Set the saved mode and the saved fan profile again. The service
+.B nvpmodel.service
+does this at every start.
+.TP
+.B \-\-verify
+Compare the settings of the system with the mode. Each difference is one line.
+.TP
+.BR \-\-import " [\fIFILE\fR]"
+Read the power mode and the fan mode that a stock Jetson Linux system saved, set them and save them. Without
+.I FILE
+the program reads
+.IR /var/lib/nvpmodel/status .
+.TP
+.BR \-p ", " \-\-parse
+Only read the configuration file. With
+.B \-\-verbose
+also show what is in it.
+.TP
+.B \-\-list
+List the modes. Each line has the ID, the name and the word
+.B current
+for the present mode, separated by tabs.
+.TP
+.BR \-d ", " \-\-fmode ", " \-\-fan\-mode " \fINAME\fR"
+Set a fan profile and save it:
+.B quiet
+or
+.BR cool .
+.SS Other options
+.TP
+.BR \-c ", " \-\-config " \fIFILE\fR"
+Use this configuration file in place of
+.IR /etc/nvpmodel.conf .
+.TP
+.BR \-f ", " \-\-conf " \fIFILE\fR"
+The same. Without an action, also set the saved mode as
+.I FILE
+defines it, or the default mode of
+.IR FILE .
+.TP
+.BR \-u ", " \-\-udata " \fIFILE\fR"
+Save and read the mode in
+.IR FILE ,
+in the format of a stock system. The path must start with /.
+.TP
+.BR \-w ", " \-\-wait " \fISECONDS\fR"
+Wait before the action.
+.TP
+.B \-\-skip\-missing
+Skip the settings that this board or this kernel does not have.
+.TP
+.BR \-v ", " \-\-verbose
+Also show every setting of the mode.
+.TP
+.B \-\-boot
+No effect. For scripts written for the stock tool.
+.TP
+.BR "\-o l4t" ", " "\-\-os l4t"
+No effect. For scripts written for the stock tool; l4t is the only value.
+.TP
+.BR \-h ", " \-\-help
+Show the options.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+Error. With
+.BR \-\-verify :
+a setting differs.
+.TP
+.B 2
+Wrong option.
+.PP
+If the kernel cannot limit the memory clock, the program gives a warning, not an error.
+.SH FILES
+.TP
+.I /etc/nvpmodel.conf
+The modes and the fan profiles; see
+.BR nvpmodel.conf (5).
+.TP
+.I /var/lib/nano\-reborn/nvpmodel.json
+The saved mode.
+.TP
+.I /var/lib/nano\-reborn/nvpmodel\-fan.json
+The saved fan profile.
+.SH NOTES
+Run
+.B jetson_clocks \-\-restore
+before you change the mode if
+.BR jetson_clocks (1)
+holds the clocks.
+.SH EXAMPLES
+.nf
+nvpmodel \-q
+sudo nvpmodel \-m 1
+sudo nvpmodel \-\-verify
+sudo nvpmodel \-d cool
+.fi
+.SH SEE ALSO
+.BR nvpmodel.conf (5),
+.BR jetson_clocks (1),
+.BR tegrastats (1)
+.PP
+The modes of the Jetson Nano in the Jetson Linux Developer Guide (R32.7.6):
+.br
+https://docs.nvidia.com/jetson/archives/l4t\-archived/l4t\-3276/index.html

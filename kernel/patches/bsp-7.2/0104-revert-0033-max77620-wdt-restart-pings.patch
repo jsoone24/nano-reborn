@@ -1,0 +1,28 @@
+Revert BSP 0033 "max77620 wdt: no kernel pings during restart/power-off"
+
+Once system_state is SYSTEM_RESTART or SYSTEM_POWER_OFF userspace no longer
+runs, and the watchdog core does not ping an opened MAX77620 watchdog whose
+timeout equals its hardware maximum (see BSP 0103), so the early return in
+max77620_wdt_ping() is not reached on the shutdown path it was written for.
+Restart hangs are covered by BSP 0102 on watchdog0.
+
+--- a/drivers/watchdog/max77620_wdt.c
++++ b/drivers/watchdog/max77620_wdt.c
+@@ -87,17 +87,6 @@
+ {
+ 	struct max77620_wdt *wdt = watchdog_get_drvdata(wdt_dev);
+ 
+-	/*
+-	 * Once the kernel is restarting or powering off, stop feeding the PMIC.
+-	 * The watchdog core keeps pinging a running watchdog after userspace
+-	 * closed it without stopping it (systemd closes it on its way to
+-	 * systemd-shutdown), so a hang in device_shutdown() or a restart handler
+-	 * would otherwise never be reset. A normal restart or power-off finishes
+-	 * well inside the armed timeout (RebootWatchdogSec). Halt is left alone.
+-	 */
+-	if (system_state == SYSTEM_RESTART || system_state == SYSTEM_POWER_OFF)
+-		return 0;
+-
+ 	return regmap_update_bits(wdt->rmap, wdt->drv_data->reg_cnfg_glbl3,
+ 				  wdt->drv_data->wdtc_mask, 0x1);
+ }

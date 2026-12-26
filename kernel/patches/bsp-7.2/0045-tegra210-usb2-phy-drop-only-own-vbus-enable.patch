@@ -1,0 +1,44 @@
+--- a/drivers/phy/tegra/xusb-tegra210.c
++++ b/drivers/phy/tegra/xusb-tegra210.c
+@@ -1927,7 +1927,10 @@ static int tegra210_usb2_phy_set_mode(struct phy *phy, enum phy_mode mode,
+ 		if (submode == USB_ROLE_HOST) {
+ 			tegra210_xusb_padctl_id_override(padctl, true);
+ 
+-			err = regulator_enable(port->supply);
++			if (!port->supply_enabled) {
++				err = regulator_enable(port->supply);
++				port->supply_enabled = !err;
++			}
+ 		} else if (submode == USB_ROLE_DEVICE) {
+ 			tegra210_xusb_padctl_vbus_override(padctl, true);
+ 		} else if (submode == USB_ROLE_NONE) {
+@@ -1936,8 +1939,17 @@ static int tegra210_usb2_phy_set_mode(struct phy *phy, enum phy_mode mode,
+ 			 * USB_ROLE_NONE from USB_ROLE_DEVICE, regulator is not
+ 			 * be enabled.
+ 			 */
+-			if (regulator_is_enabled(port->supply))
++			/*
++			 * Drop only this port's own enable. The supply can be
++			 * physically on through another consumer (p3450:
++			 * VDD_5V_USB is shared), and regulator_is_enabled()
++			 * reports that state, so disabling on it unbalances the
++			 * use count.
++			 */
++			if (port->supply_enabled) {
+ 				regulator_disable(port->supply);
++				port->supply_enabled = false;
++			}
+ 
+ 			tegra210_xusb_padctl_id_override(padctl, false);
+ 			tegra210_xusb_padctl_vbus_override(padctl, false);
+--- a/drivers/phy/tegra/xusb.h
++++ b/drivers/phy/tegra/xusb.h
+@@ -313,6 +313,8 @@ struct tegra_xusb_usb2_port {
+ 	struct tegra_xusb_port base;
+ 
+ 	struct regulator *supply;
++	/* this port's own regulator_enable() of supply is outstanding */
++	bool supply_enabled;
+ 	enum usb_dr_mode mode;
+ 	bool internal;
+ 	int usb3_port_fake;

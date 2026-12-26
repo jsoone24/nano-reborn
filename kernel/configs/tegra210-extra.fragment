@@ -1,0 +1,2 @@
+# Add the upstream staging Tegra VI/CSI driver. This does not add proprietary ISP/Argus.
+CONFIG_VIDEO_TEGRA=m

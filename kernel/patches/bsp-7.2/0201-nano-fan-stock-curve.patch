@@ -1,0 +1,92 @@
+arm64: tegra: p3450 nvgpu: fan speeds and temperatures of the stock Nano
+
+The upstream p3450 zone puts the second fan speed on a trip of type "hot". The
+step_wise governor does not act on hot trips, so the fan stays at its first
+speed from 50 C to 96.5 C. Use the values of NVIDIA's R32.7.6 device tree
+instead: PWM 80, 120, 160 and 255 (tegra210-porg-pwm-fan.dtsi, active_pwm) at
+51, 61, 71 and 82 C with a hysteresis of 15, 9, 9 and 10 C
+(tegra210-porg-thermal-fan-est.dtsi, active_trip_temps and active_hysteresis).
+Stock uses the mean of the CPU and GPU sensors; this is the CPU zone.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -286,11 +286,75 @@
+  * 97 C, soctherm heavy throttle 100.5 C, shutdown 102 C). Upstream p3450 types
+  * its 96.5 C fan trip "critical", so the kernel powered the board off under a
+  * sustained passive-cooled load before the soctherm heavy CPU/GPU throttle
+- * (98.5 C here) could act. Keep the trip as the fan's top state only; shutdown
+- * stays with the SoC's 102.5 C cpu-shutdown-trip and the hardware thermtrip.
++ * (98.5 C here) could act. Shutdown stays with the SoC's 102.5 C
++ * cpu-shutdown-trip and the hardware thermtrip.
++ *
++ * The fan has the speeds, temperatures and hysteresis of the stock device tree
++ * (tegra210-porg-pwm-fan.dtsi, tegra210-porg-thermal-fan-est.dtsi). All its
++ * trips are "active": step_wise does not act on a "hot" trip.
+  */
+-&cpu_trip_critical {
+-	type = "active";
++/delete-node/ &cpu_trip_critical;
++/delete-node/ &cpu_trip_hot;
++/delete-node/ &cpu_trip_active;
++/delete-node/ &cpu_trip_passive;
++
++&fan {
++	cooling-levels = <0 80 120 160 255>;
++};
++
++&{/thermal-zones/cpu-thermal} {
++	trips {
++		cpu_fan1_jnr: cpu-fan1-jnr {
++			temperature = <51000>;
++			hysteresis = <15000>;
++			type = "active";
++		};
++
++		cpu_fan2_jnr: cpu-fan2-jnr {
++			temperature = <61000>;
++			hysteresis = <9000>;
++			type = "active";
++		};
++
++		cpu_fan3_jnr: cpu-fan3-jnr {
++			temperature = <71000>;
++			hysteresis = <9000>;
++			type = "active";
++		};
++
++		cpu_fan4_jnr: cpu-fan4-jnr {
++			temperature = <82000>;
++			hysteresis = <10000>;
++			type = "active";
++		};
++	};
++
++	cooling-maps {
++		/delete-node/ cpu-critical;
++		/delete-node/ cpu-hot;
++		/delete-node/ cpu-active;
++		/delete-node/ cpu-passive;
++
++		map-fan1-jnr {
++			trip = <&cpu_fan1_jnr>;
++			cooling-device = <&fan 1 1>;
++		};
++
++		map-fan2-jnr {
++			trip = <&cpu_fan2_jnr>;
++			cooling-device = <&fan 2 2>;
++		};
++
++		map-fan3-jnr {
++			trip = <&cpu_fan3_jnr>;
++			cooling-device = <&fan 3 3>;
++		};
++
++		map-fan4-jnr {
++			trip = <&cpu_fan4_jnr>;
++			cooling-device = <&fan 4 4>;
++		};
++	};
+ };
+ 
+ /*

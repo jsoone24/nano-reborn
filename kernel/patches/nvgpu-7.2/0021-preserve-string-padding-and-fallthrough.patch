@@ -1,0 +1,85 @@
+--- a/drivers/gpu/nvgpu/common/mm/nvgpu_allocator.c
++++ b/drivers/gpu/nvgpu/common/mm/nvgpu_allocator.c
+@@ -173,7 +173,8 @@
+ 	a->priv = priv;
+ 	a->debug = dbg;
+ 
+-	strncpy(a->name, name, sizeof(a->name));
++	memset(a->name, 0, sizeof(a->name));
++	memcpy(a->name, name, strnlen(name, sizeof(a->name) - 1U));
+ 	a->name[sizeof(a->name) - 1U] = '\0';
+ 
+ 	return 0;
+--- a/drivers/gpu/nvgpu/common/mm/vm.c
++++ b/drivers/gpu/nvgpu/common/mm/vm.c
+@@ -339,7 +339,8 @@
+ #endif
+ 
+ 	/* Initialize the page table data structures. */
+-	strncpy(vm->name, name, sizeof(vm->name));
++	memset(vm->name, 0, sizeof(vm->name));
++	memcpy(vm->name, name, strnlen(name, sizeof(vm->name) - 1U));
+ 	vm->name[sizeof(vm->name) - 1] = '\0';
+ 	err = nvgpu_gmmu_init_page_table(vm);
+ 	if (err) {
+--- a/drivers/gpu/nvgpu/common/ecc.c
++++ b/drivers/gpu/nvgpu/common/ecc.c
+@@ -113,7 +113,8 @@
+ 		return -ENOMEM;
+ 	}
+ 
+-	(void)strncpy(stats->name, name, NVGPU_ECC_STAT_NAME_MAX_SIZE - 1);
++	/* kzalloc already supplies padding and the final terminator. */
++	memcpy(stats->name, name, strnlen(name, NVGPU_ECC_STAT_NAME_MAX_SIZE - 1));
+ 	nvgpu_ecc_stat_add(g, stats);
+ 	*stat = stats;
+ 	return 0;
+--- a/drivers/gpu/nvgpu/gk20a/pmu_gk20a.c
++++ b/drivers/gpu/nvgpu/gk20a/pmu_gk20a.c
+@@ -102,7 +102,8 @@
+ 			if (k >= 40) {
+ 				break;
+ 			}
+-			strncpy(part_str, (trace+i+20+m), k);
++			/* k precedes the matched %x and the source terminator. */
++			memcpy(part_str, (trace+i+20+m), k);
+ 			part_str[k] = '\0';
+ 			count += scnprintf((buf + count), 0x40, "%s0x%x",
+ 					part_str, trace1[(i / 4) + 1 + l]);
+--- a/drivers/gpu/nvgpu/common/vbios/bios.c
++++ b/drivers/gpu/nvgpu/common/vbios/bios.c
+@@ -409,10 +409,10 @@
+ 	switch (config.hdr_size) {
+ 	case NVLINK_CONFIG_DATA_HDR_12_SIZE:
+ 		g->nvlink.ac_coupling_mask = config.ac_coupling_mask;
+-		/* Fall through */
++		fallthrough;
+ 	case NVLINK_CONFIG_DATA_HDR_11_SIZE:
+ 		g->nvlink.train_at_boot = config.train_at_boot;
+-		/* Fall through */
++		fallthrough;
+ 	case NVLINK_CONFIG_DATA_HDR_10_SIZE:
+ 		g->nvlink.link_disable_mask = config.link_disable_mask;
+ 		g->nvlink.link_mode_mask = config.link_mode_mask;
+--- a/drivers/gpu/nvgpu/gk20a/gr_gk20a.c
++++ b/drivers/gpu/nvgpu/gk20a/gr_gk20a.c
+@@ -2433,7 +2433,7 @@
+ 		gk20a_writel(g, reg_offset + gr_fecs_dmemd_r(0), 0);
+ 		gk20a_writel(g, reg_offset + gr_fecs_dmemd_r(0), 0);
+ 		gk20a_writel(g, reg_offset + gr_fecs_dmemd_r(0), 0);
+-		/* fallthrough */
++		fallthrough;
+ 	case FALCON_UCODE_SIG_T12X_FECS_WITHOUT_RESERVED:
+ 	case FALCON_UCODE_SIG_T12X_GPCCS_WITHOUT_RESERVED:
+ 	case FALCON_UCODE_SIG_T21X_FECS_WITHOUT_RESERVED:
+--- a/drivers/gpu/nvgpu/clk/clk_prog.c
++++ b/drivers/gpu/nvgpu/clk/clk_prog.c
+@@ -828,7 +828,7 @@
+ 			step_count = (freq_step_size_mhz == 0) ? 0 :
+ 				(p1xmaster->super.freq_max_mhz - *pfreqmaxlastmhz - 1) /
+ 							freq_step_size_mhz;
+-			/* Intentional fall-through.*/
++			fallthrough;
+ 
+ 		case CTRL_CLK_PROG_1X_SOURCE_ONE_SOURCE:
+ 			vf_point_data.board_obj.type =

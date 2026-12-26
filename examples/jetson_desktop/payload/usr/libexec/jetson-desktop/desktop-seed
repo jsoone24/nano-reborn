@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: put the Jetson desktop icons on the user's desktop and mark them trusted, at login.
+# L4T R32 did the same from ~/.xsessionrc and autostart scripts (gio set ... metadata::trusted).
+#  - an icon is copied once per user (recorded in ~/.local/share/jetson-desktop/seeded); an icon the user deletes
+#    is not brought back;
+#  - only files whose bytes equal the system copy are made executable and trusted (a modified file is left alone);
+#  - the file mode is set last, so the desktop-icons extension re-reads the trust flag.
+set -u
+SRC=/usr/share/jetson-desktop/Desktop
+desk=$(xdg-user-dir DESKTOP 2>/dev/null || true)
+[ -n "$desk" ] && [ "$desk" != "$HOME" ] || desk="$HOME/Desktop"
+state="${XDG_DATA_HOME:-$HOME/.local/share}/jetson-desktop"
+mkdir -p "$desk" "$state"
+touch "$state/seeded"
+for f in "$SRC"/*.desktop; do
+  n=$(basename "$f")
+  if ! grep -qxF "$n" "$state/seeded"; then
+    [ -e "$desk/$n" ] || cp "$f" "$desk/$n"
+    echo "$n" >> "$state/seeded"
+  fi
+  [ -f "$desk/$n" ] || continue
+  cmp -s "$f" "$desk/$n" || continue
+  chmod 0755 "$desk/$n"
+  if [ "$(gio info -a metadata::trusted "$desk/$n" 2>/dev/null | sed -n 's/^ *metadata::trusted: //p')" != "true" ]; then
+    gio set -t string "$desk/$n" metadata::trusted true 2>/dev/null || true
+    touch "$desk/$n"    # inotify event: the desktop-icons extension re-reads the file and its trust flag
+  fi
+done

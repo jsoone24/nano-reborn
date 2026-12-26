@@ -1,0 +1,43 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-R36\-GFX 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jnr\-r36\-gfx \- run a program with only the driver files of Jetson Linux R36.4.4
+.SH SYNOPSIS
+.B /opt/nvidia\-gfx\-r36/bin/jnr\-r36\-gfx
+.RB [ \-\-profile
+.IR NAME ]
+.I command
+.RI [ argument ...]
+.SH DESCRIPTION
+Normal programs find the R36.4.4 driver files by themselves, so you need this program only when the environment has other library folders. It sets the folders for libraries, EGL and GStreamer, and then starts
+.IR command .
+.PP
+It refuses a command, an argument or a library folder that belongs to the R32.7.6 driver files, because the two releases must not be in one process.
+.SH OPTIONS
+.TP
+.BI "\-\-profile " NAME
+Also use the CUDA folder and the Python environment on the line
+.I NAME
+of
+.IR /etc/nano\-reborn/jnr\-cuda.conf .
+The image has no such file; you can make one with lines of the form "name folder launcher".
+.SH EXIT STATUS
+.TP
+.B 64
+Wrong option.
+.TP
+.B 65
+Refused.
+.TP
+.B 66
+The driver files or the profile were not found.
+.TP
+.B 127
+The command was not found.
+.PP
+Other values come from the command.
+.SH EXAMPLES
+.nf
+/opt/nvidia\-gfx\-r36/bin/jnr\-r36\-gfx gst\-inspect\-1.0 nvv4l2decoder
+.fi

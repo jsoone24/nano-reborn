@@ -1,0 +1,196 @@
+--- a/drivers/soc/tegra/fuse/fuse-tegra.c
++++ b/drivers/soc/tegra/fuse/fuse-tegra.c
+@@ -23,6 +23,7 @@
+ #include <soc/tegra/fuse.h>
+ 
+ #include "fuse.h"
++#include "fuse-clock-hold.h"
+ 
+ struct tegra_sku_info tegra_sku_info;
+ EXPORT_SYMBOL(tegra_sku_info);
+@@ -63,6 +64,28 @@
+ 	.base = NULL,
+ 	.soc = NULL,
+ };
++
++static DEFINE_TEGRA_FUSE_CLOCK_HOLD(legacy_clock);
++
++int tegra_fuse_clock_enable(void)
++{
++	return tegra_fuse_clock_acquire(&legacy_clock);
++}
++EXPORT_SYMBOL(tegra_fuse_clock_enable);
++
++int tegra_fuse_clock_disable(void)
++{
++	return tegra_fuse_clock_release(&legacy_clock);
++}
++EXPORT_SYMBOL(tegra_fuse_clock_disable);
++
++static void tegra_fuse_clock_revoke(void *data)
++{
++	int err = tegra_fuse_clock_withdraw(&legacy_clock, data);
++
++	if (err && err != -ENOENT)
++		pr_warn("Tegra fuse clock reference cleanup failed: %d\n", err);
++}
+ 
+ static const struct of_device_id tegra_fuse_match[] = {
+ #ifdef CONFIG_ARCH_TEGRA_234_SOC
+@@ -249,6 +272,17 @@
+ 		dev_err(&pdev->dev, "failed to reset FUSE: %d\n", err);
+ 		return err;
+ 	}
++
++	/* Publish only after every fallible clock/reset/provider setup step.
++	 * Last devres action runs before PM, clock and mappings are released.
++	 */
++	err = devm_add_action_or_reset(&pdev->dev, tegra_fuse_clock_revoke, &pdev->dev);
++	if (err)
++		return err;
++
++	err = tegra_fuse_clock_publish(&legacy_clock, &pdev->dev);
++	if (err)
++		return err;
+ 
+ 	/* release the early I/O memory mapping */
+ 	iounmap(base);
+--- a/include/soc/tegra/fuse.h
++++ b/include/soc/tegra/fuse.h
+@@ -71,6 +71,9 @@
+ u32 tegra_read_straps(void);
+ u32 tegra_read_ram_code(void);
+ int tegra_fuse_readl(unsigned long offset, u32 *value);
++/* Balanced, sleepable holds; unavailable suppliers return -EPROBE_DEFER. */
++int tegra_fuse_clock_enable(void);
++int tegra_fuse_clock_disable(void);
+ u32 tegra_read_chipid(void);
+ u8 tegra_get_chip_id(void);
+ u8 tegra_get_platform(void);
+@@ -90,6 +93,16 @@
+ }
+ 
+ static inline int tegra_fuse_readl(unsigned long offset, u32 *value)
++{
++	return -ENODEV;
++}
++
++static inline int tegra_fuse_clock_enable(void)
++{
++	return -ENODEV;
++}
++
++static inline int tegra_fuse_clock_disable(void)
+ {
+ 	return -ENODEV;
+ }
+--- /dev/null
++++ b/drivers/soc/tegra/fuse/fuse-clock-hold.h
+@@ -0,0 +1,107 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Shared implementation for the Tegra provider patch and QEMU discriminator. */
++#ifndef LAB_TEGRA_FUSE_CLOCK_HOLD_H
++#define LAB_TEGRA_FUSE_CLOCK_HOLD_H
++
++#include <linux/device.h>
++#include <linux/limits.h>
++#include <linux/mutex.h>
++#include <linux/pm_runtime.h>
++
++struct tegra_fuse_clock_hold {
++	struct mutex lock;
++	struct device *dev;
++	unsigned int users;
++};
++
++#define DEFINE_TEGRA_FUSE_CLOCK_HOLD(name) \
++	struct tegra_fuse_clock_hold name = { .lock = __MUTEX_INITIALIZER(name.lock) }
++
++/* Publish only after the supplier's clock, reset and PM setup all succeeded. */
++static inline int tegra_fuse_clock_publish(struct tegra_fuse_clock_hold *hold,
++					 struct device *dev)
++{
++	int ret = 0;
++
++	mutex_lock(&hold->lock);
++	if (hold->dev)
++		ret = -EALREADY;
++	else if (!dev || !pm_runtime_enabled(dev))
++		ret = -EINVAL;
++	else
++		hold->dev = get_device(dev);
++	mutex_unlock(&hold->lock);
++	return ret;
++}
++
++static inline int tegra_fuse_clock_acquire(struct tegra_fuse_clock_hold *hold)
++{
++	int ret;
++
++	mutex_lock(&hold->lock);
++	if (!hold->dev)
++		ret = -EPROBE_DEFER;
++	else if (hold->users == UINT_MAX)
++		ret = -EOVERFLOW;
++	else {
++		ret = pm_runtime_resume_and_get(hold->dev);
++		if (!ret)
++			hold->users++;
++	}
++	mutex_unlock(&hold->lock);
++	return ret;
++}
++
++static inline int tegra_fuse_clock_release(struct tegra_fuse_clock_hold *hold)
++{
++	int ret;
++
++	mutex_lock(&hold->lock);
++	if (!hold->dev)
++		ret = -EPROBE_DEFER;
++	else if (!hold->users)
++		ret = -EINVAL;
++	else {
++		hold->users--;
++		ret = pm_runtime_put_sync(hold->dev);
++		/* The usage reference is consumed even when suspend fails. */
++		if (ret > 0)
++			ret = 0;
++	}
++	mutex_unlock(&hold->lock);
++	return ret;
++}
++
++/* Devres invokes this before disabling PM or releasing clock/mapping resources.
++ * It revokes this interface and drains its references, not unrelated readers.
++ * Normal Tegra fuse binding is built-in and suppresses user unbind. Removal of
++ * a live supplier is not permission for a consumer to continue hardware work.
++ */
++static inline int tegra_fuse_clock_withdraw(struct tegra_fuse_clock_hold *hold,
++					  struct device *owner)
++{
++	struct device *dev;
++	int ret = 0, err;
++
++	mutex_lock(&hold->lock);
++	dev = hold->dev;
++	/* A failed second probe must never revoke the existing supplier. */
++	if (!dev || dev != owner) {
++		ret = -ENOENT;
++		goto unlock;
++	}
++	hold->dev = NULL;
++	while (hold->users) {
++		hold->users--;
++		err = pm_runtime_put_sync(dev);
++		if (err < 0 && !ret)
++			ret = err;
++	}
++	if (dev)
++		put_device(dev);
++unlock:
++	mutex_unlock(&hold->lock);
++	return ret;
++}
++
++#endif

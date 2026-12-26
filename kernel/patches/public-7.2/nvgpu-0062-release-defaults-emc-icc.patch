@@ -1,0 +1,47 @@
+nvgpu: release defaults for the EMC floor (0058)
+
+Sets these defaults:
+
+  emc_icc=1             EMC floor through the "dma-mem" interconnect path
+                        (BSP 0067/0068); falls back to the 0028 clk minimum
+                        when the path is absent, as before
+  emc_load_source=1     devfreq busy-cycle load for the floor
+  emc_refresh_on_dup=1  re-evaluate the floor on every devfreq target
+
+All three stay 0644 module parameters, so nvgpu.<param>=0 on the command line
+or a sysfs write restores the previous behaviour.
+
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -226,7 +226,7 @@ fail_sgt:
+  * 0. emc_load_source=1 uses the busy-cycle load of the last devfreq sample (the
+  * same PMU idle counters podgov uses). Default 0: stock.
+  */
+-static unsigned int emc_load_source;
++static unsigned int emc_load_source = 1;	/* nvgpu 0062: release default */
+ module_param(emc_load_source, uint, 0644);
+ MODULE_PARM_DESC(emc_load_source, "GM20B EMC floor load: 0 stock pmu load_avg, 1 devfreq busy-cycle load");
+ 
+@@ -371,9 +371,9 @@ static void gm20b_tegra_postscale(struct device *dev, unsigned long freq)
+  * writable) selects the path; 0 keeps the 0028 clk_set_min_rate floor.
+  * sysfs emc3d_ratio=0 makes every request 0 (stock semantics).
+  */
+-static bool emc_icc;
++static bool emc_icc = true;	/* nvgpu 0062: release default */
+ module_param(emc_icc, bool, 0644);
+-MODULE_PARM_DESC(emc_icc, "GM20B EMC floor through the interconnect path (default 0: 0028 clk minimum)");
++MODULE_PARM_DESC(emc_icc, "GM20B EMC floor through the interconnect path (default 1; 0: 0028 clk minimum)");
+ 
+ static unsigned long emc_floor_last_hz;
+ module_param(emc_floor_last_hz, ulong, 0444);
+--- a/drivers/gpu/nvgpu/os/linux/scale.c
++++ b/drivers/gpu/nvgpu/os/linux/scale.c
+@@ -148,7 +148,7 @@ static int gk20a_scale_make_freq_table(struct gk20a_scale_profile *profile)
+ 	return 0;
+ }
+ 
+-static bool emc_refresh_on_dup;
++static bool emc_refresh_on_dup = true;	/* nvgpu 0062: release default */
+ module_param(emc_refresh_on_dup, bool, 0644);
+ MODULE_PARM_DESC(emc_refresh_on_dup, "re-evaluate the EMC floor on every devfreq target, also at an unchanged GPU clock");
+ 

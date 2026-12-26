@@ -1,0 +1,36 @@
+Nano Reborn: the camera service (nvargus-daemon) and its helpers
+================================================================
+
+A camera program ends with "The camera service (nvargus-daemon) stopped"
+------------------------------------------------------------------------
+The camera service ended while the program used it. The service starts again by itself after one second. Start your
+program again. If it happens again, make a report:
+  sudo jnr-camera-report --show     the report that the system wrote after the last crash
+  sudo jnr-camera-report --list     all reports (the newest 20 are kept in /var/lib/jnr-argus-watchdog/reports)
+  sudo jnr-camera-report            a new report about the state now
+A report has the exit facts of the service, its messages, the kernel messages about the camera, and the versions of the
+system. Host name, user names, network addresses, memory addresses and the serial number are replaced. Read a report
+before you send it to others. To switch the reports off:
+  sudo systemctl mask --now jnr-camera-report.path
+
+Two camera programs at the same time
+------------------------------------
+Camera programs start one after the other: nvarguscamerasrc and argus_camera take the lock file
+/run/lock/jnr-argus-start.lock while they start. A program waits at most 15 seconds for it, then it starts anyway.
+  - A container has its own /run/lock. Share it: docker run -v /run/lock:/run/lock ...
+  - A program of your own that uses libargus directly does not take the lock. Let such programs start some seconds apart.
+Inside the camera service, jnr-argus-eglser.so lets EGL set-up calls run one at a time.
+
+Switches
+--------
+Set a switch of the service in a drop-in, then restart the service:
+  sudo systemctl edit nvargus-daemon.service
+      [Service]
+      Environment=JNR_ARGUS_EGLSER=0
+  sudo systemctl restart nvargus-daemon.service
+  JNR_ARGUS_EGLSER=0     no lock around EGL set-up calls
+  JNR_ARGUS_LINEBUF=0    normal output buffering of the service
+  JNR_ARGUS_CRASH=0      no crash handler
+  JNR_ARGUS_CRASH=core   a crash makes a core dump; /proc/sys/kernel/core_pattern says where it goes
+A core dump holds the memory of the service, so it can hold camera pictures. Do not publish it.
+For argus_camera, set JNR_ARGUS_START_LOCK=0 in the environment of the program: it then takes no start lock.

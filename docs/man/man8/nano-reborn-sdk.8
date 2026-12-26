@@ -1,0 +1,128 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NANO\-REBORN\-SDK 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+nano\-reborn\-sdk \- install the GPU software of NVIDIA
+.SH SYNOPSIS
+.B nano\-reborn\-sdk status
+.RB [ \-\-files ]
+.RB [ \-\-all ]
+.RB [ \-\-component
+.IR NAME ]...
+.br
+.B nano\-reborn\-sdk install
+.RB [ \-\-from
+.IR DIR ]
+.RB [ \-\-all ]
+.RB [ \-\-component
+.IR NAME ]...
+.br
+.B nano\-reborn\-sdk verify
+.br
+.B nano\-reborn\-sdk remove
+.SH DESCRIPTION
+CUDA, cuDNN, VPI and, in the Full edition, TensorRT are not in the image. Their licences let you download and use them, but you must accept the licences yourself. This program shows each licence, asks you to accept it, downloads the files from NVIDIA, checks each file, and installs the files without changes, except for a few text files where a path must fit this system.
+.PP
+You need a network connection and a card of 32 GB or more. The board has no battery for its clock, so the program waits for the time from the network.
+.PP
+If the program is stopped, run it again. It installs what is missing and uses the complete downloads again.
+After a power cut they stay in /var/cache/nano-reborn-sdk until the next install or remove.
+.SH COMMANDS
+.TP
+.B status
+Show what is installed, and how much space an install needs. With
+.B \-\-files
+also show the size, the SHA\-256 and the address of each download.
+.TP
+.B install
+Install everything that is not installed yet. Parts that
+.B status
+marks "only with \-\-component" are left out.
+.TP
+.B verify
+Check the installed files against the list of the image.
+.TP
+.B remove
+Remove everything that this program installed.
+.PP
+.B install
+and
+.B remove
+need root.
+.SH OPTIONS
+.TP
+.BI "\-\-component " NAME
+Only this part. The names are in the output of
+.BR status .
+Put quotation marks around a name with spaces. You can give the option several times.
+.TP
+.BI "\-\-from " DIR
+Take the files from a folder, for example a USB stick, and do not download them. The checks are the same.
+.TP
+.B \-\-all
+Unpack whole archives, with parts that are normally left out. This needs more space.
+.TP
+.B \-\-files
+See
+.BR status .
+.TP
+.BR \-h ", " \-\-help
+Show the commands.
+.SH LICENCES
+The program shows the text of a licence before it downloads the files that the licence covers. Press Enter or y to accept, or n to skip these files. If a download has another licence text inside, the program shows that text too, before it unpacks anything. No option accepts a licence for you.
+.SH DOCUMENTS
+These parts are documents and no programs:
+.TP
+.B jetson\-linux\-readme
+The README files of Jetson Linux R32.7.6, the last release of NVIDIA for the Jetson Nano, as NVIDIA wrote them. On a stock system they are behind the L4T\-README icon. They go to
+.IR /usr/share/doc/nano\-reborn/L4T\-README/original\-L4T\-R32.7.6 .
+.TP
+.B cuda\-release\-notes
+The release notes of CUDA and a spreadsheet to calculate GPU occupancy. They go to the CUDA folder in
+.IR /usr/local .
+.TP
+.B cuda\-documentation\-10.2
+The CUDA 10.2 documentation of JetPack 4.6: HTML, PDF and manual pages. It takes 57 MB to download and 343 MB on the card, so it is installed only when you name it. It goes to
+.IR /opt/nano\-reborn/sdk/cuda\-documentation\-10.2 .
+.TP
+.B tensorrt\-documentation\-8.2
+Only in the Full edition: the TensorRT 8.2 documentation of JetPack 4.6.1 and later 4.6 releases, PDF guides and the C++ reference. It takes 5 MB to download and 16 MB on the card, and it is installed only when you name it. The TensorRT of this edition is 8.5.2, so some details differ. It goes to
+.IR /opt/nano\-reborn/sdk/tensorrt\-documentation\-8.2 .
+.SH EXIT STATUS
+.TP
+.B 0
+Done, or no licence was accepted.
+.TP
+.B 1
+A self\-test failed, or
+.B verify
+found a file that differs, or nothing is installed.
+.TP
+.B 2
+Error, or wrong option.
+.TP
+.B 130
+You stopped the program with Ctrl+C.
+.SH FILES
+.TP
+.I /usr/share/nano\-reborn/sdk\-lock.json
+The list of the downloads and their files.
+.TP
+.I /opt/nano\-reborn/sdk
+Most of the installed libraries.
+.TP
+.I /etc/nano\-reborn/sdk\-installed
+Exists while the GPU software is installed.
+.TP
+.I /var/lib/nano\-reborn/sdk/state.json
+What is installed, and which licences you accepted.
+.SH EXAMPLES
+.nf
+nano\-reborn\-sdk status
+sudo nano\-reborn\-sdk install
+sudo nano\-reborn\-sdk install \-\-component jetson\-linux\-readme
+sudo nano\-reborn\-sdk install \-\-component cuda\-documentation\-10.2
+man \-M /opt/nano\-reborn/sdk/cuda\-documentation\-10.2/usr/local/cuda\-10.2/doc/man nvcc
+.fi
+.SH SEE ALSO
+.BR nano\-reborn (7)

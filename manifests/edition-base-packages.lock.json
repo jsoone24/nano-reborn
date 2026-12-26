@@ -1,0 +1,175 @@
+{
+ "schema": "nano-reborn-packages-v1",
+ "note": "Ubuntu packages that the Full image adds to the small root before the desktop. scripts/jetson-desktop-kit.py reads their control data.",
+ "archive": "http://ports.ubuntu.com/ubuntu-ports",
+ "packages": [
+  {
+   "package": "systemd-timesyncd",
+   "version": "255.4-1ubuntu8.17",
+   "filename": "pool/main/s/systemd/systemd-timesyncd_255.4-1ubuntu8.17_arm64.deb",
+   "size": 34790,
+   "sha256": "be089c6386bb8d1f74ab96686531768bfd5bc28539774eae7986175fa85887ef"
+  },
+  {
+   "package": "libdrm-common",
+   "version": "2.4.125-1ubuntu0.1~24.04.2",
+   "filename": "pool/main/libd/libdrm/libdrm-common_2.4.125-1ubuntu0.1~24.04.2_all.deb",
+   "size": 9250,
+   "sha256": "0b60996bc18fa1545e60a47bb0fe1a7f360ec06fe62ba35fb8d8ba2a54e62166"
+  },
+  {
+   "package": "libdrm2",
+   "version": "2.4.125-1ubuntu0.1~24.04.2",
+   "filename": "pool/main/libd/libdrm/libdrm2_2.4.125-1ubuntu0.1~24.04.2_arm64.deb",
+   "size": 42898,
+   "sha256": "6ed8a3f9da5fdc36a289503341a608c21fb33b77acf1604c83265c3f70ca9018"
+  },
+  {
+   "package": "libunwind8",
+   "version": "1.6.2-3build1.1",
+   "filename": "pool/main/libu/libunwind/libunwind8_1.6.2-3build1.1_arm64.deb",
+   "size": 53616,
+   "sha256": "26f2bf9c0d9b42d8230aa2c070076054b0ed06519bb9141c05a9c3164732fef1"
+  },
+  {
+   "package": "libgstreamer1.0-0",
+   "version": "1.24.2-1ubuntu0.1",
+   "filename": "pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.24.2-1ubuntu0.1_arm64.deb",
+   "size": 1147146,
+   "sha256": "48c930493054b261621ca7ea887ee4c49488bb216f0a42d8572189e5a3e291f0"
+  },
+  {
+   "package": "liborc-0.4-0t64",
+   "version": "1:0.4.38-1ubuntu0.1",
+   "filename": "pool/main/o/orc/liborc-0.4-0t64_0.4.38-1ubuntu0.1_arm64.deb",
+   "size": 204806,
+   "sha256": "fb8248d89d37a06145b8112aed200ffd2f4960d294d95ddc8471a0b43beafb3c"
+  },
+  {
+   "package": "iso-codes",
+   "version": "4.16.0-1",
+   "filename": "pool/main/i/iso-codes/iso-codes_4.16.0-1_all.deb",
+   "size": 3491500,
+   "sha256": "cafca0a3a1f07b44fbba53ab7a1f1d9755e6b80cc041173afe2b52e53bed97a7"
+  },
+  {
+   "package": "libgstreamer-plugins-base1.0-0",
+   "version": "1.24.2-1ubuntu0.5",
+   "filename": "pool/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.24.2-1ubuntu0.5_arm64.deb",
+   "size": 829566,
+   "sha256": "cf52b2547943fc6444a6d674c2fe1fc2f9cc9ff1e3ff5f4a88b8f07da4a55dd4"
+  },
+  {
+   "package": "libwayland-client0",
+   "version": "1.22.0-2.1build1",
+   "filename": "pool/main/w/wayland/libwayland-client0_1.22.0-2.1build1_arm64.deb",
+   "size": 25904,
+   "sha256": "f1d258e71fd42820cbc7ddd0cae3ae0b928e27b46e0b63877caa6affbe653752"
+  },
+  {
+   "package": "libwayland-server0",
+   "version": "1.22.0-2.1build1",
+   "filename": "pool/main/w/wayland/libwayland-server0_1.22.0-2.1build1_arm64.deb",
+   "size": 34640,
+   "sha256": "2b6dec0d40070685f4ce346d20b064fc5e118a3149f30be88465251985b496ed"
+  },
+  {
+   "package": "gstreamer1.0-tools",
+   "version": "1.24.2-1ubuntu0.1",
+   "filename": "pool/main/g/gstreamer1.0/gstreamer1.0-tools_1.24.2-1ubuntu0.1_arm64.deb",
+   "size": 65524,
+   "sha256": "f1e42af0a6626f5c575ae5746559354c6211614e6cb389cecc8e3ba2945cdee4"
+  },
+  {
+   "package": "libgfortran5",
+   "version": "14.2.0-4ubuntu2~24.04.1",
+   "filename": "pool/main/g/gcc-14/libgfortran5_14.2.0-4ubuntu2~24.04.1_arm64.deb",
+   "size": 438652,
+   "sha256": "99e5f2383ce0325fb7876c118494a8dd486afa30546102f14c26b93667ee2c70"
+  },
+  {
+   "package": "libopenblas0-pthread",
+   "version": "0.3.26+ds-1ubuntu0.1",
+   "filename": "pool/universe/o/openblas/libopenblas0-pthread_0.3.26+ds-1ubuntu0.1_arm64.deb",
+   "size": 5461828,
+   "sha256": "aa67f7706c17a58761b80e08ae3eb7d0576eee4ce5c2b923f3e9efb74d5176d5"
+  },
+  {
+   "package": "fdisk",
+   "version": "2.39.3-9ubuntu6.6",
+   "filename": "pool/main/u/util-linux/fdisk_2.39.3-9ubuntu6.6_arm64.deb",
+   "size": 119714,
+   "sha256": "ec38b7cbcb9e5636fc2c5b9c43a74bd70f302c103341788b1a8d25afda7a6d0d"
+  },
+  {
+   "package": "libpam-systemd",
+   "version": "255.4-1ubuntu8.17",
+   "filename": "pool/main/s/systemd/libpam-systemd_255.4-1ubuntu8.17_arm64.deb",
+   "size": 231986,
+   "sha256": "e8c9c4b8a0e9f28fa63346e02fefb643531de1a81f1db81a9fc561be4ebe05ee"
+  },
+  {
+   "package": "dbus-user-session",
+   "version": "1.14.10-4ubuntu4.1",
+   "filename": "pool/main/d/dbus/dbus-user-session_1.14.10-4ubuntu4.1_arm64.deb",
+   "size": 9968,
+   "sha256": "1daaf45138eede409922e2ddcf4d4e30b7a4b7155f87e75d2f2129b3705f7f30"
+  },
+  {
+   "package": "gcc-11-base",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/gcc-11-base_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 45594,
+   "sha256": "8af0205540ff7b54fd8f809b84f756606116c4f7a4530e20b3e4c74ce64cb352"
+  },
+  {
+   "package": "cpp-11",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/cpp-11_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 9685878,
+   "sha256": "abb158f20aa9f9ae9a5edd3e9eb565dea30334a441ab84e35255b01ca3447850"
+  },
+  {
+   "package": "libasan6",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/libasan6_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 2211196,
+   "sha256": "ef5053feaec332a0b6e4b1d8a6cd4663dcc918d99ac3a1c4b2ce6dfafad378d9"
+  },
+  {
+   "package": "libtsan0",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/libtsan0_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 2239916,
+   "sha256": "69519910586c545a3a4e18cc9763494075d8738e6c8bbeec7c457890c2609a8f"
+  },
+  {
+   "package": "libgcc-11-dev",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/libgcc-11-dev_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 1123594,
+   "sha256": "81186cf80aaa1440bb63e1cbeab8e8bff7c4ac7f684981fa1c62eac329c0dbb8"
+  },
+  {
+   "package": "gcc-11",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/gcc-11_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 19357770,
+   "sha256": "8cfcbad698ad3ba7377136fd457faad60f0956906affb342c28bacd58441723f"
+  },
+  {
+   "package": "libstdc++-11-dev",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/libstdc++-11-dev_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 2083326,
+   "sha256": "13464e428f00bd9bbfe74cca78de162b6549aadd8a35547172439f09050e3b38"
+  },
+  {
+   "package": "g++-11",
+   "version": "11.5.0-1ubuntu1~24.04.1",
+   "filename": "pool/universe/g/gcc-11/g++-11_11.5.0-1ubuntu1~24.04.1_arm64.deb",
+   "size": 11112824,
+   "sha256": "788f99f07ca6756bce86f4f1e6dc6b0f054126a32b159c7489b125f0e1c1cff9"
+  }
+ ]
+}

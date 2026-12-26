@@ -1,0 +1,11 @@
+--- a/drivers/gpu/nvgpu/include/nvgpu/linux/barrier.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/linux/barrier.h
+@@ -32,6 +32,7 @@
+ 
+ #define __NV_ACCESS_ONCE(x)	ACCESS_ONCE(x)
+ 
+-#define __nvgpu_speculation_barrier() speculation_barrier()
++/* ARM64 port: retain the L4T 4.9 dsb sy; isb sequence, not a no-op. */
++#define __nvgpu_speculation_barrier() do { dsb(sy); isb(); } while (0)
+ 
+ #endif /* __NVGPU_BARRIER_LINUX_H__ */

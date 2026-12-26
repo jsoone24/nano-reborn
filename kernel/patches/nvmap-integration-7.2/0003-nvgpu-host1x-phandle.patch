@@ -1,0 +1,10 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -20,5 +20,7 @@
+ 		clock-names = "gpu", "pwr", "ref", "emc", "fuse";
+ 		resets = <&tegra_car 184>, <&mc TEGRA210_MC_RESET_GPU>;
+ 		reset-names = "gpu", "mc";
++		/* nvgpu syncpoints come from the upstream host1x driver. */
++		nvidia,host1x = <&{/host1x@50000000}>;
+ 	};
+ };

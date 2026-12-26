@@ -1,0 +1,15 @@
+# Nano Reborn: give the ACTIVE seat session (GDM greeter, the logged-in GNOME user,
+# its Xwayland and clients) access to the GPU and multimedia device nodes,
+# the standard Ubuntu way: systemd's 73-seat-late.rules runs the "uaccess" builtin for devices
+# tagged "uaccess", and logind moves the ACL to whichever session becomes active on seat0.
+# Ownership and mode stay as before (root:video 0660, 99-nano-reborn-tegra-permissions.rules and
+# 99-jnr-host1x-fence.rules), so CUDA over SSH/headless keeps working through the video group.
+# Must sort before 73-seat-late.rules. DRM card/render nodes are already tagged by systemd's
+# 70-uaccess.rules. Not tagged: nvhost-dbg/prof/ctxsw/sched-gpu (debug/root-only by design).
+#
+# Nodes that the nvmap, nvgpu, nvhost and host1x-fence kernel drivers create (their source is public).
+ACTION=="remove", GOTO="jnr_nvidia_uaccess_end"
+KERNEL=="nvmap|host1x-fence", TAG+="uaccess"
+KERNEL=="nvhost-ctrl|nvhost-ctrl-gpu|nvhost-gpu|nvhost-as-gpu|nvhost-tsg-gpu", TAG+="uaccess"
+KERNEL=="nvhost-vic|nvhost-nvdec*|nvhost-msenc|nvhost-nvenc*|nvhost-nvjpg*", TAG+="uaccess"
+LABEL="jnr_nvidia_uaccess_end"

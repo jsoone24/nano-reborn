@@ -1,0 +1,531 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+#
+# This is an independent program. It is not an NVIDIA product and NVIDIA does
+# not endorse or support it.
+"""Hold the clocks of the board at their maximum, and undo that again.
+
+The options --show, --store, --restore and --fan, and the files for the GPU,
+the memory clock (EMC) and the fan follow the NVIDIA Jetson Linux Developer
+Guide: "Getting and Setting Frequencies" and "Maximizing Jetson Nano or Jetson
+TX1 Performance" (R32.7.6, Jetson Nano), "Fan Speed Control" (R32.7.5, Jetson
+Xavier, and R36.5). The Guide also names the default file, l4t_dfs.conf, but not
+its folder; here it is the state folder of this project. The other sysfs files are described in the Linux kernel
+documentation (cpufreq, sysfs-class-devfreq, hwmon sysfs-interface), and the
+memory clock files of the upstream kernel in
+drivers/memory/tegra/tegra210-emc-core.c, "debugfs interface".
+
+The Developer Guide describes jetson_clocks for the CPU, GPU and memory clocks
+only. This program also turns off the deeper CPU idle states and the run-time
+power management of the GPU. Their files are described in "To get and set a
+CPU's core power state" of the Guide and in the kernel documentation
+(admin-guide/pm/cpuidle.rst, sysfs-devices-power).
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+import tempfile
+
+# SYSFS_PATH is the override for test cases that the kernel's
+# Documentation/sysfs-rules.txt suggests.
+SYSFS = os.environ.get("SYSFS_PATH", "/sys").rstrip("/")
+STATE_DIR = os.environ.get("NANO_REBORN_STATE_DIR", "/var/lib/nano-reborn")
+DEFAULT_FILE = os.path.join(STATE_DIR, "l4t_dfs.conf")
+MODE_FILE = os.path.join(STATE_DIR, "nvpmodel.json")    # written by nvpmodel
+MODE_LINE = "power-mode"
+
+GPU_NAMES = (".gpu", ".gp10b", ".gv11b")
+EMC_MAX = "kernel/debug/tegra_bwmgr/emc_max_rate"
+EMC_NOW = "kernel/debug/tegra_bwmgr/emc_rate"
+EMC_RATE = "kernel/debug/clk/override.emc/clk_update_rate"
+EMC_STATE = "kernel/debug/clk/override.emc/clk_state"
+EMC_CAP = "kernel/nvpmodel_emc_cap/emc_iso_cap"
+# Upstream Linux, drivers/memory/tegra/tegra210-emc-core.c, values in Hz.
+EMC_DIR = "kernel/debug/emc"
+EMC_CLOCK = "kernel/debug/clk/emc/clk_rate"
+# For every user. The first file marks a kernel whose devfreq device of the
+# activity monitor reports the true EMC rate (kernel patch 0203).
+EMC_ACTIVITY = "kernel/actmon_avg_activity/mc_all"
+EMC_PUBLIC = "class/devfreq/*.actmon/cur_freq"
+NUMBER = re.compile(r"[0-9]{1,19}")     # always fits into 64 bits
+FULL_FAN = 255      # hwmon sysfs-interface: "255 is max or 100%"
+
+
+class ClockError(Exception):
+    """An error with a text for the user."""
+
+
+def sys_path(relative):
+    return os.path.join(SYSFS, relative)
+
+
+def shown(path):
+    """The path as it looks on the real system."""
+    return "/sys" + path[len(SYSFS):] if path.startswith(SYSFS) else path
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            return stream.read().strip()
+    except OSError as error:
+        raise ClockError("cannot read %s: %s" % (shown(path), error.strerror))
+
+
+def read_number(path):
+    text = read(path)
+    if not NUMBER.fullmatch(text):
+        raise ClockError("%s does not hold a number: '%s'" % (shown(path), text))
+    return int(text)
+
+
+def write(path, value):
+    """Write to an existing file; never create one."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_TRUNC)
+        try:
+            os.write(descriptor, ("%s\n" % value).encode())
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        hint = " (run the command as root)" \
+            if isinstance(error, PermissionError) else ""
+        raise ClockError("cannot write %s to %s: %s%s"
+                         % (value, shown(path), error.strerror, hint))
+
+
+# --- what this board has ---------------------------------------------------
+
+class Clock:
+    """A clock with a lower and an upper limit in sysfs."""
+
+    def __init__(self, label, directory, low, high, current, unit):
+        self.label = label
+        self.directory = directory
+        self.low = os.path.join(directory, low)
+        self.high = os.path.join(directory, high)
+        self.current = os.path.join(directory, current)
+        self.unit = unit
+
+    def maximum(self):
+        value = read_number(self.high)
+        if value:
+            return value
+        # In devfreq 0 means "no limit" (sysfs-class-devfreq).
+        path = self.directory + "/available_frequencies"
+        try:
+            with open(path) as stream:
+                return max(int(step) for step in stream.read().split())
+        except (OSError, ValueError):
+            raise ClockError("cannot find the highest frequency in %s"
+                             % shown(path))
+
+    def below_present_maximum(self, low, high):
+        """The two limits, without a rise of the present upper limit."""
+        top = self.maximum()
+        high = min(high, top) if high else top
+        return min(low, high), high
+
+    def set_limits(self, low, high):
+        # The lower limit must never be above the upper one, not even between
+        # the two writes.
+        if low > high > 0:
+            raise ClockError("%s: minimum %d is above maximum %d"
+                             % (self.label, low, high))
+        if 0 < high < read_number(self.low):
+            write(self.low, low)
+            write(self.high, high)
+        else:
+            write(self.high, high)
+            write(self.low, low)
+
+
+def cpu_clocks():
+    found = {}
+    for path in glob.glob(sys_path("devices/system/cpu/cpu[0-9]*/cpufreq")):
+        number = int(re.search(r"cpu(\d+)/cpufreq$", path).group(1))
+        found.setdefault(os.path.realpath(path), []).append((number, path))
+    return [Clock("CPU %s" % ",".join(str(n) for n, _ in sorted(group)),
+                  min(group)[1], "scaling_min_freq", "scaling_max_freq",
+                  "scaling_cur_freq", "kHz")
+            for group in sorted(sorted(g) for g in found.values())]
+
+
+def gpu_clocks():
+    return [Clock("GPU", path, "min_freq", "max_freq", "cur_freq", "Hz")
+            for path in sorted(glob.glob(sys_path("class/devfreq/*")))
+            if path.endswith(GPU_NAMES)][:1]
+
+
+def emc_clocks():
+    """The memory clock of the upstream kernel, when that kernel has rates.
+
+    debugfs is open to root only. The list of rates is empty when the driver
+    has no table for the memory; then it takes no new limit.
+    """
+    folder = sys_path(EMC_DIR)
+    try:
+        rates = read(folder + "/available_rates").split()
+    except ClockError:
+        return []
+    if has_l4t_emc() or not rates:
+        return []
+    return [Clock("EMC", folder, "min_rate", "max_rate", sys_path(EMC_CLOCK),
+                  "Hz")]
+
+
+def emc_public_rate():
+    """The EMC rate from the file that every user can read, or None."""
+    if os.path.exists(sys_path(EMC_ACTIVITY)):
+        for path in glob.glob(sys_path(EMC_PUBLIC)):
+            return read(path)
+    return None
+
+
+def all_clocks():
+    return cpu_clocks() + gpu_clocks() + emc_clocks()
+
+
+def idle_states():
+    """The switches of the CPU idle states below state 0.
+
+    State 0 is the lightest one (WFI in the Developer Guide) and stays on.
+    """
+    paths = glob.glob(sys_path(
+        "devices/system/cpu/cpu[0-9]*/cpuidle/state[0-9]*/disable"))
+    return sorted(p for p in paths if not p.endswith("/state0/disable"))
+
+
+def gpu_power():
+    """The run-time power management switch of the GPU: 'on' or 'auto'."""
+    # /sys/devices/<gpu>/devfreq/<gpu> -> /sys/devices/<gpu>
+    paths = [os.path.join(os.path.dirname(os.path.dirname(
+        os.path.realpath(clock.directory))), "power/control")
+        for clock in gpu_clocks()]
+    return [path for path in paths if os.path.exists(path)]
+
+
+def switches():
+    return idle_states() + gpu_power()
+
+
+def has_l4t_emc():
+    # debugfs is open to root only, so a normal user gets False here.
+    return all(os.path.exists(sys_path(p))
+               for p in (EMC_MAX, EMC_RATE, EMC_STATE))
+
+
+def fans():
+    old_style = sys_path("devices/pwm-fan/target_pwm")
+    if os.path.exists(old_style):
+        return [old_style]
+    return sorted(path for path in glob.glob(sys_path("class/hwmon/hwmon*/pwm*"))
+                  if re.search(r"/pwm\d+$", path))
+
+
+def power_mode():
+    """The mode ID that nvpmodel saved, or 'none'."""
+    try:
+        with open(MODE_FILE, encoding="utf-8") as stream:
+            ident = json.load(stream)["mode"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return "none"
+    return str(ident) if type(ident) is int and ident >= 0 else "none"
+
+
+# --- commands --------------------------------------------------------------
+
+def show():
+    def value(path):
+        try:
+            return read(path)
+        except ClockError:
+            return "?"
+
+    clocks = all_clocks()
+    for clock in clocks:
+        print("%s: min %s, max %s, now %s %s" % (
+            clock.label, value(clock.low), value(clock.high),
+            value(clock.current), clock.unit))
+    if not any(clock.label == "GPU" for clock in clocks):
+        print("GPU: not found")
+    if has_l4t_emc():
+        print("EMC: max %s, now %s Hz, held at a fixed rate: %s" % (
+            value(sys_path(EMC_MAX)), value(sys_path(EMC_NOW)),
+            {"0": "no", "?": "?"}.get(value(sys_path(EMC_STATE)), "yes")))
+    elif not emc_clocks():
+        rate = emc_public_rate()
+        if rate:
+            print("EMC: now %s Hz (the limits need root)" % rate)
+        else:
+            print("EMC: not available (needs root, debugfs and a kernel with "
+                  "memory rates)")
+    states = [value(path) for path in idle_states()]
+    if states:
+        print("CPU idle states below state 0: %d of %d turned off"
+              % (len(states) - states.count("0"), len(states)))
+    else:
+        print("CPU idle states below state 0: none")
+    for path in gpu_power():
+        print("GPU power control: %s" % value(path))
+    for path in fans():
+        print("Fan: %s of %d (%s)" % (value(path), FULL_FAN, shown(path)))
+    if not fans():
+        print("Fan: not found")
+
+
+def snapshot():
+    values = []
+    for clock in all_clocks():
+        values += [(clock.low, read_number(clock.low)),
+                   (clock.high, read_number(clock.high))]
+    if has_l4t_emc():
+        values.append((sys_path(EMC_STATE), read_number(sys_path(EMC_STATE))))
+    values += [(path, read(path)) for path in switches()]
+    values += [(path, read_number(path)) for path in fans()]
+    return values
+
+
+def store(filename):
+    values = snapshot()
+    if not values:
+        raise ClockError("no clock found in /sys")
+    directory = os.path.dirname(os.path.abspath(filename))
+    temporary = None
+    try:
+        if filename == DEFAULT_FILE:
+            os.makedirs(directory, mode=0o755, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=directory)
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write("# Clock settings, written by jetson_clocks --store\n")
+            stream.write("%s %s\n" % (MODE_LINE, power_mode()))
+            for path, value in values:
+                stream.write("%s %s\n" % (shown(path), value))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, filename)
+    except OSError as error:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+        raise ClockError("cannot write %s: %s" % (filename, error.strerror))
+    print("Settings stored in %s" % filename)
+
+
+def load(filename):
+    """Read a stored file; accept only files that --store itself would list.
+
+    Return the settings and the power mode of that time (None: not stored).
+    """
+    try:
+        with open(filename, encoding="utf-8") as stream:
+            lines = stream.read().split("\n")
+    except FileNotFoundError:
+        raise ClockError("%s does not exist; run --store before the clocks "
+                         "are changed" % filename)
+    except OSError as error:
+        raise ClockError("cannot read %s: %s" % (filename, error.strerror))
+    except UnicodeDecodeError:
+        raise ClockError("%s is not a text file" % filename)
+    known = {shown(path) for path, _ in snapshot()}
+    values, mode = {}, None
+    for number, line in enumerate(lines, 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        match = re.fullmatch(MODE_LINE + r"[ \t]+([0-9]{1,9}|none)", line)
+        if match and mode is None:
+            mode = match.group(1)
+            continue
+        match = re.fullmatch(r"(/sys/[!-~]+)[ \t]+([0-9]{1,19}|on|auto)", line)
+        if not match or (match.group(1).endswith("/power/control") !=
+                         (match.group(2) in ("on", "auto"))):
+            raise ClockError("%s, line %d: expected '/sys/<file> <number>', "
+                             "or on or auto for power/control"
+                             % (filename, number))
+        if match.group(1) not in known:
+            raise ClockError("%s, line %d: %s is not a clock setting of this "
+                             "board" % (filename, number, match.group(1)))
+        if match.group(1) in values:
+            raise ClockError("%s, line %d: %s is listed twice"
+                             % (filename, number, match.group(1)))
+        if match.group(1).endswith("/disable") and \
+                match.group(2) not in ("0", "1"):
+            raise ClockError("%s, line %d: an idle state is 0 (on) or 1 (off)"
+                             % (filename, number))
+        values[match.group(1)] = match.group(2) \
+            if match.group(2) in ("on", "auto") else int(match.group(2))
+    if not values:
+        raise ClockError("%s holds no settings" % filename)
+    return values, mode
+
+
+def restore(filename):
+    values, mode = load(filename)
+    clocks = [c for c in all_clocks()
+              if shown(c.low) in values or shown(c.high) in values]
+    for clock in clocks:
+        if not {shown(clock.low), shown(clock.high)} <= set(values):
+            raise ClockError("%s: one of the two limits of %s is missing"
+                             % (filename, clock.label))
+    for path in fans():
+        if values.get(shown(path), 0) > FULL_FAN:
+            raise ClockError("%s: the fan value must be 0 to %d"
+                             % (filename, FULL_FAN))
+    # The upper limits belong to the power mode. After a change of the mode
+    # the stored ones are out of date and must not lift the present ones.
+    same_mode = mode == power_mode()
+    if not same_mode:
+        print("jetson_clocks: warning: the power mode is not known to be the "
+              "one in which the settings were stored (stored: %s, now: %s). "
+              "No upper limit is raised above its present value; run "
+              "'nvpmodel -m <ID>' to set the limits of a mode."
+              % (mode or "not recorded", power_mode()), file=sys.stderr)
+
+    def set_clock(clock):
+        limits = values[shown(clock.low)], values[shown(clock.high)]
+        if limits[0] > limits[1] > 0:
+            raise ClockError("%s: minimum %d is above maximum %d"
+                             % ((clock.label,) + limits))
+        clock.set_limits(*(limits if same_mode else
+                           clock.below_present_maximum(*limits)))
+
+    errors = []
+    for clock in clocks:
+        attempt(errors, set_clock, clock)
+    for path in [sys_path(EMC_STATE)] + switches() + fans():
+        if shown(path) in values:
+            attempt(errors, write, path, values[shown(path)])
+    finish(errors)
+    print("Settings restored from %s" % filename)
+
+
+def set_maximum(with_fan):
+    clocks = cpu_clocks() + gpu_clocks()
+    if not clocks:
+        raise ClockError("no clock found in /sys")
+    if not os.path.exists(DEFAULT_FILE):
+        print("jetson_clocks: note: no settings are stored, so --restore "
+              "cannot undo this; use --store first", file=sys.stderr)
+    held, missing, errors = [], [], []
+
+    def hold(name, function, *arguments):
+        before = len(errors)
+        attempt(errors, function, *arguments)
+        if len(errors) == before:
+            held.append(name)
+
+    # The GPU is held on before its clock changes, as in the power modes.
+    if gpu_power():
+        hold("GPU power", write_all, gpu_power(), "on")
+    else:
+        missing.append("GPU power (no control in this kernel)")
+    if not gpu_clocks():
+        missing.append("GPU (no control in this kernel)")
+    clocks += emc_clocks()
+    for clock in clocks:
+        hold(clock.label, hold_at_maximum, clock)
+    if has_l4t_emc():
+        hold("EMC", hold_emc)
+    elif not emc_clocks():
+        missing.append("EMC (memory clock; needs root, debugfs and a kernel "
+                       "with memory rates)")
+    if idle_states():
+        hold("CPU idle states off", write_all, idle_states(), 1)
+    else:
+        missing.append("CPU idle states (none below state 0)")
+    if with_fan and fans():
+        hold("fan", write_all, fans(), FULL_FAN)
+    elif with_fan:
+        missing.append("fan")
+        errors.append("no fan control found in /sys")
+    if held:
+        print("Held at the maximum of the present power mode: "
+              + ", ".join(held))
+    if missing:
+        print("Not held: " + ", ".join(missing))
+    finish(errors)
+
+
+def write_all(paths, value):
+    for path in paths:
+        write(path, value)
+
+
+def hold_at_maximum(clock):
+    # The upper limit belongs to the power mode and stays as it is.
+    write(clock.low, clock.maximum())
+
+
+def hold_emc():
+    rate = read_number(sys_path(EMC_MAX))
+    cap = sys_path(EMC_CAP)
+    if os.path.exists(cap):
+        limit = read_number(cap)
+        if limit:
+            rate = min(rate, limit)
+    write(sys_path(EMC_RATE), rate)
+    write(sys_path(EMC_STATE), 1)
+
+
+def attempt(errors, function, *arguments):
+    """Go on with the other clocks when one of them fails."""
+    try:
+        function(*arguments)
+    except ClockError as error:
+        errors.append(str(error))
+
+
+def finish(errors):
+    if errors:
+        raise ClockError("not every setting was changed:\n  "
+                         + "\n  ".join(errors))
+
+
+def main(arguments=None):
+    parser = argparse.ArgumentParser(
+        prog="jetson_clocks", description="Hold the CPU, GPU and memory "
+        "clocks at the maximum of the present power mode, turn off the CPU "
+        "idle states below state 0 and keep the GPU powered. This is not an "
+        "NVIDIA product.", epilog="The last lines of the output name what is "
+        "held and what this kernel cannot hold. CPU idle state 0 stays on. "
+        "Run --restore before you change the power mode: after a change it "
+        "does not raise an upper limit above that of the present mode. "
+        "Exit status: 0 done, 1 error, 2 wrong option.")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--show", action="store_true",
+                        help="show the present settings")
+    action.add_argument("--store", nargs="?", const=DEFAULT_FILE,
+                        metavar="FILE", help="save the present settings "
+                        "(default file: %s)" % DEFAULT_FILE)
+    action.add_argument("--restore", nargs="?", const=DEFAULT_FILE,
+                        metavar="FILE", help="go back to saved settings "
+                        "(same default file)")
+    action.add_argument("--fan", action="store_true",
+                        help="hold the clocks and run the fan at full speed")
+    for stream in (sys.stdout, sys.stderr):
+        # A file name may not fit the character set of the terminal.
+        stream.reconfigure(errors="backslashreplace")
+    options = parser.parse_args(arguments)
+    try:
+        if options.show:
+            show()
+        elif options.store is not None:
+            store(options.store)
+        elif options.restore is not None:
+            restore(options.restore)
+        else:
+            set_maximum(options.fan)
+    except ClockError as error:
+        print("jetson_clocks: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

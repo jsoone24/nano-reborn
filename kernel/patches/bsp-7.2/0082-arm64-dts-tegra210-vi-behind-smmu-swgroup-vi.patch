@@ -1,0 +1,29 @@
+arm64: dts: tegra210: put VI behind the SMMU (swgroup VI), as stock L4T
+
+Stock L4T R32 attached VI to the SMMU (tegra210-soc-base.dtsi vi: iommus =
+<&smmu TEGRA_SWGROUP_VI>), so VI capture buffers never needed physically
+contiguous memory. Upstream tegra210.dtsi gives VI no iommus property, so
+vb2-dma-contig allocates every capture buffer from CMA, and with the 32
+MiB CMA default a full-resolution IMX219 stream (3280x2464 RAW10, 16244736
+bytes per buffer) does not fit once a few buffers are requested. Stock
+also only reserved 64 MiB of CMA (tegra_defconfig
+CONFIG_CMA_SIZE_MBYTES=64), which would not hold four such buffers either;
+the stock answer is the SMMU, not a larger pool.
+
+The property alone is inert: tegra-smmu (BSP 0075) keeps every device in the
+identity domain unless its swgroup is listed in tegra_smmu.translate. VI is
+not a tegra-drm client, so nothing attaches an unmanaged domain over it; CSI
+does no DMA. An overrun now faults on VI's own unmapped IOVA (mc/faults client
+viw) instead of writing other memory. tegra_smmu.translate=gpu (or none)
+restores the physical VI path.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210.dtsi
++++ b/arch/arm64/boot/dts/nvidia/tegra210.dtsi
+@@ -148,6 +148,7 @@
+ 
+ 			clocks = <&tegra_car TEGRA210_CLK_VI>;
+ 			power-domains = <&pd_venc>;
++			iommus = <&mc TEGRA_SWGROUP_VI>;
+ 
+ 			#address-cells = <1>;
+ 			#size-cells = <1>;

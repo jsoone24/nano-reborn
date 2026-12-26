@@ -1,0 +1,87 @@
+--- a/nvgst_sample_apps/nvgstcapture-1.0/nvgstcapture.c
++++ b/nvgst_sample_apps/nvgstcapture-1.0/nvgstcapture.c
+@@ -105,6 +105,7 @@
+ #if !GUI
+ static void nvgst_handle_xevents (void);
+ static gpointer nvgst_x_event_thread (gpointer);
++static void nvgst_stop_x_events (void);
+ #endif
+ 
+ #define WIDTH_RES   176, 320, 640, 1280, 1920, 2104, 2592, 2616, 3840, 3896, 4208, 5632, 5632
+@@ -2504,10 +2505,12 @@
+       app->disp.width = app->disp.display_width;
+       app->disp.height = app->disp.display_height;
+     }
++    /* The previous event thread, if any, must be gone before its handle is
++     * overwritten below. */
++    nvgst_stop_x_events ();
++
+     g_mutex_lock (app->lock);
+ 
+-    if (app->disp.window)
+-      nvgst_destroy_window (&app->disp);
+     nvgst_create_window (&app->disp, "nvgstcapture-1.0");
+     app->x_event_thread = g_thread_new ("nvgst-window-event-thread",
+         nvgst_x_event_thread, app);
+@@ -3910,6 +3913,12 @@
+     }
+   }
+ 
++#if !GUI
++  /* The event thread uses app->ele.camera. Stop it after the video sink has
++   * stopped drawing and before the pipeline is released. */
++  nvgst_stop_x_events ();
++#endif
++
+   if (app->cam_src != NV_CAM_SRC_CSI) {
+     /* Remove buffer probe from encode queue sink pad */
+     if (app->mode == CAPTURE_VIDEO)
+@@ -3930,8 +3939,9 @@
+   gst_pad_remove_probe (sinkpad, app->prev_probe_id);
+   gst_object_unref (sinkpad);
+ 
++  /* reset_elements() uses the elements released below, so wait for it */
+   if (app->reset_thread)
+-    g_thread_unref (app->reset_thread);
++    g_thread_join (app->reset_thread);
+ 
+   app->reset_thread = NULL;
+ 
+@@ -4106,6 +4116,23 @@
+   g_mutex_unlock (app->lock);
+   return NULL;
+ }
++
++/* Close the preview window and wait until the event thread has returned.
++ * Must not be called with app->lock held or from the event thread. */
++static void
++nvgst_stop_x_events (void)
++{
++  g_mutex_lock (app->lock);
++  if (app->disp.window)
++    nvgst_destroy_window (&app->disp);
++  g_cond_broadcast (app->x_cond);
++  g_mutex_unlock (app->lock);
++
++  if (app->x_event_thread) {
++    g_thread_join (app->x_event_thread);
++    app->x_event_thread = NULL;
++  }
++}
+ #endif
+ 
+ static gboolean
+@@ -4670,10 +4697,9 @@
+     g_main_loop_unref (loop);
+ 
+ #if !GUI
+-  g_mutex_lock (app->lock);
+-  if (app->disp.window)
+-    nvgst_destroy_window (&app->disp);
+-  g_mutex_unlock (app->lock);
++  /* The lock, the condition and the display are released below; nothing may
++   * still be using them. */
++  nvgst_stop_x_events ();
+ 
+   if (app->disp.mDisplay)
+     nvgst_x11_uninit (&app->disp);

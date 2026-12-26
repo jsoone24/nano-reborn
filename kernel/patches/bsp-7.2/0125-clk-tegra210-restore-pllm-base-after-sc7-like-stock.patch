@@ -1,0 +1,135 @@
+clk: tegra210: restore PLLM_BASE after SC7 like stock and log PLLM state
+
+Stock R32.7.6 saves PLLM_BASE at suspend and writes it back on resume,
+then resumes PLLMB to its saved rate (kernel-4.9 clk-tegra210.c:3922-3923,
+4132-4135), before the first EMC rate change after warm boot. Upstream
+7.2.8 relies on clk_restore_context(), whose
+tegra_clk_pll_restore_context() returns early when the PLL already runs.
+PLLMB gets the same treatment as stock through restore_context; PLLM does
+not: if the warm boot leaves PLLM running, it keeps the warm-boot M/N/P
+while the CCF caches the pre-suspend rate, and clk-tegra210-emc.c skips
+clk_set_rate() on the parent when the cached rate already equals the
+target.
+
+It is a stock-parity candidate, not a demonstrated cause.
+
+- Save PLLM_BASE in the syscore suspend.
+- On resume, before clk_restore_context(): when PLLM was off at suspend
+  and runs now, write the suspend value back (PLLM off), so restore_context
+  reprograms PLLM to the cached rate. Never touches PLLM while the EMC
+  runs from PLLM or PLLM_UD.
+- clk_tegra210.sc7_pllm_restore (0644, default Y) disables the write
+  for A/B runs.
+- Logs PLLM_BASE/MISC1/MISC2, PLLMB_BASE/MISC1, PMC PLLP_WB0_OVERRIDE,
+  PLLM_WB0_OVERRIDE/_2 and CLK_SOURCE_EMC at suspend, at warm boot and
+  after the restore (three lines per cycle), so the PLL state is in dmesg.
+
+--- a/drivers/clk/tegra/clk-tegra210.c
++++ b/drivers/clk/tegra/clk-tegra210.c
+@@ -12,6 +12,7 @@
+ #include <linux/syscore_ops.h>
+ #include <linux/delay.h>
+ #include <linux/export.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/clk/tegra.h>
+ #include <dt-bindings/clock/tegra210-car.h>
+@@ -3444,12 +3445,81 @@
+ static u32 spare_reg_ctx, misc_clk_enb_ctx, clk_msk_arm_ctx;
+ static u32 cpu_softrst_ctx[3];
+ 
++/*
++ * BSP 0125: stock R32.7.6 rewrites PLLM_BASE from its suspend-time value on
++ * resume (kernel-4.9 clk-tegra210.c:3923, :4132) before the first EMC change.
++ * The generic tegra_clk_pll_restore_context() returns early for a PLL that
++ * already runs, so a PLLM left running by the warm boot keeps that
++ * M/N/P while the CCF still caches the pre-suspend rate, and
++ * clk-tegra210-emc.c skips clk_set_rate() when the cached rate already
++ * matches. Restore the suspend-time base (disabled) so restore_context
++ * reprograms PLLM to the cached rate. Logs the PLLM/PLLMB and PMC override
++ * registers at suspend, at warm boot and after the restore.
++ */
++#define SC7_PLL_BASE_ENABLE		BIT(30)
++#define SC7_PMC_PLLP_WB0_OVERRIDE	0xf8
++#define SC7_EMC_SRC_SHIFT		29
++#define SC7_EMC_SRC_PLLM		0
++#define SC7_EMC_SRC_PLLM_UD		4
++
++static bool tegra210_sc7_pllm_restore = true;
++module_param_named(sc7_pllm_restore, tegra210_sc7_pllm_restore, bool, 0644);
++MODULE_PARM_DESC(sc7_pllm_restore,
++		 "restore PLLM_BASE after SC7 like stock R32 (BSP 0125, default Y)");
++
++static u32 pllm_base_ctx;
++
++static void tegra210_sc7_pll_log(const char *when)
++{
++	pr_info("tegra210-clk: SC7 %s: PLLM base %08x misc1 %08x misc2 %08x, PLLMB base %08x misc1 %08x, PMC wb0 %08x pllm_wb0 %08x %08x, emc src %08x\n",
++		when,
++		readl_relaxed(clk_base + PLLM_BASE),
++		readl_relaxed(clk_base + PLLM_MISC1),
++		readl_relaxed(clk_base + PLLM_MISC2),
++		readl_relaxed(clk_base + PLLMB_BASE),
++		readl_relaxed(clk_base + PLLMB_MISC1),
++		readl_relaxed(pmc_base + SC7_PMC_PLLP_WB0_OVERRIDE),
++		readl_relaxed(pmc_base + PMC_PLLM_WB0_OVERRIDE),
++		readl_relaxed(pmc_base + PMC_PLLM_WB0_OVERRIDE_2),
++		readl_relaxed(clk_base + CLK_SOURCE_EMC));
++}
++
++static void tegra210_sc7_pllm_resume(void)
++{
++	u32 now = readl_relaxed(clk_base + PLLM_BASE);
++	u32 src = readl_relaxed(clk_base + CLK_SOURCE_EMC) >> SC7_EMC_SRC_SHIFT;
++
++	tegra210_sc7_pll_log("warm boot");
++
++	if (!READ_ONCE(tegra210_sc7_pllm_restore))
++		return;
++
++	/* Only the case stock fixes: PLLM off at suspend, running now. */
++	if ((pllm_base_ctx & SC7_PLL_BASE_ENABLE) || !(now & SC7_PLL_BASE_ENABLE))
++		return;
++
++	/* Never stop the PLL the EMC runs from. */
++	if (src == SC7_EMC_SRC_PLLM || src == SC7_EMC_SRC_PLLM_UD) {
++		pr_warn("tegra210-clk: SC7: EMC runs from PLLM, PLLM_BASE %08x kept\n",
++			now);
++		return;
++	}
++
++	writel_relaxed(pllm_base_ctx, clk_base + PLLM_BASE);
++	fence_udelay(2, clk_base);
++	pr_info("tegra210-clk: SC7: PLLM_BASE %08x -> %08x (suspend value)\n",
++		now, pllm_base_ctx);
++}
++
+ static int tegra210_clk_suspend(void *data)
+ {
+ 	unsigned int i;
+ 
+ 	clk_save_context();
+ 
++	pllm_base_ctx = readl_relaxed(clk_base + PLLM_BASE);
++	tegra210_sc7_pll_log("suspend");
++
+ 	/*
+ 	 * Save the bootloader configured clock registers SPARE_REG0,
+ 	 * MISC_CLK_ENB, CLK_MASK_ARM, CPU_SOFTRST_CTRL.
+@@ -3471,6 +3541,8 @@
+ 
+ 	tegra_clk_osc_resume(clk_base);
+ 
++	tegra210_sc7_pllm_resume();
++
+ 	/*
+ 	 * Restore the bootloader configured clock registers SPARE_REG0,
+ 	 * MISC_CLK_ENB, CLK_MASK_ARM, CPU_SOFTRST_CTRL from saved context.
+@@ -3503,6 +3575,7 @@
+ 	/* restore PLLs and all peripheral clock rates */
+ 	tegra210_init_pllu();
+ 	clk_restore_context();
++	tegra210_sc7_pll_log("restored");
+ 
+ 	/* restore saved context of peripheral clocks and reset state */
+ 	tegra_clk_periph_resume();

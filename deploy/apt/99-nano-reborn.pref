@@ -1,0 +1,18 @@
+# Nano Reborn: keep apt from replacing the custom kernel, the boot path or the
+# NVIDIA/PyTorch bundles. The 7.2.8 kernel lives in /boot/nano-reborn and /lib/modules/7.2.8,
+# the NVIDIA stacks and PyTorch in /opt (not dpkg-managed). Priority -1 = never install.
+
+Explanation: no Ubuntu kernels or kernel meta packages (custom 7.2.8 kernel)
+Package: linux-image* linux-headers* linux-modules* linux-generic* linux-raspi* linux-tools-[0-9]* linux-firmware-nvidia*
+Pin: release *
+Pin-Priority: -1
+
+Explanation: never let packages rewrite the bootloader/boot menu
+Package: flash-kernel u-boot* grub* systemd-boot*
+Pin: release *
+Pin-Priority: -1
+
+Explanation: no distro or repository NVIDIA/CUDA/cuDNN/TensorRT packages (provided by the /opt bundles)
+Package: nvidia-* libnvidia-* cuda-* libcuda* libcublas* libcudnn* libcufft* libcurand* libcusolver* libcusparse* libnpp* libnvinfer* libnvonnxparsers* libnvparsers* tensorrt* python3-libnvinfer* nvidia-l4t-*
+Pin: release *
+Pin-Priority: -1

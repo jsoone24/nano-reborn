@@ -1,0 +1,335 @@
+--- a/drivers/gpu/drm/tegra/dpaux.c
++++ b/drivers/gpu/drm/tegra/dpaux.c
+@@ -290,7 +290,10 @@
+ 		schedule_work(&dpaux->work);
+ 
+ 	if (value & DPAUX_INTR_IRQ_EVENT) {
+-		/* TODO: handle this */
++		struct tegra_output *output = dpaux->output;
++
++		if (output && output->dp_irq_event)
++			output->dp_irq_event(output);
+ 	}
+ 
+ 	if (value & DPAUX_INTR_AUX_DONE)
+@@ -726,6 +729,21 @@
+ 	output->connector.polled = DRM_CONNECTOR_POLL_HPD;
+ 	dpaux->output = output;
+ 
++	/*
++	 * Program the HPD debounce times (in microseconds) the same way as the
++	 * downstream driver: a low pulse of at least 2 ms is an unplug, a low
++	 * pulse of at least 250 us (but shorter than that) is an IRQ_HPD.
++	 */
++	dev_dbg(dpaux->dev, "HPD config: %08x, IRQ config: %08x\n",
++		tegra_dpaux_readl(dpaux, DPAUX_HPD_CONFIG),
++		tegra_dpaux_readl(dpaux, DPAUX_HPD_IRQ_CONFIG));
++
++	tegra_dpaux_writel(dpaux, DPAUX_HPD_CONFIG_UNPLUG_MIN_TIME(2000) |
++				  DPAUX_HPD_CONFIG_PLUG_MIN_TIME(250),
++			   DPAUX_HPD_CONFIG);
++	tegra_dpaux_writel(dpaux, DPAUX_HPD_IRQ_CONFIG_MIN_LOW_TIME(250),
++			   DPAUX_HPD_IRQ_CONFIG);
++
+ 	if (output->panel) {
+ 		enum drm_connector_status status;
+ 
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -141,6 +141,12 @@
+ 	unsigned int hpd_irq;
+ 	struct gpio_desc *hpd_gpio;
+ 
++	/*
++	 * Called by the DPAUX interrupt handler (in hard IRQ context) when the
++	 * sink signals an IRQ_HPD (HPD short pulse).
++	 */
++	void (*dp_irq_event)(struct tegra_output *output);
++
+ 	struct drm_encoder encoder;
+ 	struct drm_connector connector;
+ };
+--- a/drivers/gpu/drm/tegra/sor.c
++++ b/drivers/gpu/drm/tegra/sor.c
+@@ -19,12 +19,14 @@
+ 
+ #include <drm/display/drm_dp_helper.h>
+ #include <drm/display/drm_scdc_helper.h>
++#include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_debugfs.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_eld.h>
+ #include <drm/drm_encoder.h>
+ #include <drm/drm_file.h>
++#include <drm/drm_modeset_lock.h>
+ #include <drm/drm_panel.h>
+ #include <drm/drm_print.h>
+ 
+@@ -35,6 +37,20 @@
+ #include "sor.h"
+ #include "trace.h"
+ 
++/* delay of the one-shot link check after a DP enable */
++#define TEGRA_SOR_DP_LINK_CHECK_DELAY_MS 5000
++/* give the sink some time to update its link status after an IRQ_HPD */
++#define TEGRA_SOR_DP_IRQ_HPD_DELAY_MS 70
++/* retry delay while an atomic commit is still in flight */
++#define TEGRA_SOR_DP_BUSY_DELAY_MS 500
++/* maximum number of consecutive retrains without a good link in between */
++#define TEGRA_SOR_DP_MAX_RETRAINS 3
++
++static bool dp_boot_retrain = true;
++module_param(dp_boot_retrain, bool, 0644);
++MODULE_PARM_DESC(dp_boot_retrain,
++		 "Retrain a DP link that was enabled before userspace took over (default: true)");
++
+ #define SOR_REKEY 0x38
+ 
+ struct tegra_sor_hdmi_settings {
+@@ -446,6 +462,14 @@
+ 	struct delayed_work scdc;
+ 	bool scdc_enabled;
+ 
++	/* for DP */
++	struct mutex dp_lock;
++	struct delayed_work dp_link_check;
++	unsigned int dp_retrains;
++	bool dp_boot_checked;
++	bool dp_boot_retrain_pending;
++	bool dp_active;
++
+ 	struct tegra_hda_format format;
+ };
+ 
+@@ -1780,13 +1804,23 @@
+ 	struct tegra_sor *sor = to_sor(output);
+ 	int err;
+ 
+-	if (sor->aux)
++	if (sor->aux) {
++		mutex_lock(&sor->dp_lock);
+ 		drm_dp_aux_enable(sor->aux);
++	}
+ 
+ 	err = tegra_output_connector_get_modes(connector);
+ 
+-	if (sor->aux)
+-		drm_dp_aux_disable(sor->aux);
++	if (sor->aux) {
++		/*
++		 * Keep the AUX pads powered while the link is up, they are
++		 * needed to monitor the link status.
++		 */
++		if (!sor->dp_active)
++			drm_dp_aux_disable(sor->aux);
++
++		mutex_unlock(&sor->dp_lock);
++	}
+ 
+ 	return err;
+ }
+@@ -2673,6 +2707,14 @@
+ 	u32 value;
+ 	int err;
+ 
++	mutex_lock(&sor->dp_lock);
++	sor->dp_active = false;
++	sor->dp_boot_retrain_pending = false;
++	mutex_unlock(&sor->dp_lock);
++
++	/* may be called from the link check work itself, so don't sync */
++	cancel_delayed_work(&sor->dp_link_check);
++
+ 	if (output->panel)
+ 		drm_panel_disable(output->panel);
+ 
+@@ -2763,6 +2805,23 @@
+ 
+ 	usleep_range(20, 100);
+ 
++	mutex_lock(&sor->dp_lock);
++	sor->dp_active = true;
++
++	/*
++	 * Some sinks (e.g. monitors still switching inputs after power-on)
++	 * accept link training from the initial fbdev configuration but never
++	 * show a picture and don't signal an IRQ_HPD either. Retrain the link
++	 * once if it was first enabled before userspace became DRM master.
++	 */
++	if (!sor->dp_boot_checked) {
++		sor->dp_boot_retrain_pending = dp_boot_retrain &&
++				       !READ_ONCE(encoder->dev->master);
++		sor->dp_boot_checked = true;
++	}
++
++	mutex_unlock(&sor->dp_lock);
++
+ 	err = drm_dp_aux_enable(sor->aux);
+ 	if (err < 0)
+ 		dev_err(sor->dev, "failed to enable DPAUX: %d\n", err);
+@@ -2961,6 +3020,136 @@
+ 
+ 	if (output->panel)
+ 		drm_panel_enable(output->panel);
++
++	/* check once more after the sink had time to lock onto the link */
++	mod_delayed_work(system_percpu_wq, &sor->dp_link_check,
++			 msecs_to_jiffies(TEGRA_SOR_DP_LINK_CHECK_DELAY_MS));
++}
++
++static int tegra_sor_dp_check_link(struct tegra_sor *sor,
++				   struct drm_modeset_acquire_ctx *ctx)
++{
++	struct drm_connector *connector = &sor->output.connector;
++	struct drm_device *drm = connector->dev;
++	u8 status[DP_LINK_STATUS_SIZE], vector;
++	struct drm_crtc_commit *commit;
++	bool boot_retrain, ok;
++	struct drm_crtc *crtc;
++	int err;
++
++	err = drm_modeset_lock(&drm->mode_config.connection_mutex, ctx);
++	if (err)
++		return err;
++
++	crtc = connector->state->crtc;
++	if (!crtc)
++		return 0;
++
++	err = drm_modeset_lock(&crtc->mutex, ctx);
++	if (err)
++		return err;
++
++	if (!crtc->state->active)
++		return 0;
++
++	/* wait until the hardware has been programmed by the current commit */
++	commit = connector->state->commit;
++	if (commit && !try_wait_for_completion(&commit->hw_done)) {
++		mod_delayed_work(system_percpu_wq, &sor->dp_link_check,
++				 msecs_to_jiffies(TEGRA_SOR_DP_BUSY_DELAY_MS));
++		return 0;
++	}
++
++	if (drm_dp_aux_detect(sor->aux) != connector_status_connected)
++		return 0;
++
++	mutex_lock(&sor->dp_lock);
++
++	if (!sor->dp_active) {
++		mutex_unlock(&sor->dp_lock);
++		return 0;
++	}
++
++	boot_retrain = sor->dp_boot_retrain_pending;
++	sor->dp_boot_retrain_pending = false;
++
++	/* acknowledge other IRQ_HPD sources (CP_IRQ, test requests, ...) */
++	err = drm_dp_dpcd_read_byte(sor->aux, DP_DEVICE_SERVICE_IRQ_VECTOR,
++				    &vector);
++	if (err == 0 && vector) {
++		dev_dbg(sor->dev, "DP service IRQ vector: %02x\n", vector);
++		drm_dp_dpcd_write_byte(sor->aux, DP_DEVICE_SERVICE_IRQ_VECTOR,
++				       vector);
++	}
++
++	err = drm_dp_dpcd_read_link_status(sor->aux, status);
++
++	mutex_unlock(&sor->dp_lock);
++
++	if (err < 0) {
++		dev_err(sor->dev, "failed to read DP link status: %d\n", err);
++		return 0;
++	}
++
++	ok = drm_dp_clock_recovery_ok(status, sor->link.lanes) &&
++	     drm_dp_channel_eq_ok(status, sor->link.lanes);
++
++	dev_info(sor->dev, "DP link check: %s, %u lane%s, status %*ph%s\n",
++		 ok ? "ok" : "lost", sor->link.lanes,
++		 str_plural(sor->link.lanes), DP_LINK_STATUS_SIZE, status,
++		 boot_retrain ? ", boot retrain" : "");
++
++	if (ok && !boot_retrain) {
++		sor->dp_retrains = 0;
++		return 0;
++	}
++
++	if (sor->dp_retrains >= TEGRA_SOR_DP_MAX_RETRAINS) {
++		dev_err(sor->dev, "DP link lost, giving up after %u retrains\n",
++			sor->dp_retrains);
++		return 0;
++	}
++
++	sor->dp_retrains++;
++
++	dev_info(sor->dev, "retraining DP link (%u/%u)\n", sor->dp_retrains,
++		 TEGRA_SOR_DP_MAX_RETRAINS);
++
++	/* full modeset, which retrains the link in tegra_sor_dp_enable() */
++	return drm_atomic_helper_reset_crtc(crtc, ctx);
++}
++
++static void tegra_sor_dp_link_check_work(struct work_struct *work)
++{
++	struct tegra_sor *sor = container_of(to_delayed_work(work),
++					     struct tegra_sor, dp_link_check);
++	struct drm_modeset_acquire_ctx ctx;
++	int err;
++
++	drm_modeset_acquire_init(&ctx, 0);
++
++retry:
++	err = tegra_sor_dp_check_link(sor, &ctx);
++	if (err == -EDEADLK) {
++		drm_modeset_backoff(&ctx);
++		goto retry;
++	}
++
++	drm_modeset_drop_locks(&ctx);
++	drm_modeset_acquire_fini(&ctx);
++
++	if (err < 0)
++		dev_err(sor->dev, "failed to retrain DP link: %d\n", err);
++}
++
++static void tegra_sor_dp_irq_event(struct tegra_output *output)
++{
++	struct tegra_sor *sor = to_sor(output);
++
++	dev_dbg(sor->dev, "DP IRQ_HPD\n");
++
++	mod_delayed_work(system_percpu_wq, &sor->dp_link_check,
++			 msecs_to_jiffies(TEGRA_SOR_DP_IRQ_HPD_DELAY_MS));
+ }
+ 
+ static const struct drm_encoder_helper_funcs tegra_sor_dp_helpers = {
+@@ -3101,6 +3290,8 @@
+ 
+ 		sor->link.ops = &tegra_sor_dp_link_ops;
+ 		sor->link.aux = sor->aux;
++
++		sor->output.dp_irq_event = tegra_sor_dp_irq_event;
+ 	}
+ 
+ 	sor->output.dev = sor->dev;
+@@ -3219,6 +3410,8 @@
+ 			dev_err(sor->dev, "failed to detach DP: %d\n", err);
+ 			return err;
+ 		}
++
++		cancel_delayed_work_sync(&sor->dp_link_check);
+ 	}
+ 
+ 	clk_disable_unprepare(sor->clk_safe);
+@@ -3763,6 +3956,9 @@
+ 
+ 	sor->num_settings = sor->soc->num_settings;
+ 
++	mutex_init(&sor->dp_lock);
++	INIT_DELAYED_WORK(&sor->dp_link_check, tegra_sor_dp_link_check_work);
++
+ 	sor->pmc = devm_tegra_pmc_get(&pdev->dev);
+ 	if (IS_ERR(sor->pmc))
+ 		return PTR_ERR(sor->pmc);

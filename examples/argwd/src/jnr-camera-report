@@ -1,0 +1,177 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+"""jnr-camera-report: a text report about a crash of the camera service (nvargus-daemon), for a bug report.
+
+  sudo jnr-camera-report             write a report about the state now, and print its path
+  sudo jnr-camera-report --list      list the reports, newest last
+  sudo jnr-camera-report --show [N]  print the newest report, or the report with the file name N
+
+After a crash the system writes a report by itself (jnr-camera-report.path starts "jnr-camera-report --pending").
+
+A report has what systemd says about the end of the service, the journal lines of that run of the service, the kernel lines
+that concern the camera, and the versions of the system. It comes from systemd, the journal, /proc and /sys only. It has no
+memory content, no address and no register value. Host name, user names, MAC and IP addresses and the serial number are
+replaced. The newest 20 reports are kept in /var/lib/jnr-argus-watchdog/reports.
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BASE = Path(os.environ.get('JNR_CAMERA_REPORT_DIR') or '/var/lib/jnr-argus-watchdog')
+PROC = Path(os.environ.get('JNR_CAMERA_REPORT_PROC') or '/proc')
+SYS = Path(os.environ.get('JNR_CAMERA_REPORT_SYS') or '/sys')
+PENDING, REPORTS = BASE / 'pending', BASE / 'reports'
+KEEP = 20
+UNIT = 'nvargus-daemon.service'
+EXIT = re.compile(r'^JNR_ARGUS_EXIT v=1 result=([\w.+-]+) code=([\w.+-]+) status=([\w.+-]+) inv=([0-9a-f]{32}|none|invalid)$')
+KERNEL = re.compile(r'tegra|nvhost|host1x|\bvi\b|csi|\bisp|nvmap|nvgpu|gm20b|smmu|\bcma\b|imx\d|ov5693|camera|i2c|argus|segfault|'
+                    r'out of memory|oom|under-?voltage|thermal|throttl', re.I)
+REGISTERS = re.compile(r'\b(?:pc|lr|sp|pstate|x\d{1,2}|r\d{1,2}|esr|far) ?: |\+0x[0-9a-f]+/0x|call trace|\bcode: ', re.I)
+PACKAGES = ['jnr-*', 'nano-reborn*', 'nvidia-l4t-*', 'linux-image-*', 'libgstreamer1.0-0', 'libegl1', 'systemd']
+
+
+def run(*argv):
+    """Output of a command, or a line that says why there is none."""
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=60, env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LC_ALL': 'C.UTF-8'})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return '(%s: %s)' % (argv[0], type(e).__name__)
+    return r.stdout.decode('utf-8', 'replace').rstrip() or '(nothing)'
+
+
+def text(p):
+    try:
+        return Path(p).read_bytes().replace(b'\0', b' ').decode('utf-8', 'replace').strip()
+    except OSError:
+        return '(not readable)'
+
+
+def scrub(s):
+    """Replace what identifies the board, its network or its users."""
+    host = socket.gethostname()
+    if len(host) > 2:
+        s = re.sub(r'(?<![\w-])%s(?![\w-])' % re.escape(host), 'HOST', s)
+    serial = text(PROC / 'device-tree/serial-number')
+    if len(serial) > 5 and serial[0] != '(':
+        s = s.replace(serial, 'SERIAL')
+    s = re.sub(r'/home/[^/\s"\']+', '/home/USER', s)
+    s = re.sub(r'(?i)(?<![0-9a-f:])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-f:])', 'MAC', s)
+    s = re.sub(r'(?<![\w.-])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.+~-])', 'IP', s)
+    return re.sub(r'(?i)(?<![0-9a-f:])(?=[0-9a-f:]*(?:::|(?::[0-9a-f]+){7}))[0-9a-f]{1,4}(?::{1,2}[0-9a-f]{1,4}){2,7}(?![0-9a-f:])', 'IP', s)
+
+
+def kernel_lines(s):
+    """The kernel lines that concern the camera, without addresses, registers and stack traces."""
+    out = []
+    for x in s.splitlines():
+        if KERNEL.search(x) and not REGISTERS.search(x):
+            x = re.sub(r'(segfault) at .*', r'\1 (addresses left out)', x)
+            out.append(re.sub(r'(?i)\b(?:0x)?[0-9a-f]{12,16}\b|\b0x[0-9a-f]{5,}\b', 'ADDRESS', x))
+    return '\n'.join(out[-200:]) or '(none)'
+
+
+def meaning(result, code, status):
+    names = {'SEGV': 'a memory error', 'BUS': 'a bus error', 'ABRT': 'the service aborted itself', 'ILL': 'an illegal instruction',
+             'FPE': 'an arithmetic error',
+             'KILL': 'killed: by the crash handler after a crash, by the memory manager (see the kernel lines) or by a user'}
+    if code in ('killed', 'dumped'):
+        return 'signal %s: %s%s' % (status, names.get(status, 'no usual crash signal'), ', a core dump was made' if code == 'dumped' else '')
+    return 'exit code %s, result %s' % (status, result)
+
+
+def report(exit_line):
+    m = EXIT.match(exit_line or '')
+    result, code, status, inv = m.groups() if m else (None,) * 4
+    by_run = ['_SYSTEMD_INVOCATION_ID=' + inv] if m and len(inv) == 32 else []
+    journal = ['journalctl', '-b', '--no-pager', '--no-hostname', '-o', 'short-monotonic']
+    modules = [p.name + ': ' + ' '.join(text(p / b) for b in ('badge', 'position') if (p / b).is_file())
+               for p in sorted((PROC / 'device-tree/tegra-camera-platform/modules').glob('module*'))]
+    video = [p.name + ': ' + text(p / 'name') for p in sorted((SYS / 'class/video4linux').glob('*'))]
+    temps = [text(p / 'type') + ' ' + text(p / 'temp') for p in sorted((SYS / 'class/thermal').glob('thermal_zone*'))]
+    try:
+        edition = json.loads(Path('/etc/nano-reborn/edition.json').read_text())
+        edition = '\n'.join('%s: %s' % (k, v) for k, v in edition.items() if isinstance(v, (str, int)))
+    except (OSError, ValueError, AttributeError):
+        edition = '(no /etc/nano-reborn/edition.json)'
+    parts = [
+        ('Camera service report', 'written: %s\nup time: %s s' % (time.strftime('%Y-%m-%d %H:%M:%S %z'), text(PROC / 'uptime').split(' ')[0])),
+        ('How the service ended', '%s\n%s' % (exit_line, meaning(result, code, status)) if m else '(written by hand, not after a crash)'),
+        ('State of the service', run('systemctl', 'show', UNIT, '-p', 'ActiveState,SubState,Result,NRestarts,ExecMainStatus')),
+        ('Messages of the service' + (' in that run' if by_run else ''), run(*journal, '-n', '300', *(by_run or ['-u', UNIT]))),
+        ('Messages of the camera watchdog', run(*journal, '-n', '60', '-u', 'jnr-argus-watchdog.service')),
+        ('Kernel messages about the camera, the GPU and memory', kernel_lines(run(*journal, '-k', '-n', '4000'))),
+        ('System', '%s\n%s\nkernel: %s' % (text(PROC / 'device-tree/model'), edition, text(PROC / 'sys/kernel/osrelease'))),
+        ('Cameras', '\n'.join(modules + video) or '(none)'),
+        ('Memory and temperatures', '\n'.join(text(PROC / 'meminfo').splitlines()[:3] + temps)),
+        ('Packages', run('dpkg-query', '-W', '-f', '${Package} ${Version}\n', *PACKAGES)),
+        ('Core dump', 'core_pattern: %s\nThe service makes no core dump by default. To get one from the next crash, see JNR_ARGUS_CRASH=core\n'
+         'in /usr/share/doc/jnr-argus-watchdog/README. A core dump can hold camera pictures: do not publish it.'
+         % text(PROC / 'sys/kernel/core_pattern')),
+    ]
+    return scrub('\n'.join('%s\n%s\n%s\n' % (t, '-' * len(t), b) for t, b in parts))
+
+
+def write(exit_line):
+    REPORTS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = time.strftime('camera-%Y%m%d-%H%M%S')
+    body = report(exit_line)
+    for i in range(100):
+        p = REPORTS / (base + ('-%d' % i if i else '') + '.txt')
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, 'w') as f:
+            f.write(body)
+        break
+    for old in names()[:-KEEP]:
+        old.unlink(missing_ok=True)
+    return p
+
+
+def names():
+    return sorted(REPORTS.glob('camera-*.txt'), key=lambda p: (p.stat().st_mtime_ns, p.name))
+
+
+def pending():
+    """Each record goes before its report is made: a record that fails can not start this program again and again."""
+    lines = []
+    for p in sorted(PENDING.iterdir(), key=lambda p: p.lstat().st_mtime_ns):
+        line = p.open().read(400).strip() if p.is_file() and not p.is_symlink() else ''
+        p.unlink()
+        if EXIT.match(line):
+            lines.append(line)
+    time.sleep(float(os.environ.get('JNR_CAMERA_REPORT_WAIT', 2)))      # the last journal lines arrive
+    for line in lines[-3:]:
+        print('camera service crash report: %s' % write(line), flush=True)
+
+
+def main(a):
+    if a in ([], ['--pending']) or a == ['--list'] or a[:1] == ['--show'] and len(a) <= 2:
+        try:
+            if a == ['--pending']:
+                pending()
+            elif not a:
+                print(write(None))
+            elif a == ['--list']:
+                print('\n'.join(p.name for p in names()) or 'no report')
+            else:
+                found = [p for p in names() if len(a) == 1 or p.name == a[1]]
+                if not found:
+                    raise SystemExit('jnr-camera-report: no such report')
+                print(found[-1].read_text())
+        except PermissionError:
+            raise SystemExit('jnr-camera-report: start it with sudo')
+        return 0
+    print(__doc__)
+    return 0 if a in (['-h'], ['--help']) else 64
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

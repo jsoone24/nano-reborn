@@ -1,0 +1,105 @@
+drm/tegra: nvhost: R32 32-bit submit on camera channels
+
+R32 nvhost_ioctl.h defines NVHOST32_IOCTL_CHANNEL_SUBMIT (0xc044480f, struct
+nvhost32_submit_args, 0x44 bytes, packed, 32-bit user pointers) next to
+NVHOST_IOCTL_CHANNEL_SUBMIT. The shim had no case for it.
+
+R32 bus_client.c handles it natively on arm64 (no CONFIG_COMPAT guard):
+zero-extend the pointers into a native submit (waitbases is not carried
+over), submit, and write back the fence. Do the same on the R32 camera
+channels (VI, ISP: those with an R32 module id). Request number, size
+and field offsets are static_asserts against R32 nvhost_ioctl.h.
+
+This is a parity fix: the request is now handled instead of getting ENOTTY.
+Non-camera channels are unchanged.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -168,6 +168,28 @@ struct nvhost_r32_channel_open_args {
+ #define NVHOST_IOCTL_CHANNEL_SET_ERROR_NOTIFIER	_IOWR(NVHOST_IOCTL_MAGIC, 111, struct nvhost_r32_set_error_notifier)
+ #define NVHOST_IOCTL_CHANNEL_OPEN		_IOR(NVHOST_IOCTL_MAGIC, 112, struct nvhost_r32_channel_open_args)
+ 
++/* R32 nvhost_ioctl.h struct nvhost32_submit_args: 32-bit user pointers. */
++struct nvhost32_r32_submit_args {
++	__u32 submit_version;
++	__u32 num_syncpt_incrs;
++	__u32 num_cmdbufs;
++	__u32 num_relocs;
++	__u32 num_waitchks;
++	__u32 timeout;
++	__u32 syncpt_incrs;
++	__u32 cmdbufs;
++	__u32 relocs;
++	__u32 reloc_shifts;
++	__u32 waitchks;
++	__u32 waitbases;
++	__u32 class_ids;
++	__u32 pad[2];
++	__u32 fences;
++	__u32 fence;		/* return value */
++} __packed;
++
++#define NVHOST32_IOCTL_CHANNEL_SUBMIT	_IOWR(NVHOST_IOCTL_MAGIC, 15, struct nvhost32_r32_submit_args)
++
+ /* R32 nvhost_ioctl.h request numbers (aarch64). */
+ static_assert(NVHOST_IOCTL_CHANNEL_GET_SYNCPOINTS == 0x80044802);
+ static_assert(NVHOST_IOCTL_CHANNEL_GET_WAITBASES == 0x80044803);
+@@ -177,6 +199,11 @@ static_assert(NVHOST_IOCTL_CHANNEL_SET_TIMEOUT == 0x4004480b);
+ static_assert(NVHOST_IOCTL_CHANNEL_GET_TIMEDOUT == 0x8004480c);
+ static_assert(NVHOST_IOCTL_CHANNEL_SET_PRIORITY == 0x4004480d);
+ static_assert(NVHOST32_IOCTL_CHANNEL_MODULE_REGRDWR == 0xc018480e);
++static_assert(NVHOST32_IOCTL_CHANNEL_SUBMIT == 0xc044480f);
++static_assert(sizeof(struct nvhost32_r32_submit_args) == 0x44);
++static_assert(offsetof(struct nvhost32_r32_submit_args, class_ids) == 0x30);
++static_assert(offsetof(struct nvhost32_r32_submit_args, fences) == 0x3c);
++static_assert(offsetof(struct nvhost32_r32_submit_args, fence) == 0x40);
+ static_assert(NVHOST_IOCTL_CHANNEL_GET_WAITBASE == 0xc0084811);
+ static_assert(NVHOST_IOCTL_CHANNEL_GET_CLIENT_MANAGED_SYNCPOINT == 0xc0104813);
+ static_assert(NVHOST_IOCTL_CHANNEL_FREE_CLIENT_MANAGED_SYNCPOINT == 0xc0084814);
+@@ -894,6 +921,37 @@ static int nvhost_chan_open_fd(struct nvhost_chan_dev *dev, struct nvhost_r32_ch
+ 	return 0;
+ }
+ 
++/*
++ * R32 bus_client.c handles the 32-bit submit on arm64 too: the pointers
++ * are zero-extended into a native submit (waitbases is not carried over)
++ * and only the fence is written back (nvhost_ioctl.h,
++ * NVHOST32_IOCTL_CHANNEL_SUBMIT).
++ */
++static int nvhost_chan_submit32(struct nvhost_chan_fd *cfd, struct nvhost32_r32_submit_args *a32)
++{
++	struct nvhost_r32_submit_args args = {
++		.submit_version = a32->submit_version,
++		.num_syncpt_incrs = a32->num_syncpt_incrs,
++		.num_cmdbufs = a32->num_cmdbufs,
++		.num_relocs = a32->num_relocs,
++		.num_waitchks = a32->num_waitchks,
++		.timeout = a32->timeout,
++		.fence = a32->fence,
++		.syncpt_incrs = a32->syncpt_incrs,
++		.cmdbufs = a32->cmdbufs,
++		.relocs = a32->relocs,
++		.reloc_shifts = a32->reloc_shifts,
++		.waitchks = a32->waitchks,
++		.class_ids = a32->class_ids,
++		.fences = a32->fences,
++	};
++	int err;
++
++	err = nvhost_chan_submit(cfd, &args);
++	a32->fence = args.fence;
++	return err;
++}
++
+ static long nvhost_chan_dispatch_camera(struct nvhost_chan_fd *cfd, unsigned int cmd, void *buf)
+ {
+ 	struct nvhost_chan_dev *dev = cfd->dev;
+@@ -958,6 +1016,8 @@ static long nvhost_chan_dispatch_camera(struct nvhost_chan_fd *cfd, unsigned int
+ 						  u64_to_user_ptr((u64)a->values),
+ 						  nvhost_chan_regrdwr, dev);
+ 	}
++	case NVHOST32_IOCTL_CHANNEL_SUBMIT:
++		return nvhost_chan_submit32(cfd, buf);
+ 	case NVHOST_IOCTL_CHANNEL_OPEN:
+ 		return nvhost_chan_open_fd(dev, buf);
+ 	case NVHOST_IOCTL_CHANNEL_SET_TIMEOUT:

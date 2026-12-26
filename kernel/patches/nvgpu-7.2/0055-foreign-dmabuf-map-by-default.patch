@@ -1,0 +1,15 @@
+nvgpu: foreign_dmabuf is now 1 by default: dma-bufs of other exporters
+(tegra-drm, V4L2) are attached and mapped per request (0051). foreign_dmabuf=0
+keeps the refusal.
+
+--- a/drivers/gpu/nvgpu/os/linux/dmabuf.c
++++ b/drivers/gpu/nvgpu/os/linux/dmabuf.c
+@@ -43,7 +43,7 @@
+  * /sys/module/nvgpu/parameters/foreign_dmabuf (0 = refuse, 1 = map). The value
+  * is sampled once per GPU map request.
+  */
+-static bool nvgpu_foreign_dmabuf;
++static bool nvgpu_foreign_dmabuf = true;
+ module_param_named(foreign_dmabuf, nvgpu_foreign_dmabuf, bool, 0644);
+ MODULE_PARM_DESC(foreign_dmabuf, "Map dma-bufs from exporters without drvdata support (0 = refuse with -EOPNOTSUPP)");
+ 

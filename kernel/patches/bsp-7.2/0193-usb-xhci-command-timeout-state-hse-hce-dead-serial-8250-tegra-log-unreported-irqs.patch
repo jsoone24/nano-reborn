@@ -1,0 +1,192 @@
+usb: xhci: log the state at a command timeout, a host with HSE/HCE set is dead; serial: 8250_tegra: log the first unhandled interrupts
+
+BSP 0193. Diagnostic.
+
+The release kernel has no dynamic debug, so nothing records the xHC state at
+the timeout or what an interrupt storm of the UART reads.
+
+- xhci_handle_command_timeout() logs USBSTS, CRCR, the command type and slot,
+  cmd_ring_state and xhc_state at warning level (ratelimited) before it acts.
+  Reading CRCR has no side effect.
+- With USBSTS.HSE (STS_FATAL) or USBSTS.HCE set it declares the host dead at
+  once, without the up to 5 s Command Abort poll: xhci_halt() (bounded, as on
+  the abort-failure and Stop Endpoint paths) then xhci_hc_died(); an all-ones
+  read (a removed host, both bits set) is not halted.
+- 8250_tegra: interrupts that no pass of serial8250_interrupt() handled are
+  logged at warning level with IIR, LSR, MSR and the count of empty-IIR
+  interrupts 0108 serviced so far, the first log_unreported_irqs (default 16,
+  0644) per port. A pass that finds nothing right after a handled pass (the
+  normal end of every interrupt) is not counted; only hard-interrupt calls
+  count; the budget is charged per printed line (no ratelimit). Printed after
+  the port lock is released (the port can be the console). port->private_data
+  points to the driver data. Handling and return values are unchanged.
+
+--- a/drivers/tty/serial/8250/8250_tegra.c
++++ b/drivers/tty/serial/8250/8250_tegra.c
+@@ -22,6 +22,11 @@ struct tegra_uart {
+ 	struct reset_control *rst;
+ 	int line;
+ 	bool clk_gated_for_sleep;
++	/* BSP 0193; hard interrupt context only (one handler at a time per line) */
++	bool pass_handled;
++	unsigned int unhandled_irqs;
++	unsigned int unhandled_logged;
++	unsigned int empty_iir_serviced;
+ };
+ 
+ /*
+@@ -40,6 +45,41 @@ module_param(keep_console_clock, bool, 0644);
+ MODULE_PARM_DESC(keep_console_clock,
+ 		 "Keep the console UART clocked across system sleep for firmware output (default false)");
+ 
++/*
++ * BSP 0193: log the interrupts that no pass of serial8250_interrupt()
++ * handled (what the spurious-IRQ detector counts), with what the port read:
++ * a floating RX line reads as break/framing errors, nothing at all as a
++ * truly spurious level. The dev_dbg below is compiled out without
++ * CONFIG_DYNAMIC_DEBUG.
++ *
++ * serial8250_interrupt() calls the handler again after every pass that handled
++ * something and stops at the first pass that handles nothing, so a pass that
++ * finds nothing right after a handled one is the normal end of a handled
++ * interrupt, not an unhandled one. Exact for a port with its own interrupt line
++ * (every 8250_tegra port of the Nano); on a line shared by several 8250 ports a
++ * pass of this port may follow another port's handled pass and be counted. Only
++ * hard-interrupt calls count (not the polling timers). The first
++ * log_unreported_irqs of them per port are printed; the budget is charged only
++ * for printed lines.
++ */
++static unsigned int log_unreported_irqs = 16;
++module_param(log_unreported_irqs, uint, 0644);
++MODULE_PARM_DESC(log_unreported_irqs,
++		 "Number of unhandled interrupts to log per port at warning level (default 16, 0 = none)");
++
++static void tegra_uart_log_unhandled(struct tegra_uart *uart,
++				     struct uart_port *p, unsigned int iir,
++				     u16 lsr, u8 msr)
++{
++	uart->unhandled_irqs++;
++	if (uart->unhandled_logged >= READ_ONCE(log_unreported_irqs))
++		return;
++	uart->unhandled_logged++;
++	dev_warn(p->dev,
++		 "unhandled IRQ %u (no pass handled it): IIR %02x LSR %02x MSR %02x; %u empty-IIR interrupts serviced so far (BSP 0108)\n",
++		 uart->unhandled_irqs, iir, lsr, msr, uart->empty_iir_serviced);
++}
++
+ static void tegra_uart_handle_break(struct uart_port *p)
+ {
+ 	unsigned int status, tmout = 10000;
+@@ -71,28 +111,45 @@ static void tegra_uart_handle_break(struct uart_port *p)
+ static int tegra_uart_handle_irq(struct uart_port *p)
+ {
+ 	struct uart_8250_port *up = up_to_u8250p(p);
++	struct tegra_uart *uart = p->private_data;
++	bool hard = in_hardirq();
+ 	unsigned int iir;
++	int handled;
+ 	u16 lsr;
+ 	u8 msr;
+ 
+ 	iir = serial_port_in(p, UART_IIR);
+-	if (serial8250_handle_irq(p, iir))
+-		return 1;
+-
+-	guard(uart_port_lock_check_sysrq_irqsave)(p);
++	if (serial8250_handle_irq(p, iir)) {
++		handled = 1;
++		goto out;
++	}
+ 
+-	lsr = serial_lsr_in(up);
+-	msr = serial_port_in(p, UART_MSR);
++	scoped_guard(uart_port_lock_check_sysrq_irqsave, p) {
++		lsr = serial_lsr_in(up);
++		msr = serial_port_in(p, UART_MSR);
+ 
+-	dev_dbg_ratelimited(p->dev, "IRQ with IIR %02x: LSR %02x MSR %02x\n",
+-			    iir, lsr, msr);
++		dev_dbg_ratelimited(p->dev, "IRQ with IIR %02x: LSR %02x MSR %02x\n",
++				    iir, lsr, msr);
+ 
+-	if (lsr & (UART_LSR_DR | UART_LSR_BRK_ERROR_BITS)) {
+-		serial8250_handle_irq_locked(p, UART_IIR_RLSI);
+-		return 1;
++		if (lsr & (UART_LSR_DR | UART_LSR_BRK_ERROR_BITS)) {
++			serial8250_handle_irq_locked(p, UART_IIR_RLSI);
++			handled = 1;
++		} else {
++			handled = !!(msr & UART_MSR_ANY_DELTA);
++		}
+ 	}
+ 
+-	return !!(msr & UART_MSR_ANY_DELTA);
++	if (uart && hard) {
++		if (handled)
++			uart->empty_iir_serviced++;
++		else if (!uart->pass_handled)
++			/* outside the port lock: this port can be the console */
++			tegra_uart_log_unhandled(uart, p, iir, lsr, msr);
++	}
++out:
++	if (uart && hard)
++		uart->pass_handled = handled;
++	return handled;
+ }
+ 
+ static int tegra_uart_probe(struct platform_device *pdev)
+@@ -117,6 +174,7 @@ static int tegra_uart_probe(struct platform_device *pdev)
+ 	port->dev = &pdev->dev;
+ 	port->handle_break = tegra_uart_handle_break;
+ 	port->handle_irq = tegra_uart_handle_irq;
++	port->private_data = uart;	/* BSP 0193; copied to the registered port */
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	if (!res)
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -1736,6 +1736,7 @@ void xhci_handle_command_timeout(struct work_struct *work)
+ 	unsigned long	flags;
+ 	char		str[XHCI_MSG_MAX];
+ 	u64		hw_ring_state;
++	u64		crcr;
+ 	u32		cmd_field3;
+ 	u32		usbsts;
+ 
+@@ -1756,6 +1757,36 @@ void xhci_handle_command_timeout(struct work_struct *work)
+ 	usbsts = readl(&xhci->op_regs->status);
+ 	xhci_dbg(xhci, "Command timeout, USBSTS:%s\n", xhci_decode_usbsts(str, usbsts));
+ 
++	/*
++	 * Command timeouts are rare and the state at the timeout is what a
++	 * later diagnosis needs; dynamic debug is often compiled out. Reading
++	 * CRCR has no side effect (only CRR/CA/CS read back).
++	 */
++	crcr = xhci_read_64(xhci, &xhci->op_regs->cmd_ring);
++	dev_warn_ratelimited(xhci_to_hcd(xhci)->self.controller,
++			     "Command timeout: USBSTS %08x CRCR %016llx type %u slot %u cmd ring state %x xhc state %x\n",
++			     usbsts, crcr, TRB_FIELD_TO_TYPE(cmd_field3),
++			     TRB_TO_SLOT_ID(cmd_field3), xhci->cmd_ring_state,
++			     xhci->xhc_state);
++
++	/*
++	 * A Host System Error or Host Controller Error: the xHC will not
++	 * finish an abort, and polling CRR for it only holds the lock. Die as
++	 * the other die-on-error paths do: halt a host whose registers still
++	 * answer (as the abort failure and the Stop Endpoint timeout below),
++	 * then xhci_hc_died(); an all-ones read (a removed host, both bits set)
++	 * is not halted, as for the all-ones CRCR below.
++	 */
++	if (usbsts & (STS_FATAL | STS_HCE)) {
++		xhci_err(xhci, "Command timeout with USBSTS %08x (%s%s), assume dead\n",
++			 usbsts, (usbsts & STS_FATAL) ? "HSE " : "",
++			 (usbsts & STS_HCE) ? "HCE" : "");
++		if (usbsts != U32_MAX)
++			xhci_halt(xhci);
++		xhci_hc_died(xhci);
++		goto time_out_completed;
++	}
++
+ 	/* Bail out and tear down xhci if a stop endpoint command failed */
+ 	if (TRB_FIELD_TO_TYPE(cmd_field3) == TRB_STOP_RING) {
+ 		struct xhci_virt_ep	*ep;

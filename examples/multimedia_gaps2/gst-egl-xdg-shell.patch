@@ -1,0 +1,278 @@
+diff --git a/gst-egl/ext/eglgles/gstegladaptation_egl.c b/gst-egl/ext/eglgles/gstegladaptation_egl.c
+index 3d1ceb6..cc507ce 100644
+--- a/gst-egl/ext/eglgles/gstegladaptation_egl.c
++++ b/gst-egl/ext/eglgles/gstegladaptation_egl.c
+@@ -268,6 +268,15 @@ gboolean
+ gst_egl_adaptation_context_swap_buffers (GstEglAdaptationContext * ctx, gchar* winsys,
+         gpointer * own_window_data, GstBuffer * buf, gboolean show_latency)
+ {
++#ifdef USE_EGL_WAYLAND
++  /* JNR xdg-shell: answer pings, ack configures and notice a close request every frame */
++  if (g_strcmp0(winsys, "wayland") == 0 && own_window_data && *own_window_data &&
++      !platform_dispatch_wayland (own_window_data)) {
++    GST_ELEMENT_ERROR (ctx->element, RESOURCE, NOT_FOUND,
++        ("Output window was closed"), (NULL));
++    return FALSE;
++  }
++#endif
+   if (g_strcmp0(winsys, "wayland") == 0 && show_latency) {
+     register_presentation_feedback(own_window_data, buf);
+   }
+diff --git a/gst-egl/ext/eglgles/video_platform_wrapper.c b/gst-egl/ext/eglgles/video_platform_wrapper.c
+index 769e99a..34ae260 100644
+--- a/gst-egl/ext/eglgles/video_platform_wrapper.c
++++ b/gst-egl/ext/eglgles/video_platform_wrapper.c
+@@ -53,6 +53,9 @@
+ 
+ #include <gst/gst.h>
+ #include "video_platform_wrapper.h"
++#ifdef USE_EGL_WAYLAND
++#include <poll.h>
++#endif
+ 
+ GST_DEBUG_CATEGORY_STATIC (eglgles_platform_wrapper);
+ #define GST_CAT_DEFAULT eglgles_platform_wrapper
+@@ -152,6 +155,62 @@ static struct wp_presentation_listener presentation_listener = {
+   presentation_handle_clock_id
+ };
+ 
++/* JNR xdg-shell: a client must answer xdg_wm_base.ping or mutter marks it unresponsive */
++static void
++xdg_wm_base_handle_ping (void *data, struct xdg_wm_base *wm_base, uint32_t serial)
++{
++  xdg_wm_base_pong (wm_base, serial);
++}
++
++static const struct xdg_wm_base_listener xdg_wm_base_listener = {
++  xdg_wm_base_handle_ping
++};
++
++static void
++xdg_surface_handle_configure (void *data, struct xdg_surface *xdg_surface, uint32_t serial)
++{
++  WaylandWindowData *win = data;
++
++  /* Apply a size the compositor chose (maximize/tile) before acknowledging it */
++  if (win->egl_window && win->xdg_pending_width > 0 && win->xdg_pending_height > 0 &&
++      (win->xdg_pending_width != win->width || win->xdg_pending_height != win->height)) {
++    wl_egl_window_resize (win->egl_window, win->xdg_pending_width, win->xdg_pending_height, 0, 0);
++    win->width = win->xdg_pending_width;
++    win->height = win->xdg_pending_height;
++  }
++  xdg_surface_ack_configure (xdg_surface, serial);
++  win->xdg_configured = TRUE;
++}
++
++static const struct xdg_surface_listener xdg_surface_listener = {
++  xdg_surface_handle_configure
++};
++
++static void
++xdg_toplevel_handle_configure (void *data, struct xdg_toplevel *toplevel,
++    int32_t width, int32_t height, struct wl_array *states)
++{
++  WaylandWindowData *win = data;
++
++  /* 0x0 means the client chooses: keep the caps size */
++  win->xdg_pending_width = width;
++  win->xdg_pending_height = height;
++}
++
++static void
++xdg_toplevel_handle_close (void *data, struct xdg_toplevel *toplevel)
++{
++  WaylandWindowData *win = data;
++
++  win->xdg_closed = TRUE;
++}
++
++/* Bound at version 1: only configure and close exist, so no listener slot can be NULL */
++static const struct xdg_toplevel_listener xdg_toplevel_listener = {
++  xdg_toplevel_handle_configure,
++  xdg_toplevel_handle_close
++};
++
+ void global_registry_handler (void *data, struct wl_registry *registry, uint32_t id,
+                               const char *interface, uint32_t version);
+ void global_registry_remover (void *data, struct wl_registry *registry, uint32_t id);
+@@ -179,6 +238,12 @@ void global_registry_handler (void *data, struct wl_registry *registry, uint32_t
+     wayland_display->ivi_application = wl_registry_bind (registry, id,
+         &ivi_application_interface, 1);
+   }
++  else if (strcmp (interface, xdg_wm_base_interface.name) == 0) {
++    wayland_display->xdg_wm_base = wl_registry_bind (registry, id,
++        &xdg_wm_base_interface, 1);
++    xdg_wm_base_add_listener (wayland_display->xdg_wm_base,
++        &xdg_wm_base_listener, NULL);
++  }
+ }
+ 
+ void global_registry_remover (void *data, struct wl_registry *registry, uint32_t id)
+@@ -207,8 +272,9 @@ EGLNativeDisplayType platform_initialize_display_wayland (void)
+   wl_display_roundtrip (wayland_display->display);
+ 
+   if (wayland_display->compositor == NULL ||
+-          (wayland_display->shell == NULL && wayland_display->ivi_application == NULL)) {
+-    GST_ERROR ("Can't find compositor or shell");
++          (wayland_display->shell == NULL && wayland_display->ivi_application == NULL &&
++           wayland_display->xdg_wm_base == NULL)) {
++    GST_ERROR ("Can't find compositor or shell (need ivi_application, xdg_wm_base or wl_shell)");
+     return NULL;
+   }
+ 
+@@ -227,16 +293,46 @@ platform_create_native_window_wayland (gint x, gint y, gint width, gint height,
+     return (EGLNativeWindowType) 0;
+   }
+ 
++  data->width = width;
++  data->height = height;
++
++  /* Order: IVI shell (stock behaviour on IVI compositors), then xdg-shell (mutter, KWin,
++   * Weston desktop), then the deprecated wl_shell */
+   if (wayland_display->ivi_application){
+     data->ivi_surface = ivi_application_surface_create (wayland_display->ivi_application,
+         ivisurf_id, data->surface);
+   }
++  else if (wayland_display->xdg_wm_base) {
++    const gchar *app_name = g_get_application_name ();
++    gint i;
++
++    data->xdg_surface = xdg_wm_base_get_xdg_surface (wayland_display->xdg_wm_base, data->surface);
++    xdg_surface_add_listener (data->xdg_surface, &xdg_surface_listener, data);
++    data->xdg_toplevel = xdg_surface_get_toplevel (data->xdg_surface);
++    xdg_toplevel_add_listener (data->xdg_toplevel, &xdg_toplevel_listener, data);
++    xdg_toplevel_set_title (data->xdg_toplevel, app_name ? app_name : "nveglglessink");
++    xdg_toplevel_set_app_id (data->xdg_toplevel, "nveglglessink");
++    /* The first buffer may only be attached after the initial configure was acked */
++    wl_surface_commit (data->surface);
++    for (i = 0; i < 100 && !data->xdg_configured; i++) {
++      if (wl_display_roundtrip (wayland_display->display) < 0)
++        break;
++    }
++    if (!data->xdg_configured) {
++      GST_ERROR ("xdg_surface was never configured by the compositor");
++      return (EGLNativeWindowType) 0;
++    }
++    if (data->xdg_pending_width > 0 && data->xdg_pending_height > 0) {
++      data->width = data->xdg_pending_width;
++      data->height = data->xdg_pending_height;
++    }
++  }
+   else {
+     data->shell_surface = wl_shell_get_shell_surface (wayland_display->shell, data->surface);
+     wl_shell_surface_set_toplevel (data->shell_surface);
+   }
+ 
+-  data->egl_window = wl_egl_window_create (data->surface, width, height);
++  data->egl_window = wl_egl_window_create (data->surface, data->width, data->height);
+ 
+   g_atomic_int_add(&instance_count, 1);
+ 
+@@ -253,6 +349,11 @@ gboolean platform_destroy_display_wayland (void)
+     if (wayland_display->shell) {
+       wayland_display->shell = NULL;
+     }
++    if (wayland_display->xdg_wm_base) {
++      /* every xdg_surface is gone (destroy_native_window), so this is not a defunct_surfaces error */
++      xdg_wm_base_destroy (wayland_display->xdg_wm_base);
++      wayland_display->xdg_wm_base = NULL;
++    }
+     if (wayland_display->presentation) {
+       wayland_display->presentation = NULL;
+     }
+@@ -362,11 +463,48 @@ gboolean register_presentation_feedback(gpointer * window_data, GstBuffer * buf)
+   return TRUE;
+ }
+ 
++gboolean
++platform_dispatch_wayland (gpointer * window_data)
++{
++  WaylandWindowData *data = window_data ? *window_data : NULL;
++  struct wl_display *d = wayland_display ? wayland_display->display : NULL;
++  struct pollfd pfd;
++
++  if (d == NULL)
++    return TRUE;
++
++  /* Read whatever is pending on the socket without blocking, then run the default queue
++   * (ping, configure, close). EGL's own queue is serviced by eglSwapBuffers. */
++  while (wl_display_prepare_read (d) != 0)
++    if (wl_display_dispatch_pending (d) < 0)
++      return FALSE;             /* the connection failed: the queue does not get empty any more */
++  wl_display_flush (d);
++  pfd.fd = wl_display_get_fd (d);
++  pfd.events = POLLIN;
++  pfd.revents = 0;
++  if (poll (&pfd, 1, 0) > 0 && (pfd.revents & POLLIN))
++    wl_display_read_events (d);
++  else
++    wl_display_cancel_read (d);
++  wl_display_dispatch_pending (d);
++
++  return !(data && data->xdg_closed);
++}
++
+ gboolean platform_destroy_native_window_wayland (EGLNativeDisplayType display,
+     EGLNativeWindowType window, gpointer * window_data)
+ {
+   WaylandWindowData *data = *window_data;
+ 
++  if (data->xdg_toplevel) {
++    xdg_toplevel_destroy (data->xdg_toplevel);
++    data->xdg_toplevel = NULL;
++  }
++  if (data->xdg_surface) {
++    xdg_surface_destroy (data->xdg_surface);
++    data->xdg_surface = NULL;
++  }
++
+   if (data->egl_window) {
+     data->egl_window = NULL;
+   }
+diff --git a/gst-egl/ext/eglgles/video_platform_wrapper.h b/gst-egl/ext/eglgles/video_platform_wrapper.h
+index 23f6904..1d3c20d 100644
+--- a/gst-egl/ext/eglgles/video_platform_wrapper.h
++++ b/gst-egl/ext/eglgles/video_platform_wrapper.h
+@@ -53,12 +53,23 @@ gboolean platform_destroy_native_window_x11 (EGLNativeDisplayType display,
+ #include "wayland-egl.h"
+ #include "presentation-time-client-protocol.h"
+ #include "ivi-application-client-protocol.h"
++/* JNR: xdg-shell (stable) for compositors without wl_shell/ivi_application, e.g. GNOME mutter */
++#include "xdg-shell-client-protocol.h"
+ typedef struct
+ {
+   struct wl_egl_window *egl_window;
+   struct wl_shell_surface *shell_surface;
+   struct ivi_surface *ivi_surface;
+   struct wl_surface *surface;
++  /* JNR xdg-shell */
++  struct xdg_surface *xdg_surface;
++  struct xdg_toplevel *xdg_toplevel;
++  gboolean xdg_configured;
++  gboolean xdg_closed;
++  gint xdg_pending_width;
++  gint xdg_pending_height;
++  gint width;
++  gint height;
+ } WaylandWindowData;
+ 
+ typedef struct
+@@ -71,6 +82,8 @@ typedef struct
+   struct wl_registry *registry;
+   struct ivi_application *ivi_application;
+   guint32 clock_id;
++  /* JNR xdg-shell */
++  struct xdg_wm_base *xdg_wm_base;
+ } WaylandDisplay;
+ 
+ EGLNativeWindowType platform_create_native_window_wayland (gint x, gint y, gint width, gint height, guint ivisurf_id, gpointer * window_data);
+@@ -80,6 +93,9 @@ gboolean platform_destroy_native_window_wayland (EGLNativeDisplayType display,
+ gboolean platform_destroy_display_wayland (void);
+ gboolean register_frame_callback_wayland(gpointer * window_data, GstBuffer * buf);
+ gboolean register_presentation_feedback(gpointer * window_data, GstBuffer * buf);
++/* JNR: service the default Wayland queue (xdg ping/configure/close) without blocking;
++ * returns FALSE once the compositor asked to close the xdg toplevel */
++gboolean platform_dispatch_wayland (gpointer * window_data);
+ #endif
+ 
+ gboolean platform_wrapper_init (void);

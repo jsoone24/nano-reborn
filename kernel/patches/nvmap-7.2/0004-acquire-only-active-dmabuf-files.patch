@@ -1,0 +1,36 @@
+--- a/nvmap_handle.c
++++ b/nvmap_handle.c
+@@ -33,6 +33,7 @@
+ 
+ #include "nvmap_priv.h"
+ #include "nvmap_ioctl.h"
++#include "nvmap-file-reference.h"
+ 
+ /*
+  * Verifies that the passed ID is a valid handle ID. Then the passed client's
+@@ -308,8 +309,8 @@
+ 	if (!h->dmabuf)
+ 		goto fail;
+ 	BUG_ON(!h->dmabuf->file);
+-	/* This is same as get_dma_buf() if file->f_count was non-zero */
+-	if (atomic_long_inc_not_zero(&h->dmabuf->file->f_count) == 0)
++	/* The handle mutex also excludes nvmap_dmabuf_release teardown. */
++	if (!nvmap_get_dmabuf_file_active(h->dmabuf))
+ 		goto fail;
+ 	mutex_unlock(&h->lock);
+ 
+--- /dev/null
++++ b/nvmap-file-reference.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_FILE_REFERENCE_H
++#define NVMAP_FILE_REFERENCE_H
++#include <linux/dma-buf.h>
++#include <linux/fs.h>
++
++/* Caller holds the handle mutex also used by nvmap_dmabuf_release. */
++static inline bool nvmap_get_dmabuf_file_active(struct dma_buf *dmabuf)
++{
++    return get_file_active(&dmabuf->file) != NULL;
++}
++#endif

@@ -1,0 +1,675 @@
+media: tegra-video: reset the R32 VI on a channel timeout; guard raw VI register access
+
+BSP 0187.
+
+R32 resets the VI on every VI channel timeout (host1x_cdma.c
+cdma_timeout_teardown_begin(): t21_vi_info is RESOURCE_PER_DEVICE, so
+nvhost_module_reset() -> reset_control_reset() of the vi node's CAR reset).
+The VI holds the syncpoint increments of its jobs that wait for a VI event
+in its own FIFO, and a full FIFO blocks the VI host interface (R32
+vi2_fops.c); host1x teardown and CPU increments do not drop them, only an
+engine reset does. The R32 VI channel of BSP 0085 had no engine reset, so
+each timeout round of a stalled sensor left them in the VI.
+
+- tegra_video.argus_vi_timeout_reset (default Y): R32 VI reset (CAR 20 pulse,
+  released handle shared with pd_venc, CAR read back after it) as the R32 VI
+  channel jobs' engine_reset_ex: before the CPU increments, the other VI
+  channels stopped (BSP 0171); skipped when the timeout work reports another
+  VI method in flight (SHARED_BUSY). VI_CFG_CG_CTRL, and the no-stall mode
+  while a V4L2 stream runs, restored after it. N: the previous behaviour (no
+  reset, no refusal).
+- Raw register access (MODULE_REGRDWR) gets an engine hook
+  (regs_begin/regs_end). VI raw access and the power-up register writes
+  are refused with -EBUSY (writes skipped) while the VI timeout reset runs
+  and while the VI is known unsafe (a timeout whose reset was skipped for
+  a busy sibling, or failed). No lock is held across an access or the
+  pulse: the reset waits 20 ms for running accesses, then pulses anyway as
+  R32 does. ISP: the same against the ISP timeout reset. Counters in
+  tegra_video.argus_vi_reset_stats, rate-limited lines.
+- tegra_video.argus_vi_syncpt_nostall (default N), diagnostic: R32 V4L2
+  VI_CFG_VI_INCR_SYNCPT_CNTRL no-stall at power-up and after a reset.
+- Argus DTB: the vi node gets its R32 reset ("vi", CAR 20).
+- 0185 breadcrumbs (existing ids): VI reset (VI_STREAM a=0x10), ISP
+  runtime PM (ISP_RESET b=0x11 resume, 0x10 suspend), host1x drain
+  (H1X_STAGE drn1/drn2), nvhost fd close (NVHOST_POWER b=2).
+
+Modules only (tegra-video, tegra-drm, host1x) and the Argus DTB.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
+@@ -452,6 +452,17 @@
+  * multi-page dma-buf is several physical chunks and host1x refuses the
+  * reloc (-EINVAL) (nvmap-integration DT 0022).
+  */
++/*
++ * BSP 0187: the R32 vi node's reset (tegra210-soc-base.dtsi vi: CAR 20,
++ * "vi"), for the VI timeout reset of tegra_video.argus_vi_timeout_reset.
++ * Taken released, like the ISP "isp" lines, because pd_venc holds the same
++ * line in its reset array during power transitions.
++ */
++&{/host1x@50000000/vi@54080000} {
++	resets = <&tegra_car 20>;
++	reset-names = "vi";
++};
++
+ &{/host1x@50000000/isp@54600000} {
+ 	power-domains = <&pd_venc>;
+ 	iommus = <&mc TEGRA_SWGROUP_ISP2>;
+--- a/drivers/gpu/drm/tegra/isp.c
++++ b/drivers/gpu/drm/tegra/isp.c
+@@ -76,8 +76,16 @@ struct tegra_isp {
+ 	bool ctrl_registered;
+ 	struct isp_la_bw la_bw;		/* last SET_ISP_LA_BW */
+ 	struct mutex la_lock;
++	/* BSP 0187: timeout reset vs raw access (no lock across either) */
++	struct mutex regs_lock;		/* in_reset */
++	bool in_reset;
++	atomic_t raw_active;		/* raw accesses running */
++	wait_queue_head_t raw_wq;
+ };
+ 
++/* BSP 0187: the timeout reset waits this long for running raw accesses. */
++#define TEGRA_ISP_RAW_WAIT_MS	20
++
+ static struct tegra_isp *to_isp(struct host1x_client *client)
+ {
+ 	return container_of(client, struct tegra_isp, client);
+@@ -110,16 +118,62 @@ static void tegra_isp_engine_reset(void *data)
+ 	struct tegra_isp *isp = data;
+ 	int err;
+ 
+-	jnr_crumb(JNR_CRUMB_ISP_RESET, jnr_crumb_tag(dev_name(isp->dev)), 0, 0);	/* BSP 0185 */
++	long left;
++
++	/*
++	 * BSP 0187: new raw accesses are refused during the reset; running
++	 * ones get TEGRA_ISP_RAW_WAIT_MS, then the pulse goes ahead as in R32
++	 * (nvhost_module_reset() takes no lock against register reads; the
++	 * CAR is on another bus, so the pulse may also end a stalled read).
++	 */
++	mutex_lock(&isp->regs_lock);
++	isp->in_reset = true;
++	mutex_unlock(&isp->regs_lock);
++	left = wait_event_timeout(isp->raw_wq, !atomic_read(&isp->raw_active),
++				  msecs_to_jiffies(TEGRA_ISP_RAW_WAIT_MS));
++	jnr_crumb(JNR_CRUMB_ISP_RESET, jnr_crumb_tag(dev_name(isp->dev)), 0,
++		  atomic_read(&isp->raw_active));	/* BSP 0185; 0187: c = raw running */
+ 	err = reset_control_acquire(isp->rst);
+ 	if (!err) {
+ 		err = reset_control_reset(isp->rst);
+ 		reset_control_release(isp->rst);
+ 	}
+ 	jnr_crumb(JNR_CRUMB_ISP_RESET | JNR_CRUMB_END, jnr_crumb_tag(dev_name(isp->dev)), 0, err);
++	mutex_lock(&isp->regs_lock);
++	isp->in_reset = false;
++	mutex_unlock(&isp->regs_lock);
++	if (!left)
++		dev_warn(isp->dev, "engine reset: a raw register access still running after %u ms (BSP 0187)\n",
++			 TEGRA_ISP_RAW_WAIT_MS);
+ 	dev_warn(isp->dev, "engine reset after channel timeout: %d\n", err);
+ }
+ 
++/* BSP 0187: MODULE_REGRDWR on the ISP aperture: not during the timeout reset. */
++static int tegra_isp_regs_begin(void *data, bool write, u32 offset, u32 count)
++{
++	struct tegra_isp *isp = data;
++	bool refuse;
++
++	mutex_lock(&isp->regs_lock);
++	refuse = isp->in_reset;
++	if (!refuse)
++		atomic_inc(&isp->raw_active);
++	mutex_unlock(&isp->regs_lock);
++	if (!refuse)
++		return 0;
++	dev_warn_ratelimited(isp->dev, "raw ISP register %s at %#x refused: in reset (-EBUSY, BSP 0187)\n",
++			     write ? "write" : "read", offset);
++	return -EBUSY;
++}
++
++static void tegra_isp_regs_end(void *data)
++{
++	struct tegra_isp *isp = data;
++
++	if (atomic_dec_and_test(&isp->raw_active))
++		wake_up(&isp->raw_wq);
++}
++
+ static long tegra_isp_ctrl_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+ 	struct tegra_isp *isp = container_of(file->private_data, struct tegra_isp, ctrl);
+@@ -166,6 +220,8 @@ static int tegra_isp_init(struct host1x_client *client)
+ 		.power_put = tegra_isp_power_put,
+ 		.power_data = isp,
+ 		.engine_reset = isp->rst ? tegra_isp_engine_reset : NULL,
++		.regs_begin = tegra_isp_regs_begin,	/* BSP 0187 */
++		.regs_end = tegra_isp_regs_end,
+ 	};
+ 	int err;
+ 
+@@ -242,7 +298,10 @@ static __maybe_unused int tegra_isp_runtime_resume(struct device *dev)
+ 
+ 	if (!isp->clk)
+ 		return -ENODEV;
++	/* BSP 0187: b=0x11 runtime resume, b=0x10 runtime suspend */
++	jnr_crumb(JNR_CRUMB_ISP_RESET, jnr_crumb_tag(dev_name(dev)), 0x11, 0);
+ 	err = clk_prepare_enable(isp->clk);
++	jnr_crumb(JNR_CRUMB_ISP_RESET | JNR_CRUMB_END, jnr_crumb_tag(dev_name(dev)), 0x11, err);
+ 	if (err < 0)
+ 		return err;
+ 	usleep_range(10, 20);
+@@ -253,8 +312,10 @@ static __maybe_unused int tegra_isp_runtime_suspend(struct device *dev)
+ {
+ 	struct tegra_isp *isp = dev_get_drvdata(dev);
+ 
++	jnr_crumb(JNR_CRUMB_ISP_RESET, jnr_crumb_tag(dev_name(dev)), 0x10, 0);	/* BSP 0187 */
+ 	if (isp->clk)
+ 		clk_disable_unprepare(isp->clk);
++	jnr_crumb(JNR_CRUMB_ISP_RESET | JNR_CRUMB_END, jnr_crumb_tag(dev_name(dev)), 0x10, 0);
+ 	return 0;
+ }
+ 
+@@ -280,6 +341,8 @@ static int tegra_isp_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 	isp->dev = dev;
+ 	mutex_init(&isp->la_lock);
++	mutex_init(&isp->regs_lock);	/* BSP 0187 */
++	init_waitqueue_head(&isp->raw_wq);
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	if (!res)
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -481,6 +481,8 @@ struct nvhost_chan_dev {
+ 	void (*timeout_snapshot)(void *data);	/* BSP 0170; power_data */
+ 	void (*engine_reset_ex)(void *data, unsigned int flags);	/* BSP 0171 */
+ 	void (*timeout_snapshot_ex)(void *data, unsigned int flags);	/* BSP 0171 */
++	int (*regs_begin)(void *data, bool write, u32 offset, u32 count);	/* BSP 0187 */
++	void (*regs_end)(void *data);
+ 	struct nvhost_persist_cache persist;	/* camera channels */
+ 	/* BSP 0157 exclusive engines (VI); under lock. */
+ 	bool exclusive;
+@@ -1593,6 +1595,15 @@ static int nvhost_chan_regrdwr(void *data, bool write, u32 offset, u32 *values,
+ 	err = nvhost_chan_power_get(dev);
+ 	if (err)
+ 		return err;
++	/* BSP 0187: the engine may refuse raw access (reset, recovery) */
++	if (dev->regs_begin) {
++		err = dev->regs_begin(dev->power_data, write, offset, count);
++		if (err) {
++			nvhost_chan_power_put(dev);
++			jnr_crumb(JNR_CRUMB_REGRDWR | JNR_CRUMB_END, jnr_crumb_tag(dev->name + 7), offset, err);
++			return err;
++		}
++	}
+ 	for (i = 0; i < count; i++) {
+ 		jnr_crumb_mark(jnr_crumb_tag(dev->name + 7), (offset + 4 * i) | (write ? BIT(31) : 0));
+ 		if (write)
+@@ -1601,6 +1612,8 @@ static int nvhost_chan_regrdwr(void *data, bool write, u32 offset, u32 *values,
+ 			values[i] = readl(dev->regs + offset + 4 * i);
+ 	}
+ 	jnr_crumb_mark(0, 0);
++	if (dev->regs_end)
++		dev->regs_end(dev->power_data);
+ 	nvhost_chan_power_put(dev);
+ 	jnr_crumb(JNR_CRUMB_REGRDWR | JNR_CRUMB_END, jnr_crumb_tag(dev->name + 7), offset, count);
+ 	return 0;
+@@ -2044,7 +2057,12 @@ static void nvhost_chan_fd_free(struct nvhost_chan_fd *cfd)
+ 
+ static int nvhost_chan_release(struct inode *inode, struct file *file)
+ {
+-	nvhost_chan_fd_free(file->private_data);
++	struct nvhost_chan_fd *cfd = file->private_data;
++	u32 tag = jnr_crumb_tag(cfd->dev->name + 7);
++
++	jnr_crumb(JNR_CRUMB_NVHOST_POWER, tag, 2, 0);	/* BSP 0187: fd close */
++	nvhost_chan_fd_free(cfd);
++	jnr_crumb(JNR_CRUMB_NVHOST_POWER | JNR_CRUMB_END, tag, 2, 0);
+ 	return 0;
+ }
+ 
+@@ -2136,6 +2154,8 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ 	dev->timeout_snapshot = desc->timeout_snapshot;
+ 	dev->engine_reset_ex = desc->engine_reset_ex;	/* BSP 0171 */
+ 	dev->timeout_snapshot_ex = desc->timeout_snapshot_ex;
++	dev->regs_begin = desc->regs_begin;	/* BSP 0187 */
++	dev->regs_end = desc->regs_end;
+ 	dev->exclusive = desc->exclusive;
+ 	mutex_init(&dev->lock);
+ 	spin_lock_init(&dev->recent_lock);
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -56,6 +56,15 @@ struct tegra_nvhost_chan_desc {
+ 	/* BSP 0171: flag-aware variants (HOST1X_TIMEOUT_*) */
+ 	void (*engine_reset_ex)(void *data, unsigned int flags);
+ 	void (*timeout_snapshot_ex)(void *data, unsigned int flags);
++	/*
++	 * BSP 0187: around user-space raw register access (MODULE_REGRDWR),
++	 * after the power reference: @regs_begin may refuse it (negative
++	 * errno, nothing accessed) and on 0 is paired with @regs_end, e.g. to
++	 * hold the engine's reset lock across the access. power_data; NULL:
++	 * none.
++	 */
++	int (*regs_begin)(void *data, bool write, u32 offset, u32 count);
++	void (*regs_end)(void *data);
+ };
+ 
+ #if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -1548,6 +1548,8 @@ void host1x_cdma_drain_locked(struct host1x_cdma *cdma)
+ 	bool have_head = false;
+ 	u32 head_end = 0;
+ 
++	/* BSP 0187: a channel stop or release waiting for its queue (c: jobs) */
++	jnr_crumb(JNR_CRUMB_H1X_STAGE, ch->id, jnr_crumb_tag("drn1"), cdma_queue_len(cdma));
+ 	for (;;) {
+ 		popped += cdma_reap_locked(cdma);
+ 		if (list_empty(&cdma->sync_queue))
+@@ -1587,6 +1589,7 @@ void host1x_cdma_drain_locked(struct host1x_cdma *cdma)
+ 		usleep_range(us, us + us / 4);
+ 		mutex_lock(&cdma->lock);
+ 	}
++	jnr_crumb(JNR_CRUMB_H1X_STAGE, ch->id, jnr_crumb_tag("drn2"), popped);	/* c: popped */
+ 	if (expedited || waited >= 1000)
+ 		dev_info(host1x->dev,
+ 			 "channel %u (%s) stop: queue drained after %lld ms, %u jobs popped by the drain, %u timeouts brought forward (BSP 0184)\n",
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -35,6 +35,7 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/fs.h>
+ #include <linux/host1x.h>
+ #include <linux/io.h>
+@@ -45,10 +46,13 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/reset.h>
+ #include <linux/slab.h>
+ #include <linux/tegra-mipi-cal.h>
+ #include <linux/uaccess.h>
+ 
++#include <soc/tegra/jnr-crumb.h>
++
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-subdev.h>
+ 
+@@ -173,6 +177,77 @@ MODULE_PARM_DESC(argus_wedge_repair_failed,
+ #define R32_VI_APERTURE_SIZE	0x40000
+ #define VI_CFG_CG_CTRL		0x0b8
+ #define VI_CG_2ND_LEVEL_EN	0x1
++#define VI_CFG_VI_INCR_SYNCPT_CNTRL	0x004
++#define VI_INCR_SYNCPT_NO_STALL	0x100	/* R32 vi2_fops.c */
++
++/*
++ * BSP 0187. After a chain of VI timeout recoveries, for example when a sensor
++ * delivers no frames, a user-space MODULE_REGRDWR read of a VI register can
++ * stall, and with it the whole SoC.
++ *
++ * R32 resets the VI on every VI channel timeout: host1x_cdma.c
++ * cdma_timeout_teardown_begin() -> nvhost_channel_is_reset_required()
++ * (t21_vi_info is RESOURCE_PER_DEVICE: always) -> nvhost_module_reset() ->
++ * reset_control_reset() of the vi node's reset (CAR 20). The VI holds the
++ * syncpoint increments of its jobs that wait for a VI event (frame start,
++ * write done) in its own FIFO; host1x tears the channel down and does the
++ * increments by CPU, but only an engine reset drops what the VI still
++ * holds, and "sync point FIFO full blocks host interface" (R32
++ * vi2_fops.c, VI_CFG_VI_INCR_SYNCPT_CNTRL): a blocked VI host interface
++ * stalls a CPU access to the VI aperture for ever. Upstream and BSP 0085
++ * gave the R32 VI channel no engine reset, so a chain of VI timeouts
++ * piles those increments up.
++ *
++ * tegra_video.argus_vi_timeout_reset (0644, default Y): reset the VI (CAR pulse
++ * of the "vi" reset, released handle shared with pd_venc like the ISP's) on a
++ * VI channel timeout, before the CPU increments, as R32. With
++ * host1x.timeout_serialize (default Y) the recovery stops the other VI
++ * channels' command processors meanwhile (BSP 0171); without it, when the
++ * timeout work reports another VI channel's method in flight
++ * (HOST1X_TIMEOUT_ENGINE_SHARED_BUSY), the pulse is skipped. The pulse drops
++ * what the other camera's VI jobs hold too, as in R32. After it VI_CFG_CG_CTRL
++ * and, while a V4L2 stream runs (or with the no-stall diagnostic), the no-stall
++ * mode are written again. N: the previous behaviour (no reset, no refusal; only
++ * the BSP 0171 sibling stop of an engine-reset channel stays, which
++ * host1x.timeout_serialize=N removes).
++ *
++ * Raw register access (MODULE_REGRDWR on /dev/nvhost-vi and the ctrl node) and
++ * the power-up register writes are kept out of the pulse: refused with -EBUSY
++ * (the power-up writes skipped) while the reset runs, and while the VI is known
++ * not to be safe to access: after a VI channel timeout with a reset that was
++ * skipped because a sibling method was in flight, or that failed, until a later
++ * pulse succeeds. No lock is held across a register access or the pulse: the
++ * reset waits ARGUS_VI_RAW_WAIT_MS for running accesses and then pulses anyway,
++ * as R32 (nvhost_module_reset() takes no lock against reads; the CAR is on
++ * another bus, so the pulse may also end a read the blocked VI host interface
++ * stalls). Without a "vi" reset in the DT, or with argus_vi_timeout_reset=N,
++ * nothing is refused. tegra_video.argus_vi_reset_stats (0444): resets done,
++ * failed, skipped (reset off, no reset, sibling busy), raw accesses refused,
++ * resets that went ahead with an access still running; refusals and skips also
++ * log a rate-limited line.
++ *
++ * tegra_video.argus_vi_syncpt_nostall (0644, default N), diagnostic: also
++ * write VI_CFG_VI_INCR_SYNCPT_CNTRL = 0x100 (R32 V4L2 path: a full
++ * syncpoint FIFO does not block the host interface) at power-up and after
++ * each reset. It changes how the daemon's VI jobs behave on overflow, so it
++ * is not a default.
++ */
++static bool argus_vi_timeout_reset = true;
++module_param(argus_vi_timeout_reset, bool, 0644);
++MODULE_PARM_DESC(argus_vi_timeout_reset,
++		 "Reset the VI on a VI channel timeout like R32 nvhost_module_reset() (BSP 0187, default Y)");
++
++static bool argus_vi_syncpt_nostall;
++module_param(argus_vi_syncpt_nostall, bool, 0644);
++MODULE_PARM_DESC(argus_vi_syncpt_nostall,
++		 "Diagnostic: VI_CFG_VI_INCR_SYNCPT_CNTRL no-stall (0x100) at power-up and after a reset (BSP 0187, default N)");
++
++enum { ARGUS_VI_RST_DONE, ARGUS_VI_RST_FAILED, ARGUS_VI_RST_SKIPPED, ARGUS_VI_REGS_REFUSED,
++       ARGUS_VI_RST_RAW_BUSY, ARGUS_VI_RST_STATS };
++static unsigned int argus_vi_reset_stats[ARGUS_VI_RST_STATS];
++module_param_array(argus_vi_reset_stats, uint, NULL, 0444);
++MODULE_PARM_DESC(argus_vi_reset_stats,
++		 "VI timeout resets done, failed, skipped; raw register accesses refused; resets with an access running (BSP 0187)");
+ 
+ /* bwmgr_bw_to_freq() / bwmgr_freq_to_bw() on T210 (16 bytes per EMC clock). */
+ #define EMC_BYTES_PER_CLK	16
+@@ -190,8 +265,18 @@ struct tegra_vi_argus {
+ 	struct host1x_channel *channel;
+ 	struct nvhost_chan_dev *nvhost;
+ 	unsigned int vi_power;		/* nvhost keepalive users, under lock */
++	/* BSP 0187: VI timeout reset vs register access; no lock across either */
++	struct reset_control *rst;	/* "vi" (released); NULL: none */
++	struct mutex regs_lock;		/* rst, the flags, argus_vi_reset_stats */
++	bool vi_unsafe;			/* timed out, not reset since */
++	bool in_reset;			/* the timeout reset runs */
++	atomic_t raw_active;		/* register accesses running */
++	wait_queue_head_t raw_wq;
+ };
+ 
++/* BSP 0187: the VI timeout reset waits this long for running accesses. */
++#define ARGUS_VI_RAW_WAIT_MS	20
++
+ struct tegra_argus_chan {
+ 	struct tegra_vi_channel *chan;
+ 	struct v4l2_subdev *sensor;
+@@ -237,6 +322,39 @@ struct tegra_argus_chan {
+ /* --------------------------------------------------------------------- */
+ /* Power for the R32 VI module (nvhost-vi keepalive and REGRDWR).          */
+ 
++/* under regs_lock */
++static void tegra_argus_vi_count(unsigned int i)
++{
++	WRITE_ONCE(argus_vi_reset_stats[i], argus_vi_reset_stats[i] + 1);
++}
++
++/*
++ * BSP 0187: a VI register access outside the timeout reset. NULL: go ahead,
++ * end with tegra_argus_vi_access_end(); else the reason it must not.
++ */
++static const char *tegra_argus_vi_access_begin(struct tegra_vi_argus *va, bool raw)
++{
++	const char *why = NULL;
++
++	mutex_lock(&va->regs_lock);
++	if (va->in_reset)
++		why = "a VI timeout reset runs";
++	else if (va->vi_unsafe && READ_ONCE(argus_vi_timeout_reset))
++		why = "a VI channel timed out and the VI was not reset since";
++	if (!why)
++		atomic_inc(&va->raw_active);
++	else if (raw)
++		tegra_argus_vi_count(ARGUS_VI_REGS_REFUSED);
++	mutex_unlock(&va->regs_lock);
++	return why;
++}
++
++static void tegra_argus_vi_access_end(struct tegra_vi_argus *va)
++{
++	if (atomic_dec_and_test(&va->raw_active))
++		wake_up(&va->raw_wq);
++}
++
+ static int tegra_argus_power_get(void *data)
+ {
+ 	struct tegra_vi_argus *va = data;
+@@ -254,8 +372,17 @@ static int tegra_argus_power_get(void *data)
+ 			return ret;
+ 		}
+ 	}
+-	/* R32 tegra_vi2_power_on(): second level clock gating on. */
+-	writel(VI_CG_2ND_LEVEL_EN, vi->iomem + VI_CFG_CG_CTRL);
++	/*
++	 * R32 tegra_vi2_power_on(): second level clock gating on. BSP 0187:
++	 * not during the VI timeout reset, and not into a VI that timed out
++	 * without one.
++	 */
++	if (!tegra_argus_vi_access_begin(va, false)) {
++		writel(VI_CG_2ND_LEVEL_EN, vi->iomem + VI_CFG_CG_CTRL);
++		if (READ_ONCE(argus_vi_syncpt_nostall))
++			writel(VI_INCR_SYNCPT_NO_STALL, vi->iomem + VI_CFG_VI_INCR_SYNCPT_CNTRL);
++		tegra_argus_vi_access_end(va);
++	}
+ 	mutex_lock(&va->lock);
+ 	va->vi_power++;
+ 	mutex_unlock(&va->lock);
+@@ -379,6 +506,95 @@ static struct clk *tegra_argus_get_emc(struct device *dev)
+ }
+ 
+ #if TEGRA_ARGUS_NVHOST
++/*
++ * BSP 0187: job->engine_reset_ex of R32 VI channel jobs, called by the host1x
++ * timeout work (cdma lock held, the channel torn down, the timed-out job
++ * holding VI power, before the CPU increments).
++ */
++static void tegra_argus_vi_engine_reset(void *data, unsigned int flags)
++{
++	struct tegra_vi_argus *va = data;
++	struct tegra_vi *vi = va->vi;
++	struct reset_control *rst;
++	const char *why = NULL;
++	long left;
++	int err;
++
++	mutex_lock(&va->regs_lock);
++	rst = va->rst;
++	if (!READ_ONCE(argus_vi_timeout_reset)) {
++		tegra_argus_vi_count(ARGUS_VI_RST_SKIPPED);	/* as before BSP 0187, silent */
++		mutex_unlock(&va->regs_lock);
++		return;
++	}
++	if (!rst) {
++		why = "no VI reset in the DT";
++	} else if (flags & HOST1X_TIMEOUT_ENGINE_SHARED_BUSY) {
++		why = "another VI channel has a method in flight; raw register access refused until a reset";
++		va->vi_unsafe = true;
++	}
++	if (why) {
++		tegra_argus_vi_count(ARGUS_VI_RST_SKIPPED);
++		mutex_unlock(&va->regs_lock);
++		dev_warn_ratelimited(vi->dev, "argus: VI not reset after a channel timeout: %s (BSP 0187)\n",
++				     why);
++		return;
++	}
++	va->in_reset = true;
++	mutex_unlock(&va->regs_lock);
++
++	left = wait_event_timeout(va->raw_wq, !atomic_read(&va->raw_active),
++				  msecs_to_jiffies(ARGUS_VI_RAW_WAIT_MS));
++	/* VI reset begin; c: accesses still running */
++	jnr_crumb(JNR_CRUMB_VI_STREAM, 0x10, 0, atomic_read(&va->raw_active));
++	err = reset_control_acquire(rst);
++	if (!err) {
++		err = reset_control_reset(rst);
++		/* read back the CAR: deasserted before the VI writes below */
++		if (!err && reset_control_status(rst) > 0)
++			err = -EIO;
++		reset_control_release(rst);
++	}
++	jnr_crumb(JNR_CRUMB_VI_STREAM | JNR_CRUMB_END, 0x10, 0, err);
++	if (!err) {
++		udelay(2);
++		/* as tegra_argus_power_get() and tegra210_vi_start_streaming() */
++		writel(VI_CG_2ND_LEVEL_EN, vi->iomem + VI_CFG_CG_CTRL);
++		if (READ_ONCE(argus_vi_syncpt_nostall) || atomic_read(&vi->raw_streams))
++			writel(VI_INCR_SYNCPT_NO_STALL, vi->iomem + VI_CFG_VI_INCR_SYNCPT_CNTRL);
++	}
++
++	mutex_lock(&va->regs_lock);
++	va->in_reset = false;
++	va->vi_unsafe = err != 0;
++	tegra_argus_vi_count(err ? ARGUS_VI_RST_FAILED : ARGUS_VI_RST_DONE);
++	if (!left)
++		tegra_argus_vi_count(ARGUS_VI_RST_RAW_BUSY);
++	mutex_unlock(&va->regs_lock);
++	if (!left)
++		dev_warn(vi->dev, "argus: VI reset with a register access still running after %u ms (BSP 0187)\n",
++			 ARGUS_VI_RAW_WAIT_MS);
++	dev_warn(vi->dev, "argus: VI engine reset after channel timeout: %d (BSP 0187)\n", err);
++}
++
++/* BSP 0187: MODULE_REGRDWR on the VI aperture, after the power reference. */
++static int tegra_argus_vi_regs_begin(void *data, bool write, u32 offset, u32 count)
++{
++	struct tegra_vi_argus *va = data;
++	const char *why = tegra_argus_vi_access_begin(va, true);
++
++	if (!why)
++		return 0;
++	dev_warn_ratelimited(va->vi->dev, "argus: raw VI register %s at %#x (%u words) refused: %s (-EBUSY, BSP 0187)\n",
++			     write ? "write" : "read", offset, count, why);
++	return -EBUSY;
++}
++
++static void tegra_argus_vi_regs_end(void *data)
++{
++	tegra_argus_vi_access_end(data);
++}
++
+ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+ {
+ 	struct tegra_vi *vi = va->vi;
+@@ -398,6 +614,10 @@ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+ 		.power_get = tegra_argus_power_get,
+ 		.power_put = tegra_argus_power_put,
+ 		.power_data = va,
++		/* BSP 0187: R32 resets the VI on a channel timeout */
++		.engine_reset_ex = tegra_argus_vi_engine_reset,
++		.regs_begin = tegra_argus_vi_regs_begin,
++		.regs_end = tegra_argus_vi_regs_end,
+ 	};
+ 	struct nvhost_chan_dev *nv;
+ 
+@@ -414,6 +634,16 @@ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+ 	desc.regs = va->r32_regs;
+ 	desc.regs_size = R32_VI_APERTURE_SIZE;
+ 
++	/* BSP 0187: optional; absent on a DT without the vi node's "vi" reset */
++	va->rst = __reset_control_get(vi->dev, "vi", 0, RESET_CONTROL_OPTIONAL_EXCLUSIVE_RELEASED);
++	if (IS_ERR(va->rst)) {
++		dev_warn(vi->dev, "argus: no VI reset (%ld), VI not reset on a channel timeout\n",
++			 PTR_ERR(va->rst));
++		va->rst = NULL;
++	} else if (!va->rst) {
++		dev_warn(vi->dev, "argus: no VI reset in the DT, VI not reset on a channel timeout\n");
++	}
++
+ 	va->channel = host1x_channel_request(&vi->client);
+ 	if (!va->channel) {
+ 		dev_warn(vi->dev, "argus: no host1x channel, /dev/nvhost-vi not created\n");
+@@ -435,12 +665,16 @@ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+ 	return;
+ 
+ unmap:
++	reset_control_put(va->rst);	/* BSP 0187: no channel, no job used it */
++	va->rst = NULL;
+ 	iounmap(va->r32_regs);
+ 	va->r32_regs = NULL;
+ }
+ 
+ static void tegra_argus_nvhost_exit(struct tegra_vi_argus *va)
+ {
++	struct reset_control *rst;
++
+ 	if (va->nvhost)
+ 		tegra_nvhost_channel_unregister(va->nvhost);
+ 	va->nvhost = NULL;
+@@ -450,6 +684,16 @@ static void tegra_argus_nvhost_exit(struct tegra_vi_argus *va)
+ 	if (va->r32_regs)
+ 		iounmap(va->r32_regs);
+ 	va->r32_regs = NULL;
++	/*
++	 * BSP 0187: a job that outlives the channel (BSP 0168 deferred put)
++	 * finds no reset and skips it; it still holds va, as ISP jobs their
++	 * struct tegra_isp.
++	 */
++	mutex_lock(&va->regs_lock);
++	rst = va->rst;
++	va->rst = NULL;
++	mutex_unlock(&va->regs_lock);
++	reset_control_put(rst);
+ }
+ #else
+ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+@@ -476,6 +720,8 @@ int tegra_vi_argus_init(struct tegra_vi *vi)
+ 	va->vi = vi;
+ 	va->vid = dev_get_drvdata(vi->client.host);
+ 	mutex_init(&va->lock);
++	mutex_init(&va->regs_lock);	/* BSP 0187 */
++	init_waitqueue_head(&va->raw_wq);
+ 	va->emc = tegra_argus_get_emc(vi->dev);
+ 
+ 	va->camctrl.minor = MISC_DYNAMIC_MINOR;
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -504,9 +504,14 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 	/* Bandwidth and EMC floor before the sensor streams (BSP 0084). */
+ 	tegra_channel_bw_start(chan);
+ 
++	/* BSP 0187: counted before it sets no-stall, for a VI reset meanwhile */
++	atomic_inc(&chan->vi->raw_streams);
++	chan->raw_counted = true;
+ 	ret = chan->vi->ops->vi_start_streaming(vq, count);
+ 	tegra_argus_raw_result(chan, ret);	/* BSP 0186 */
+ 	if (ret < 0) {
++		chan->raw_counted = false;
++		atomic_dec(&chan->vi->raw_streams);
+ 		tegra_channel_bw_stop(chan);
+ 		pm_runtime_put(chan->vi->dev);
+ 	}
+@@ -528,6 +533,10 @@ static void tegra_channel_stop_streaming(struct vb2_queue *vq)
+ 	}
+ 
+ 	chan->vi->ops->vi_stop_streaming(vq);
++	if (chan->raw_counted) {	/* BSP 0187 */
++		chan->raw_counted = false;
++		atomic_dec(&chan->vi->raw_streams);
++	}
+ 	tegra_argus_raw_check(chan, false);	/* BSP 0183 */
+ 	tegra_channel_bw_stop(chan);
+ 	pm_runtime_put(chan->vi->dev);
+--- a/drivers/staging/media/tegra-video/vi.h
++++ b/drivers/staging/media/tegra-video/vi.h
+@@ -125,6 +125,12 @@ struct tegra_vi {
+ 	u32 icc_avg_kbps;
+ 	u32 argus_iso_kbps;
+ 	u32 argus_noniso_kbps;
++	/*
++	 * BSP 0187: running non-Argus (V4L2) streams; they set the VI syncpoint
++	 * no-stall mode at stream start, and an Argus VI timeout reset must
++	 * restore it.
++	 */
++	atomic_t raw_streams;
+ };
+ 
+ /**
+@@ -196,6 +202,7 @@ struct tegra_vi {
+  */
+ struct tegra_vi_channel {
+ 	struct list_head list;
++	bool raw_counted;	/* BSP 0187: counted in tegra_vi.raw_streams */
+ 	struct video_device video;
+ 	/* protects the @format and @queue fields */
+ 	struct mutex video_lock;

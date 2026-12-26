@@ -1,0 +1,4 @@
+# EMC frequency changes for the nvgpu EMC floor (tegra210-emc) and the
+# GPU rail PWM regulator.
+CONFIG_TEGRA210_EMC=y
+CONFIG_PWM_TEGRA=y

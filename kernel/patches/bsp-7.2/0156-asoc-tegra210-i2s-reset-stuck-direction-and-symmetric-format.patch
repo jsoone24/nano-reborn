@@ -1,0 +1,76 @@
+ASoC: tegra210_i2s: recover a direction that did not go idle, and keep both directions on one format
+
+1. tegra210_i2s_init() (DAPM PRE_PMU of RX/TX) returned -ETIMEDOUT before the
+   soft reset when the direction status still read enabled. DAPM ignores the
+   error and enables the widget anyway, so the soft reset was skipped in every
+   later session and the direction was never reset again until reboot. Force
+   the direction enable bit to 0 in hardware (regmap_write_bits() writes even
+   when the cache already holds 0: after regcache_mark_dirty() a cache-only
+   power-down write is not replayed by regcache_sync() because 0 is the
+   default), poll as before, and always soft-reset; fail only if the reset
+   fails. This is what the downstream R32 driver did (tegra210_i2s_alt.c
+   rx_stop/tx_stop: short wait, then an unconditional soft reset).
+
+2. Both directions of the DAP DAI share I2S_CTRL.BIT_SIZE, I2S_TIMING and the
+   bit clock, all written by hw_params() of either direction. Only the rate
+   was symmetric, so a second stream with another sample width or channel
+   count reprogrammed an I2S whose other direction was running. Add
+   symmetric_channels and symmetric_sample_bits.
+
+Note: the log line changes from
+  "timeout: previous I2S %s is still active" (dev_err)
+to
+  "previous I2S %s still active, resetting" (dev_warn).
+
+--- a/sound/soc/tegra/tegra210_i2s.c
++++ b/sound/soc/tegra/tegra210_i2s.c
+@@ -164,15 +164,29 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/*
++	 * The direction enable is only cleared by the DAPM power-down write.
++	 * That write lands in the register cache alone when it happens while
++	 * the device is runtime suspended, and regcache_sync() skips it after
++	 * regcache_mark_dirty() because 0 is the register default, although
++	 * the APE power domain (and so the register) may have stayed on.
++	 * Force the disable to the hardware before checking the status.
++	 */
++	regmap_write_bits(i2s->regmap, w->reg, I2S_EN_MASK, 0);
++
+ 	/* Ensure I2S is in disabled state before new session */
+ 	err = regmap_read_poll_timeout(i2s->regmap, status_reg, val,
+ 				       !(val & I2S_EN_MASK & I2S_EN),
+ 				       10, 10000);
+-	if (err) {
+-		dev_err(dev, "timeout: previous I2S %s is still active\n",
+-			snd_pcm_direction_name(stream));
+-		return err;
+-	}
++	/*
++	 * Do not fail here: nothing else ever resets this direction, so a
++	 * direction that did not go idle at the end of one session would
++	 * stay stuck until reboot. The soft reset below clears it (as the
++	 * downstream driver always did); only its failure is fatal.
++	 */
++	if (err)
++		dev_warn(dev, "previous I2S %s still active, resetting\n",
++			 snd_pcm_direction_name(stream));
+ 
+ 	return tegra210_i2s_sw_reset(compnt, stream);
+ }
+@@ -793,7 +807,14 @@
+ 				SNDRV_PCM_FMTBIT_S32_LE,
+ 		},
+ 		.ops = &tegra210_i2s_dai_ops,
++		/*
++		 * Both directions share I2S_CTRL (bit size), I2S_TIMING and
++		 * the bit clock, which hw_params() of either direction
++		 * reprograms, so a second stream must use the same format.
++		 */
+ 		.symmetric_rate = 1,
++		.symmetric_channels = 1,
++		.symmetric_sample_bits = 1,
+ 	},
+ };
+ 

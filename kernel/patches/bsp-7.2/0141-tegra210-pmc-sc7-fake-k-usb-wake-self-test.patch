@@ -1,0 +1,115 @@
+soc/tegra: pmc: tegra210: SC7 fake-K USB wake self-test (default off)
+
+When a key press does not end SC7, the wake status alone does not separate
+"the PMC never sees a line change" (hub/keyboard/USB-core remote wake relay,
+or the pad holding the line) from "a line change does not become an SC7 wake"
+(alarm-to-PMC-wake routing or event mapping).
+
+Add t210_sc7_usb_fake_port (default -1 = off). For port N in 0-2, the last
+T210 SC7 syscore suspend step overrides the UTMIP line inputs of port N
+with a K state (D+ low, D- high) through PMC_UTMIP_UHSIC_FAKE, with the
+L4T R32 bit layout (kernel-4.9 drivers/soc/tegra/pmc.c
+UTMIP_FAKE_USBOP_VAL/USBON_VAL/USBOP_EN/USBON_EN: BIT(4N) .. BIT(4N+3)),
+waits 5 ms, and prints FAKE, 0x214, TRIGGERS and both wake status words.
+The first syscore resume step restores the saved FAKE value after the
+existing "exit" dump, before any driver resumes. Expected on a working
+routing path: an immediate SC7 wake with WAKE2 bit 7 + N (event 39 + N) in
+"SC7 wake status".
+
+The fake K drives only the PMC sleepwalk inputs, not the bus. Nothing
+changes with the parameter at -1. Port 3 (other register) is refused.
+
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -3494,6 +3494,75 @@ static void tegra210_pmc_sc7_usb_dump(struct tegra_pmc *pmc, const char *when)
+ 		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_SLEEP_CFG1));
+ }
+ 
++/*
++ * SC7 USB wake self-test (BSP 0141, test aid, default off). This separates "the
++ * PMC never sees a line change" from "a line change does not become an SC7
++ * wake": with t210_sc7_usb_fake_port=N (0-2) the last syscore suspend step
++ * overrides the UTMIP line inputs of port N with a K state (D+ low, D- high)
++ * through PMC_UTMIP_UHSIC_FAKE, using the R32 bit layout (kernel-4.9
++ * drivers/soc/tegra/pmc.c UTMIP_FAKE_*: 4 bits per port, VAL at 4N, 4N+1, EN at
++ * 4N+2, 4N+3). Ports 1 and 2 idle in J (saved state FS or HS), so the sleepwalk
++ * sees a J -> K change on a WAKE_VAL_ANY port exactly as for a remote-wake
++ * resume signal. The PMC should flag the port alarm and USB2 wake event 39 + N
++ * (WAKE2 bit 7 + N), and SC7 should end at once with that bit in "SC7 wake
++ * status". The original FAKE value is put back at the first syscore resume
++ * step, before any driver resumes. Ports 0-2 only (port 3 uses a different
++ * register). Debug use only: the fake K is visible to the sleepwalk only, not
++ * on the bus.
++ */
++static int t210_sc7_usb_fake_port = -1;
++module_param(t210_sc7_usb_fake_port, int, 0644);
++MODULE_PARM_DESC(t210_sc7_usb_fake_port,
++		 "T210 test aid: fake a K state on UTMIP port 0-2 at SC7 entry (-1 = off)");
++
++#define T210_UTMIP_FAKE_USBOP_VAL(p)	BIT(4 * (p))
++#define T210_UTMIP_FAKE_USBON_VAL(p)	BIT(4 * (p) + 1)
++#define T210_UTMIP_FAKE_USBOP_EN(p)	BIT(4 * (p) + 2)
++#define T210_UTMIP_FAKE_USBON_EN(p)	BIT(4 * (p) + 3)
++
++static u32 t210_sc7_usb_fake_saved;
++static bool t210_sc7_usb_fake_active;
++
++static void tegra210_pmc_sc7_usb_fake_k(struct tegra_pmc *pmc)
++{
++	int port = READ_ONCE(t210_sc7_usb_fake_port);
++	u32 value;
++
++	if (port < 0 || port > 2)
++		return;
++
++	t210_sc7_usb_fake_saved = tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_FAKE);
++	value = t210_sc7_usb_fake_saved;
++	value &= ~(T210_UTMIP_FAKE_USBOP_VAL(port) |
++		   T210_UTMIP_FAKE_USBON_VAL(port));
++	value |= T210_UTMIP_FAKE_USBON_VAL(port) |
++		 T210_UTMIP_FAKE_USBOP_EN(port) |
++		 T210_UTMIP_FAKE_USBON_EN(port);
++	tegra_pmc_writel(pmc, value, PMC_UTMIP_UHSIC_FAKE);
++	t210_sc7_usb_fake_active = true;
++
++	/* Several 32 kHz sleepwalk samples plus the line debounce. */
++	mdelay(5);
++
++	pr_info("tegra-pmc: SC7 fake-K port %d: fake %#010x r214 %#010x triggers %#010x wake status %#010x %#010x\n",
++		port, tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_FAKE),
++		tegra_pmc_readl(pmc, 0x214),
++		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_TRIGGERS),
++		tegra_pmc_readl(pmc, PMC_WAKE_STATUS),
++		tegra_pmc_readl(pmc, PMC_WAKE2_STATUS));
++}
++
++static void tegra210_pmc_sc7_usb_fake_restore(struct tegra_pmc *pmc)
++{
++	if (!t210_sc7_usb_fake_active)
++		return;
++
++	tegra_pmc_writel(pmc, t210_sc7_usb_fake_saved, PMC_UTMIP_UHSIC_FAKE);
++	t210_sc7_usb_fake_active = false;
++	pr_info("tegra-pmc: SC7 fake-K restored fake %#010x\n",
++		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_FAKE));
++}
++
+ static int tegra210_pmc_sc7_syscore_suspend(void *data)
+ {
+ 	struct tegra_pmc *pmc = data;
+@@ -3506,6 +3575,7 @@ static int tegra210_pmc_sc7_syscore_suspend(void *data)
+ 		tegra_pmc_readl(pmc, PMC_WAKE_LEVEL),
+ 		tegra_pmc_readl(pmc, PMC_WAKE2_LEVEL));
+ 	tegra210_pmc_sc7_usb_dump(pmc, "entry");
++	tegra210_pmc_sc7_usb_fake_k(pmc);
+ 
+ 	if (!t210_sc7_params)
+ 		return 0;
+@@ -3552,6 +3622,7 @@ static void tegra210_pmc_sc7_syscore_resume(void *data)
+ 		tegra_pmc_readl(pmc, PMC_SW_WAKE_STATUS),
+ 		tegra_pmc_readl(pmc, PMC_SW_WAKE2_STATUS));
+ 	tegra210_pmc_sc7_usb_dump(pmc, "exit");
++	tegra210_pmc_sc7_usb_fake_restore(pmc);
+ }
+ 
+ static const struct syscore_ops tegra210_pmc_sc7_syscore_ops = {

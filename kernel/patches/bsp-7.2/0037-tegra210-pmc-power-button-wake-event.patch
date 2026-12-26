@@ -1,0 +1,23 @@
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -57,6 +57,7 @@
+ 
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/pinctrl/pinctrl-tegra-io-pad.h>
++#include <dt-bindings/gpio/tegra-gpio.h>
+ #include <dt-bindings/gpio/tegra186-gpio.h>
+ #include <dt-bindings/gpio/tegra194-gpio.h>
+ #include <dt-bindings/gpio/tegra234-gpio.h>
+@@ -3894,6 +3895,12 @@
+ 
+ static const struct tegra_wake_event tegra210_wake_events[] = {
+ 	TEGRA_WAKE_IRQ("rtc", 16, 2),
++	/*
++	 * p3450 power button (gpio-keys, GPIO PX.05). L4T R32 maps it to PMC
++	 * wake 24 (tegra210-porg-keys-p3448-0000-a00.dtsi). gpio-tegra uses
++	 * the PMC as parent domain with instance 0 and the GPIO offset.
++	 */
++	TEGRA_WAKE_GPIO("power", 24, 0, TEGRA_GPIO(X, 5)),
+ 	TEGRA_WAKE_IRQ("pmu", 51, 86),
+ };
+ 

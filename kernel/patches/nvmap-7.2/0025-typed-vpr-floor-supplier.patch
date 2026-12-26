@@ -1,0 +1,84 @@
+--- a/nvmap_ioctl.c
++++ b/nvmap_ioctl.c
+@@ -40,2 +40,3 @@
+ #include "nvmap_priv.h"
++#include "nvmap-vpr-floor-provider.h"
+ #include "nvmap-usercopy.h"
+@@ -189,3 +190,3 @@
+ 
+-	err = dma_set_resizable_heap_floor_size(&tegra_vpr_dev, floor_size);
++	err = nvmap_vpr_set_floor(&tegra_vpr_dev, floor_size);
+ 	return err;
+--- a/Makefile
++++ b/Makefile
+@@ -30,2 +30,3 @@
+ obj-y += nvmap_ioctl.o
++obj-y += nvmap_vpr.o
+ obj-y += nvmap_init.o
+--- /dev/null
++++ b/nvmap-vpr-floor-provider.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_VPR_FLOOR_PROVIDER_H
++#define NVMAP_VPR_FLOOR_PROVIDER_H
++#include <linux/device.h>
++#include <linux/module.h>
++/* Fields and backing state stay immutable/alive until unregister has drained
++ * calls. A callback must not register/unregister this endpoint recursively.
++ * Registration conveys lifetime only, never protected-memory qualification.
++ */
++struct nvmap_vpr_floor_provider {
++ struct device *device;
++ struct module *owner;
++ void *private;
++ int (*set_floor)(struct nvmap_vpr_floor_provider *, size_t);
++};
++int nvmap_vpr_floor_register(struct nvmap_vpr_floor_provider *);
++int nvmap_vpr_floor_unregister(struct nvmap_vpr_floor_provider *);
++int nvmap_vpr_set_floor(struct device *, size_t);
++#endif
+--- /dev/null
++++ b/nvmap_vpr.c
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Typed supplier lifetime; hardware binding and resize policy are external. */
++#include <linux/rwsem.h>
++#include "nvmap-vpr-floor-provider.h"
++static DECLARE_RWSEM(nvmap_vpr_floor_access);
++static struct nvmap_vpr_floor_provider *nvmap_vpr_floor_bound;
++int nvmap_vpr_floor_register(struct nvmap_vpr_floor_provider *provider)
++{
++ int error=0;
++ if(!provider||!provider->device||!provider->private||!provider->set_floor)return -EINVAL;
++ down_write(&nvmap_vpr_floor_access);
++ if(nvmap_vpr_floor_bound)error=-EBUSY;
++ else if(!get_device(provider->device))error=-ENODEV;
++ else nvmap_vpr_floor_bound=provider;
++ up_write(&nvmap_vpr_floor_access);
++ return error;
++}
++int nvmap_vpr_floor_unregister(struct nvmap_vpr_floor_provider *provider)
++{
++ int error=0;
++ if(!provider)return -EINVAL;
++ down_write(&nvmap_vpr_floor_access);
++ if(!nvmap_vpr_floor_bound)error=-ENOENT;
++ else if(nvmap_vpr_floor_bound!=provider)error=-EPERM;
++ else {nvmap_vpr_floor_bound=NULL;put_device(provider->device);}
++ up_write(&nvmap_vpr_floor_access);
++ return error;
++}
++int nvmap_vpr_set_floor(struct device *device,size_t floor)
++{
++ struct nvmap_vpr_floor_provider *provider;
++ int error;
++ if(!device)return -EINVAL;
++ down_read(&nvmap_vpr_floor_access);
++ provider=nvmap_vpr_floor_bound;
++ if(!provider)error=-EPROBE_DEFER;
++ else if(provider->device!=device)error=-ENODEV;
++ else if(!try_module_get(provider->owner))error=-ENODEV;
++ else {error=provider->set_floor(provider,floor);module_put(provider->owner);}
++ up_read(&nvmap_vpr_floor_access);
++ return error;
++}

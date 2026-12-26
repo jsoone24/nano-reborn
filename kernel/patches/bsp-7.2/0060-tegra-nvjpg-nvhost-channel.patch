@@ -1,0 +1,128 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -291,3 +291,12 @@
+ &cpu_trip_critical {
+ 	type = "active";
+ };
++
++/*
++ * NVJPG for the Jetson Multimedia API JPEG path (/dev/nvhost-nvjpg, BSP 0060),
++ * as on stock L4T R32. Firmware nvidia/tegra210/nvjpg.bin is the stock
++ * nvhost_nvjpg010.fw installed under the upstream name.
++ */
++&{/host1x@50000000/nvjpg@54380000} {
++	status = "okay";
++};
+--- a/drivers/gpu/drm/tegra/nvjpg.c
++++ b/drivers/gpu/drm/tegra/nvjpg.c
+@@ -12,6 +12,7 @@
+ 
+ #include "drm.h"
+ #include "falcon.h"
++#include "nvhost_channel.h"
+ 
+ struct nvjpg_config {
+ 	const char *firmware;
+@@ -23,9 +24,13 @@ struct nvjpg {
+ 
+ 	void __iomem *regs;
+ 	struct tegra_drm_client client;
++	struct host1x_channel *channel;
+ 	struct device *dev;
+ 	struct clk *clk;
+ 
++	/* L4T /dev/nvhost-nvjpg (Jetson Multimedia API JPEG) */
++	struct nvhost_chan_dev *nvhost;
++
+ 	/* Platform configuration */
+ 	const struct nvjpg_config *config;
+ };
+@@ -49,9 +54,28 @@ static int nvjpg_init(struct host1x_client *client)
+ 		return err;
+ 	}
+ 
++	nvjpg->channel = host1x_channel_request(client);
++	if (!nvjpg->channel) {
++		err = -ENOMEM;
++		goto detach;
++	}
++
++	client->syncpts[0] = host1x_syncpt_request(client, 0);
++	if (!client->syncpts[0]) {
++		err = -ENOMEM;
++		goto free_channel;
++	}
++
+ 	err = tegra_drm_register_client(tegra, drm);
+ 	if (err < 0)
+-		goto detach;
++		goto free_syncpt;
++
++	nvjpg->nvhost = tegra_nvhost_channel_register(client, nvjpg->channel, nvjpg->clk,
++						      HOST1X_CLASS_NVJPG, "nvjpg");
++	if (IS_ERR(nvjpg->nvhost)) {
++		dev_warn(nvjpg->dev, "no /dev/nvhost-nvjpg: %ld\n", PTR_ERR(nvjpg->nvhost));
++		nvjpg->nvhost = NULL;
++	}
+ 
+ 	/*
+ 	 * Inherit the DMA parameters (such as maximum segment size) from the
+@@ -61,6 +85,10 @@ static int nvjpg_init(struct host1x_client *client)
+ 
+ 	return 0;
+ 
++free_syncpt:
++	host1x_syncpt_put(client->syncpts[0]);
++free_channel:
++	host1x_channel_put(nvjpg->channel);
+ detach:
+ 	host1x_client_iommu_detach(client);
+ 
+@@ -75,6 +103,10 @@ static int nvjpg_exit(struct host1x_client *client)
+ 	struct nvjpg *nvjpg = to_nvjpg(drm);
+ 	int err;
+ 
++	/* Before the channel and syncpoint go: drain L4T channel users. */
++	tegra_nvhost_channel_unregister(nvjpg->nvhost);
++	nvjpg->nvhost = NULL;
++
+ 	/* avoid a dangling pointer just in case this disappears */
+ 	client->dev->dma_parms = NULL;
+ 
+@@ -85,6 +117,8 @@ static int nvjpg_exit(struct host1x_client *client)
+ 	pm_runtime_dont_use_autosuspend(client->dev);
+ 	pm_runtime_force_suspend(client->dev);
+ 
++	host1x_syncpt_put(client->syncpts[0]);
++	host1x_channel_put(nvjpg->channel);
+ 	host1x_client_iommu_detach(client);
+ 
+ 	if (client->group) {
+@@ -233,6 +267,7 @@ MODULE_DEVICE_TABLE(of, tegra_nvjpg_of_match);
+ static int nvjpg_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct host1x_syncpt **syncpts;
+ 	struct nvjpg *nvjpg;
+ 	int err;
+ 
+@@ -249,6 +284,10 @@ static int nvjpg_probe(struct platform_device *pdev)
+ 
+ 	nvjpg->config = of_device_get_match_data(dev);
+ 
++	syncpts = devm_kzalloc(dev, sizeof(*syncpts), GFP_KERNEL);
++	if (!syncpts)
++		return -ENOMEM;
++
+ 	nvjpg->regs = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(nvjpg->regs))
+ 		return PTR_ERR(nvjpg->regs);
+@@ -278,6 +317,8 @@ static int nvjpg_probe(struct platform_device *pdev)
+ 	nvjpg->client.base.ops = &nvjpg_client_ops;
+ 	nvjpg->client.base.dev = dev;
+ 	nvjpg->client.base.class = HOST1X_CLASS_NVJPG;
++	nvjpg->client.base.syncpts = syncpts;
++	nvjpg->client.base.num_syncpts = 1;
+ 	nvjpg->dev = dev;
+ 
+ 	INIT_LIST_HEAD(&nvjpg->client.list);

@@ -1,0 +1,52 @@
+arm64: tegra: p3450 nvgpu: separate device tree with over-current alarm 1
+
+The stock device tree switches over-current alarm 1 on for later Nano modules
+and off for older ones, so it goes in a device tree of its own. Users of the
+Nano report "OC ALARM 0x00000001" with a weak power supply. The boot
+configuration has to name this one only when the part number in the module
+EEPROM (I2C bus 2, address 0x50, bytes 20 to 49, "Jetson Module EEPROM Layout"
+in the Developer Guide) is one of these modules.
+
+--- a/arch/arm64/boot/dts/nvidia/Makefile
++++ b/arch/arm64/boot/dts/nvidia/Makefile
+@@ -6,6 +6,7 @@
+ DTC_FLAGS_tegra210-p3450-0000-nvmap := -@
+ DTC_FLAGS_tegra210-p3450-0000-nvgpu := -@
+ DTC_FLAGS_tegra210-p3450-0000-nvgpu-argus := -@
++DTC_FLAGS_tegra210-p3450-0000-nvgpu-argus-oc1 := -@
+ DTC_FLAGS_tegra210-p3541-0000 := -@
+ DTC_FLAGS_tegra186-p2771-0000 := -@
+ DTC_FLAGS_tegra186-p3509-0000+p3636-0001 := -@
+@@ -27,6 +28,7 @@
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvmap.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvgpu.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvgpu-argus.dtb
++dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvgpu-argus-oc1.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3541-0000.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-smaug.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2894-0050-a08.dtb
+diff -ruN a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus-oc1.dts b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus-oc1.dts
+--- /dev/null
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus-oc1.dts
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The Nano device tree with over-current alarm 1 of SOC_THERM.
++ *
++ * Only for modules 3448-0000-300, 3448-0002-300, 3448-0003-400 and later: the
++ * stock device tree switches this alarm on for them alone
++ * (tegra210-porg-plugin-manager.dtsi, fragment 13, public R32.7.6 sources).
++ */
++#include "tegra210-p3450-0000-nvgpu-argus.dts"
++
++&{/thermal-sensor@700e2000/throttle-cfgs} {
++	oc1 {
++		nvidia,priority = <50>;
++		nvidia,polarity-active-low;
++		nvidia,count-threshold = <1>;
++		nvidia,alarm-filter = <5100000>;
++		nvidia,throttle-period-us = <0>;
++		nvidia,cpu-throt-percent = <75>;
++		nvidia,gpu-throt-level = <TEGRA_SOCTHERM_THROT_LEVEL_HIGH>;
++	};
++};

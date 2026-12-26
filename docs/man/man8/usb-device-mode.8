@@ -1,0 +1,56 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH USB\-DEVICE\-MODE 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+usb\-device\-mode \- network, serial console and README drive over the micro\-USB port
+.SH SYNOPSIS
+.B /usr/lib/nano\-reborn/usb\-device\-mode start
+.RB [ \-\-no\-udc ]
+.br
+.B /usr/lib/nano\-reborn/usb\-device\-mode stop
+.br
+.B /usr/lib/nano\-reborn/usb\-device\-mode status
+.SH DESCRIPTION
+When you connect the micro\-USB port of the Nano to a computer, the computer gets a network adapter, a serial port and a small read\-only drive. The Nano has the address 192.168.55.1 and the computer 192.168.55.100.
+.PP
+The service
+.B jnr\-usb\-device\-mode.service
+starts the program. Use the service, not the program. How to use the connection from Linux, Windows and macOS is in
+.IR /usr/share/doc/nano\-reborn/L4T\-README/README\-usb\-dev\-mode.txt .
+.TP
+.B start
+Make the USB device and connect it.
+.B \-\-no\-udc
+makes it but does not connect it; this is for tests.
+.TP
+.B stop
+Remove the USB device.
+.TP
+.B status
+Show the state.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+Error.
+.TP
+.B 3
+.BR status :
+the USB device is off.
+.TP
+.B 64
+Wrong option.
+.SH EXAMPLES
+.nf
+systemctl status jnr\-usb\-device\-mode.service
+sudo systemctl stop jnr\-usb\-device\-mode.service
+sudo systemctl mask \-\-now jnr\-usb\-device\-mode.service
+.fi
+.PP
+The second command turns it off until the next start of the system, the third one for good.
+.SH FILES
+.TP
+.I /etc/systemd/network/40\-jnr\-l4tbr0.network
+Addresses of the USB network.

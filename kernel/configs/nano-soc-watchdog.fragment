@@ -1,0 +1,7 @@
+# Second hardware watchdog layer: the T210 SoC WDT0 + TMR5
+# via upstream tegra_wdt (BSP 0035 binds it to "nvidia,tegra210-timer").
+# Built in so it registers before the max77620 module and becomes
+# /dev/watchdog0, which systemd opens (RuntimeWatchdogSec 64 s, RebootWatchdogSec
+# 128 s, both under its 255 s limit). Its PMC2CAR reset is a SoC reset that
+# needs no kernel cooperation, unlike the MAX77620 path.
+CONFIG_TEGRA_WATCHDOG=y

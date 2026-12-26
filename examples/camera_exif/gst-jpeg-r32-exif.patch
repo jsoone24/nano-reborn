@@ -1,0 +1,36 @@
+nvjpegenc writes the EXIF block of a camera photo.
+
+A frame of the camera source has its capture data on the buffer (jnr_capture_meta.h). The encoder already copies the metas of
+the input to the output. With capture data there, the new lines put an EXIF block after the SOI marker (jnr_exif.h). Other
+input gives the same file as before. The part of this file for HAVE_EXIFMETA stays off: it needs gstnvexifmeta.h, which
+NVIDIA does not publish. The files are under LGPL-2.0-or-later, and so is this patch.
+
+--- a/gstjpeg_src/gst-jpeg/gst-jpeg-1.0/ext/jpeg/gstjpegenc.c
++++ b/gstjpeg_src/gst-jpeg/gst-jpeg-1.0/ext/jpeg/gstjpegenc.c
+@@ -43,6 +43,7 @@
+ #include <gst/video/video.h>
+ #include <gst/video/gstvideometa.h>
+ #include <gst/base/base.h>
++#include "jnr_capture_meta.h"
+ 
+ #ifdef HAVE_EXIFMETA
+ #include "gstnvexifmeta.h"
+@@ -254,6 +255,7 @@
+ static void
+ gst_jpegenc_term_destination (j_compress_ptr cinfo)
+ {
++  struct jnr_capture capture;
+   GstBuffer *outbuf;
+   GstJpegEnc *jpegenc = (GstJpegEnc *) (cinfo->client_data);
+   gsize memory_size = jpegenc->output_map.size - jpegenc->jdest.free_in_buffer;
+@@ -295,6 +297,10 @@
+   gst_buffer_append_memory (outbuf, jpegenc->output_mem);
+   jpegenc->output_mem = NULL;
+ 
++  /* the capture data of the camera source came with the metas of the input */
++  if (jnr_capture_meta_get (outbuf, &capture))
++    jnr_exif_prepend (outbuf, &capture, "nvjpegenc");
++
+   jpegenc->current_frame->output_buffer = outbuf;
+ 
+   if(!jpegenc->cinfo.IsVendorbuf)

@@ -1,0 +1,212 @@
+--- a/nvmap_heap.c
++++ b/nvmap_heap.c
+@@ -44,6 +44,7 @@
+ #include "nvmap_heap.h"
+ #include "nvmap-cma-extent.h"
+ #include "nvmap-heap-provider.h"
++#include "nvmap-carveout-geometry.h"
+ 
+ /*
+  * "carveouts" are platform-defined regions of physically contiguous memory
+@@ -86,6 +87,7 @@
+ 	bool is_ivm_vpr; /* Used only if is_ivm == true */
+ 	struct nvmap_pm_ops pm_ops;
+ 	struct nvmap_heap_provider provider;
++	struct nvmap_phys_pool fixed_pool;
+ 	int last_error;
+ };
+ 
+@@ -399,105 +401,100 @@
+  * address base.
+  */
+ struct nvmap_heap *nvmap_heap_create(struct device *parent,
+-				     const struct nvmap_platform_carveout *co,
+-				     phys_addr_t base, size_t len, void *arg)
+-{
+-	struct nvmap_heap *h;
+-
+-	h = kzalloc(sizeof(*h), GFP_KERNEL);
+-	if (!h) {
+-		dev_err(parent, "%s: out of memory\n", __func__);
+-		return NULL;
+-	}
+-
+-	h->dma_dev = co->dma_dev;
+-	if (co->cma_dev) {
+-#ifdef CONFIG_DMA_CMA
+-		if (nvmap_cma_extent(co->cma_dev, &base, &len))
+-			goto fail;
+-		h->cma_dev = co->cma_dev;
+-#else
+-		dev_err(parent, "invalid resize config for carveout %s\n",
+-				co->name);
+-		goto fail;
+-#endif
+-	} else if (!co->init_done) {
+-		int err;
+-
+-		/* declare Non-CMA heap */
+-		err = dma_declare_coherent_memory(h->dma_dev, 0, base, len,
+-				DMA_MEMORY_NOMAP | DMA_MEMORY_EXCLUSIVE);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+-		if (!err) {
+-#else
+-		if (err & DMA_MEMORY_NOMAP) {
+-#endif
+-			dev_info(parent,
+-				"%s :dma coherent mem declare %pa,%zu\n",
+-				co->name, &base, len);
+-		} else {
+-			dev_err(parent,
+-				"%s: dma coherent declare fail %pa,%zu\n",
+-				co->name, &base, len);
+-			goto fail;
+-		}
+-	}
+-
+-	dev_set_name(h->dma_dev, "%s", co->name);
+-	dma_set_coherent_mask(h->dma_dev, DMA_BIT_MASK(64));
+-	h->name = co->name;
+-	h->arg = arg;
+-	h->base = base;
+-	h->can_alloc = !!co->can_alloc;
+-	h->is_ivm = co->is_ivm;
+-	h->is_ivm_vpr = (co->usage_mask == NVMAP_HEAP_CARVEOUT_IVM_VPR);
+-	BUG_ON(h->is_ivm_vpr && !h->is_ivm);
+-	h->len = len;
+-	h->peer = co->peer;
+-	h->vm_id = co->vmid;
+-
+-	if (co->pm_ops.busy)
+-		h->pm_ops.busy = co->pm_ops.busy;
+-
+-	if (co->pm_ops.idle)
+-		h->pm_ops.idle = co->pm_ops.idle;
+-
+-	INIT_LIST_HEAD(&h->all_list);
+-	mutex_init(&h->lock);
+-	if (!co->no_cpu_access &&
+-		nvmap_cache_maint_phys_range(NVMAP_CACHE_OP_WB_INV,
+-				base, base + len, true, true)) {
+-		dev_err(parent, "cache flush failed\n");
+-		goto fail;
+-	}
+-	wmb();
+-
+-	if (co->disable_dynamic_dma_map)
+-		nvmap_dev->dynamic_dma_map_mask &= ~co->usage_mask;
+-
+-	if (co->no_cpu_access)
+-		nvmap_dev->cpu_access_mask &= ~co->usage_mask;
+-
+-	dev_info(parent, "created heap %s base 0x%p size (%zuKiB)\n",
+-		co->name, (void *)(uintptr_t)base, len/1024);
+-	return h;
++                                     const struct nvmap_platform_carveout *co,
++                                     phys_addr_t base, size_t len, void *arg)
++{
++    struct nvmap_heap *h;
++    phys_addr_t checked_base;
++    size_t checked_len;
++    u64 previous_mask;
++    bool mask_updated = false;
++    int error;
++
++    /* Only an explicit ordinary supplier is admitted. Legacy/protected/IVM
++     * declarations require their own validated provider, never a fallback. */
++    if (!parent || !co || !co->dma_dev || !co->name || !co->name[0] ||
++        (co->usage_mask != NVMAP_HEAP_CARVEOUT_GENERIC &&
++         co->usage_mask != NVMAP_HEAP_CARVEOUT_IRAM) ||
++        co->is_ivm || co->resize || co->dma_info || co->no_cpu_access ||
++        co->enable_static_dma_map || co->dma_dev->dma_mem ||
++        (!!co->pm_ops.busy != !!co->pm_ops.idle))
++        return NULL;
++    if (co->cma_dev &&
++        (co->usage_mask != NVMAP_HEAP_CARVEOUT_GENERIC ||
++         co->cma_dev->dma_mem || get_dma_ops(co->cma_dev)))
++        return NULL;
++    if (co->cma_dev && nvmap_cma_extent(co->cma_dev, &base, &len))
++        return NULL;
++    error = nvmap_carveout_geometry(base, len, &checked_base, &checked_len);
++    if (error || checked_base != base || checked_len != len)
++        return NULL;
++
++    h = kzalloc(sizeof(*h), GFP_KERNEL);
++    if (!h)
++        return NULL;
++    h->dma_dev = co->dma_dev;
++    h->cma_dev = co->cma_dev;
++    h->name = co->name;
++    h->arg = arg;
++    h->base = base;
++    h->len = len;
++    h->pm_ops = co->pm_ops;
++    INIT_LIST_HEAD(&h->all_list);
++    mutex_init(&h->lock);
++    if (co->cma_dev) {
++        h->provider.kind = NVMAP_HEAP_PROVIDER_DIRECT_CMA;
++        h->provider.dma_dev = co->cma_dev;
++    } else {
++        error = nvmap_phys_pool_init(&h->fixed_pool, base, len);
++        if (error)
++            goto fail;
++        h->provider.kind = NVMAP_HEAP_PROVIDER_FIXED;
++        h->provider.fixed = &h->fixed_pool;
++    }
++    /* Initial flush is needed for exclusive fixed backing. CMA contents are
++     * not owned at construction; its actual zero supplier prepares each lease. */
++    if (!co->cma_dev && nvmap_cache_maint_phys_range(NVMAP_CACHE_OP_WB_INV,
++                                      base, base + len, true, true))
++        goto fail;
++    previous_mask = h->dma_dev->coherent_dma_mask;
++    if (dma_set_coherent_mask(h->dma_dev, DMA_BIT_MASK(64)))
++        goto fail;
++    mask_updated = true;
++    if (dev_set_name(h->dma_dev, "%s", co->name))
++        goto fail;
++    wmb();
++    if (co->disable_dynamic_dma_map)
++        nvmap_dev->dynamic_dma_map_mask &= ~co->usage_mask;
++    return h;
+ fail:
+-	kfree(h);
+-	return NULL;
++    if (mask_updated)
++        h->dma_dev->coherent_dma_mask = previous_mask;
++    if (h->fixed_pool.bitmap)
++        nvmap_phys_pool_destroy(&h->fixed_pool);
++    kfree(h);
++    return NULL;
+ }
+ 
+ /* nvmap_heap_destroy: frees all resources in heap */
+ void nvmap_heap_destroy(struct nvmap_heap *heap)
+ {
+-	WARN_ON(!list_is_singular(&heap->all_list));
+-	while (!list_empty(&heap->all_list)) {
+-		struct list_block *l;
+-		l = list_first_entry(&heap->all_list, struct list_block,
+-				     all_list);
+-		list_del(&l->all_list);
+-		kmem_cache_free(heap_block_cache, l);
+-	}
+-	kfree(heap);
++    if (!heap)
++        return;
++    /* Caller must quiesce publication and drain actual handle/exporter users.
++     * A void legacy caller cannot safely discard a live heap's ownership. */
++    mutex_lock(&heap->lock);
++    if (WARN_ON(!list_empty(&heap->all_list))) {
++        mutex_unlock(&heap->lock);
++        return;
++    }
++    if (heap->fixed_pool.bitmap &&
++        WARN_ON(nvmap_phys_pool_destroy(&heap->fixed_pool))) {
++        mutex_unlock(&heap->lock);
++        return;
++    }
++    mutex_unlock(&heap->lock);
++    kfree(heap);
+ }
+ 
+ int nvmap_heap_init(void)

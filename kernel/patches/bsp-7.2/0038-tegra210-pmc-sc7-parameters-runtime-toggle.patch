@@ -1,0 +1,90 @@
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -71,6 +71,7 @@
+ #define  PMC_CNTRL_SIDE_EFFECT_LP0	BIT(14) /* LP0 when CPU pwr gated */
+ #define  PMC_CNTRL_SYSCLK_OE		BIT(11) /* system clock enable */
+ #define  PMC_CNTRL_SYSCLK_POLARITY	BIT(10) /* sys clk polarity */
++#define  PMC_CNTRL_PWRREQ_OE		BIT(9)  /* core pwr req enable */
+ #define  PMC_CNTRL_PWRREQ_POLARITY	BIT(8)
+ #define  PMC_CNTRL_BLINK_EN		7
+ #define  PMC_CNTRL_MAIN_RST		BIT(4)
+@@ -3437,6 +3438,70 @@
+ 	}
+ }
+ 
++#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_ARM64)
++/*
++ * Tegra210 SC7 through PSCI SYSTEM_SUSPEND: L4T R32 (4.9) programs the PMC
++ * core power timers at init and, at syscore suspend, the CPU power timers
++ * (32 kHz) and the core power request output enable. Upstream arm64 leaves
++ * them untouched because tegra_pm_validate_suspend_mode() is ARM-only, so
++ * the "nvidia,suspend-mode" DT data is unused. Off by default; a deep
++ * suspend experiment enables it with
++ * /sys/module/pmc/parameters/t210_sc7_params. s2idle never calls it.
++ */
++static bool t210_sc7_params;
++module_param(t210_sc7_params, bool, 0644);
++MODULE_PARM_DESC(t210_sc7_params,
++		 "T210: program L4T SC7 PMC power timers and PWRREQ_OE at system suspend");
++
++static int tegra210_pmc_sc7_syscore_suspend(void *data)
++{
++	struct tegra_pmc *pmc = data;
++	u32 osc, pmu, off, value;
++
++	if (!t210_sc7_params)
++		return 0;
++
++	osc = DIV_ROUND_UP(pmc->core_osc_time * 8192, 1000000);
++	pmu = DIV_ROUND_UP(pmc->core_pmu_time * 32768, 1000000);
++	off = DIV_ROUND_UP(pmc->core_off_time * 32768, 1000000);
++	tegra_pmc_writel(pmc, ((osc << 8) & 0xff00) | (pmu & 0xff),
++			 PMC_COREPWRGOOD_TIMER);
++	tegra_pmc_writel(pmc, off, PMC_COREPWROFF_TIMER);
++
++	tegra_pmc_writel(pmc, DIV_ROUND_UP_ULL((u64)pmc->cpu_good_time * 32768,
++					       USEC_PER_SEC), PMC_CPUPWRGOOD_TIMER);
++	tegra_pmc_writel(pmc, DIV_ROUND_UP_ULL((u64)pmc->cpu_off_time * 32768,
++					       USEC_PER_SEC), PMC_CPUPWROFF_TIMER);
++
++	value = tegra_pmc_readl(pmc, PMC_CNTRL);
++	value &= ~PMC_CNTRL_SIDE_EFFECT_LP0;
++	if (pmc->combined_req)
++		value &= ~PMC_CNTRL_PWRREQ_OE;
++	else
++		value |= PMC_CNTRL_PWRREQ_OE;
++	value |= PMC_CNTRL_CPU_PWRREQ_OE;
++	tegra_pmc_writel(pmc, value, PMC_CNTRL);
++
++	pr_info("tegra-pmc: SC7 parameters: corepwrgood %#x corepwroff %#x cntrl %#x\n",
++		((osc << 8) & 0xff00) | (pmu & 0xff), off, value);
++	return 0;
++}
++
++static const struct syscore_ops tegra210_pmc_sc7_syscore_ops = {
++	.suspend = tegra210_pmc_sc7_syscore_suspend,
++};
++#endif
++
++static void tegra210_pmc_init(struct tegra_pmc *pmc)
++{
++	tegra20_pmc_init(pmc);
++#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_ARM64)
++	pmc->syscore.ops = &tegra210_pmc_sc7_syscore_ops;
++	pmc->syscore.data = pmc;
++	register_syscore(&pmc->syscore);
++#endif
++}
++
+ static void tegra20_pmc_setup_irq_polarity(struct tegra_pmc *pmc,
+ 					   struct device_node *np)
+ {
+@@ -3922,7 +3987,7 @@
+ 	.num_pin_descs = ARRAY_SIZE(tegra210_pin_descs),
+ 	.pin_descs = tegra210_pin_descs,
+ 	.regs = &tegra20_pmc_regs,
+-	.init = tegra20_pmc_init,
++	.init = tegra210_pmc_init,
+ 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+ 	.powergate_set = tegra114_powergate_set,
+ 	.irq_set_wake = tegra210_pmc_irq_set_wake,

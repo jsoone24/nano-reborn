@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Power mode indicator
+Comment=Jetson power mode (nvpmodel) in the top bar
+Exec=/usr/share/jetson-desktop/nvpmodel_indicator.py
+Icon=/usr/share/jetson-desktop/nano-reborn-indicator.svg
+Terminal=false
+Type=Application
+NoDisplay=true
+OnlyShowIn=GNOME;Unity;
+X-GNOME-Autostart-enabled=true

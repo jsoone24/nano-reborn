@@ -1,0 +1,225 @@
+clk: tegra210: stop warm-boot PLLM/PLLMB the CCF does not hold after SC7
+
+The warm boot can leave PLLM running at a rate that the CCF does not know.
+tegra_clk_pll_restore_context() returns at once for a running PLL,
+clk_pll_enable() is a no-op on it, and clk-tegra210-emc.c skips clk_set_rate()
+on the parent when clk_get_rate() (the cached rate) equals the table's parent
+rate (emc-table 1600: pll_m_ud). The first 204->1600 switch after SC7 would
+then run the 1600 timings and trims from a PLLM at another rate.
+
+BSP 0125 covers only "PLLM off at suspend, CAR enable on at warm boot".
+This patch, on top of 0125:
+
+- Before clk_restore_context(), for pll_m and pll_mb: when the hardware
+  runs the PLL (CAR enable and, for PLLM, the PMC override enable, as
+  clk_pll_is_enabled() does) and the CCF has enable count 0 or caches a
+  rate different from the hardware M/N/P (CAR base or PMC override
+  registers, as _get_pll_mnp() does), clear the enable bit(s) so
+  restore_context reprograms M/N/P to the cached rate and restores the
+  enable state. Never touches a PLL the EMC runs from (CLK_SOURCE_EMC
+  0/4 for PLLM, 5/6 for PLLMB); that case is logged as an error.
+- After clk_restore_context(), compares hardware enable/M/N/P/rate with
+  the CCF enable count and cached rate for both PLLs and logs one
+  "JNR_PLL127 verify" line each; mismatches count in sc7_pll_bad.
+- clk_tegra210.sc7_pll_sanitize (0644, default Y) disables the stop for
+  A/B runs (the verify lines stay); clk_tegra210.sc7_pll_bad (0444).
+
+Control runs must set both sc7_pllm_restore=0 and sc7_pll_sanitize=0.
+
+--- a/drivers/clk/tegra/clk-tegra210.c
++++ b/drivers/clk/tegra/clk-tegra210.c
+@@ -3511,6 +3511,184 @@ static void tegra210_sc7_pllm_resume(void)
+ 		now, pllm_base_ctx);
+ }
+ 
++/*
++ * BSP 0127: the CCF caches PLLM/PLLMB rate and enable count across SC7, but the
++ * warm boot may leave either PLL running with its own M/N/P.
++ * tegra_clk_pll_restore_context() returns at once for a running PLL,
++ * clk_pll_enable() is a no-op on it, and clk-tegra210-emc.c skips
++ * clk_set_rate() when the cached rate equals the table's parent rate, so the
++ * first 204->1600 switch would run the 1600 table from the warm-boot rate. 0125
++ * covers only "PLLM off at suspend, CAR enable on at warm boot". This
++ * generalises it: before clk_restore_context(), stop PLLM or PLLMB whenever the
++ * hardware runs it and the CCF either has no enable count for it or caches a
++ * different rate (CAR base and, for PLLM, the PMC override), unless the EMC
++ * runs from it. restore_context then reprograms M/N/P to the cached rate and
++ * restores the enable state. After restore_context, the hardware state (enable,
++ * M/N/P, PMC override) is compared with the CCF and every mismatch is logged
++ * and counted in sc7_pll_bad.
++ */
++#define SC7_PMC_PLLM_OVERRIDE		BIT(11)
++#define SC7_PMC_PLLM_ENABLE		BIT(12)
++
++static bool tegra210_sc7_pll_sanitize = true;
++module_param_named(sc7_pll_sanitize, tegra210_sc7_pll_sanitize, bool, 0644);
++MODULE_PARM_DESC(sc7_pll_sanitize,
++		 "stop PLLM/PLLMB left running by warm boot with a rate or enable state the CCF does not hold (BSP 0127, default Y)");
++
++static unsigned int tegra210_sc7_pll_bad;
++module_param_named(sc7_pll_bad, tegra210_sc7_pll_bad, uint, 0444);
++MODULE_PARM_DESC(sc7_pll_bad,
++		 "PLLM/PLLMB hardware/CCF mismatches seen after SC7 (BSP 0127)");
++
++struct tegra210_sc7_pll {
++	const char *name;
++	unsigned int clk_id;
++	u32 base;
++	bool pllm;
++	u32 emc_src;	/* BIT(n) for each CLK_SOURCE_EMC value fed by it */
++};
++
++static const struct tegra210_sc7_pll tegra210_sc7_plls[] = {
++	{ "pll_m", TEGRA210_CLK_PLL_M, PLLM_BASE, true,
++	  BIT(SC7_EMC_SRC_PLLM) | BIT(SC7_EMC_SRC_PLLM_UD) },
++	{ "pll_mb", TEGRA210_CLK_PLL_MB, PLLMB_BASE, false, BIT(5) | BIT(6) },
++};
++
++struct tegra210_sc7_pll_state {
++	bool on;
++	bool override;
++	u32 m, n, p;
++	unsigned long rate;
++};
++
++static void tegra210_sc7_pll_read(const struct tegra210_sc7_pll *d,
++				  struct clk_hw *hw,
++				  struct tegra210_sc7_pll_state *s)
++{
++	u32 base = readl_relaxed(clk_base + d->base);
++	u32 wb0 = d->pllm ?
++		readl_relaxed(pmc_base + SC7_PMC_PLLP_WB0_OVERRIDE) : 0;
++	struct clk_hw *parent = clk_hw_get_parent(hw);
++	unsigned long osc = parent ? clk_hw_get_rate(parent) : 0;
++	unsigned int i, pdiv = 0;
++
++	/* Same rules as clk_pll_is_enabled() and _get_pll_mnp(). */
++	s->override = d->pllm && (wb0 & SC7_PMC_PLLM_OVERRIDE);
++	s->on = (base & SC7_PLL_BASE_ENABLE) &&
++		!(s->override && !(wb0 & SC7_PMC_PLLM_ENABLE));
++	if (s->override) {
++		u32 nm = readl_relaxed(pmc_base + PMC_PLLM_WB0_OVERRIDE);
++		u32 p2 = readl_relaxed(pmc_base + PMC_PLLM_WB0_OVERRIDE_2);
++
++		s->m = nm & 0xff;
++		s->n = (nm >> 8) & 0xff;
++		s->p = (p2 >> 27) & 0x1f;
++	} else {
++		s->m = base & 0xff;
++		s->n = (base >> 8) & 0xff;
++		s->p = (base >> 20) & 0x1f;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(pll_qlin_pdiv_to_hw); i++) {
++		if (pll_qlin_pdiv_to_hw[i].hw_val == s->p) {
++			pdiv = pll_qlin_pdiv_to_hw[i].pdiv;
++			break;
++		}
++	}
++
++	s->rate = (s->m && pdiv) ?
++		(unsigned long)div_u64((u64)osc * s->n, s->m * pdiv) : 0;
++}
++
++static void tegra210_sc7_pll_sanitize_one(const struct tegra210_sc7_pll *d,
++					  u32 emc_src)
++{
++	struct clk *clk = clks[d->clk_id];
++	struct tegra210_sc7_pll_state s;
++	struct clk_hw *hw;
++	unsigned long want;
++	unsigned int count;
++	u32 val;
++
++	if (IS_ERR_OR_NULL(clk))
++		return;
++
++	hw = __clk_get_hw(clk);
++	tegra210_sc7_pll_read(d, hw, &s);
++	want = clk_hw_get_rate(hw);
++	count = __clk_get_enable_count(clk);
++
++	/* Off: restore_context reprograms it. On, in use, right rate: keep. */
++	if (!s.on || (count && s.rate == want))
++		return;
++
++	if (d->emc_src & BIT(emc_src)) {
++		tegra210_sc7_pll_bad++;
++		pr_err("JNR_PLL127 %s: EMC runs from it at %lu Hz (m %u n %u p %u%s) but CCF has %lu Hz count %u, kept\n",
++		       d->name, s.rate, s.m, s.n, s.p,
++		       s.override ? " pmc" : "", want, count);
++		return;
++	}
++
++	if (!READ_ONCE(tegra210_sc7_pll_sanitize)) {
++		pr_warn("JNR_PLL127 %s: runs at %lu Hz (m %u n %u p %u%s), CCF %lu Hz count %u, not stopped (sc7_pll_sanitize=0)\n",
++			d->name, s.rate, s.m, s.n, s.p,
++			s.override ? " pmc" : "", want, count);
++		return;
++	}
++
++	val = readl_relaxed(clk_base + d->base);
++	writel_relaxed(val & ~SC7_PLL_BASE_ENABLE, clk_base + d->base);
++	if (d->pllm) {
++		val = readl_relaxed(pmc_base + SC7_PMC_PLLP_WB0_OVERRIDE);
++		writel_relaxed(val & ~SC7_PMC_PLLM_ENABLE,
++			       pmc_base + SC7_PMC_PLLP_WB0_OVERRIDE);
++	}
++	fence_udelay(2, clk_base);
++
++	pr_info("JNR_PLL127 %s: ran at %lu Hz (m %u n %u p %u%s), CCF %lu Hz count %u: stopped for restore_context\n",
++		d->name, s.rate, s.m, s.n, s.p,
++		s.override ? " pmc" : "", want, count);
++}
++
++static void tegra210_sc7_pll_sanitize_all(void)
++{
++	u32 src = readl_relaxed(clk_base + CLK_SOURCE_EMC) >> SC7_EMC_SRC_SHIFT;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(tegra210_sc7_plls); i++)
++		tegra210_sc7_pll_sanitize_one(&tegra210_sc7_plls[i], src);
++}
++
++static void tegra210_sc7_pll_verify(void)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(tegra210_sc7_plls); i++) {
++		const struct tegra210_sc7_pll *d = &tegra210_sc7_plls[i];
++		struct clk *clk = clks[d->clk_id];
++		struct tegra210_sc7_pll_state s;
++		unsigned long want;
++		unsigned int count;
++		bool ok;
++
++		if (IS_ERR_OR_NULL(clk))
++			continue;
++
++		tegra210_sc7_pll_read(d, __clk_get_hw(clk), &s);
++		want = clk_hw_get_rate(__clk_get_hw(clk));
++		count = __clk_get_enable_count(clk);
++		ok = s.rate == want && s.on == !!count;
++		if (!ok)
++			tegra210_sc7_pll_bad++;
++
++		pr_info("JNR_PLL127 verify %s: hw %s m %u n %u p %u%s = %lu Hz, CCF count %u %lu Hz: %s\n",
++			d->name, s.on ? "on" : "off", s.m, s.n, s.p,
++			s.override ? " pmc" : "", s.rate, count, want,
++			ok ? "ok" : "MISMATCH");
++	}
++}
++
+ static int tegra210_clk_suspend(void *data)
+ {
+ 	unsigned int i;
+@@ -3574,7 +3752,9 @@ static void tegra210_clk_resume(void *data)
+ 
+ 	/* restore PLLs and all peripheral clock rates */
+ 	tegra210_init_pllu();
++	tegra210_sc7_pll_sanitize_all();
+ 	clk_restore_context();
++	tegra210_sc7_pll_verify();
+ 	tegra210_sc7_pll_log("restored");
+ 
+ 	/* restore saved context of peripheral clocks and reset state */

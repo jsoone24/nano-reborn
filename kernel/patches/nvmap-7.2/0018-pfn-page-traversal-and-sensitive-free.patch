@@ -1,0 +1,77 @@
+--- a/nvmap_alloc.c
++++ b/nvmap_alloc.c
+@@ -23,6 +23,7 @@
+ #include <trace/events/nvmap.h>
+ 
+ #include "nvmap_priv.h"
++#include "nvmap-page-at.h"
+ 
+ bool nvmap_convert_carveout_to_iovmm;
+ bool nvmap_convert_iovmm_to_carveout;
+@@ -58,20 +59,20 @@
+ 
+ static struct page *nvmap_alloc_pages_exact(gfp_t gfp, size_t size)
+ {
+-	struct page *page, *p, *e;
++	struct page *page;
+ 	unsigned int order;
++	unsigned long i, keep, allocated;
+ 
+ 	order = get_order(size);
+ 	page = alloc_pages(gfp, order);
+-
+ 	if (!page)
+ 		return NULL;
+ 
+ 	split_page(page, order);
+-	e = nth_page(page, (1 << order));
+-	for (p = nth_page(page, (size >> PAGE_SHIFT)); p < e; p++)
+-		__free_page(p);
+-
++	keep = size >> PAGE_SHIFT;
++	allocated = 1UL << order;
++	for (i = keep; i < allocated; i++)
++		__free_page(nvmap_page_at(page, i));
+ 	return page;
+ }
+ 
+@@ -487,7 +488,7 @@
+ 			goto fail;
+ 
+ 		for (i = 0; i < nr_page; i++)
+-			pages[i] = nth_page(page, i);
++			pages[i] = nvmap_page_at(page, i);
+ 
+ 	} else {
+ #ifdef CONFIG_NVMAP_PAGE_POOLS
+@@ -514,7 +515,7 @@
+ 				break;
+ 
+ 			for (idx = 0; idx < pages_per_big_pg; idx++)
+-				pages[i + idx] = nth_page(page, idx);
++				pages[i + idx] = nvmap_page_at(page, idx);
+ 			nvmap_clean_cache(&pages[i], pages_per_big_pg);
+ 		}
+ 		nvmap_big_page_allocs += page_index;
+@@ -931,7 +932,7 @@
+ 	list_for_each_entry_safe(curr, next, &h->dmabuf_priv, list) {
+ 		curr->priv_release(curr->priv);
+ 		list_del(&curr->list);
+-		kzfree(curr);
++		kfree_sensitive(curr);
+ 	}
+ 
+ 	if (nvmap_handle_remove(nvmap_dev, h) != 0)
+--- /dev/null
++++ b/nvmap-page-at.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LAB_NVMAP_PAGE_AT_H
++#define LAB_NVMAP_PAGE_AT_H
++#include <linux/mm.h>
++/* Only for a caller-owned physically contiguous page-allocation interval. */
++static inline struct page *nvmap_page_at(struct page *base, unsigned long index)
++{
++	return pfn_to_page(page_to_pfn(base) + index);
++}
++#endif

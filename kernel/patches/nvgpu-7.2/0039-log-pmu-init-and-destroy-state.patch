@@ -1,0 +1,36 @@
+--- a/drivers/gpu/nvgpu/common/pmu/pmu.c
++++ b/drivers/gpu/nvgpu/common/pmu/pmu.c
+@@ -297,6 +297,12 @@ int nvgpu_init_pmu_support(struct gk20a *g)
+ 	int err = 0;
+ 
+ 	nvgpu_log_fn(g, " ");
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/* Diagnose the power-on after railgate. */
++	nvgpu_info(g, "pmu init: initialized=%d support_pmu=%d state=%u isr=%d",
++		   pmu->initialized, g->support_pmu, pmu->pmu_state,
++		   pmu->isr_enabled);
++#endif
+ 
+ 	if (pmu->initialized) {
+ 		return 0;
+@@ -441,6 +447,9 @@ static void pmu_setup_hw_enable_elpg(struct gk20a *g)
+ 	nvgpu_log_fn(g, " ");
+ 
+ 	pmu->initialized = true;
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	nvgpu_info(g, "pmu enable_elpg: initialized=1");
++#endif
+ 	nvgpu_pmu_state_change(g, PMU_STATE_STARTED, false);
+ 
+ 	if (nvgpu_is_enabled(g, NVGPU_PMU_ZBC_SAVE)) {
+@@ -559,6 +568,10 @@ int nvgpu_pmu_destroy(struct gk20a *g)
+ 	u32 i;
+ 
+ 	nvgpu_log_fn(g, " ");
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	nvgpu_info(g, "pmu destroy: initialized=%d support_pmu=%d state=%u",
++		   pmu->initialized, g->support_pmu, pmu->pmu_state);
++#endif
+ 
+ 	if (!g->support_pmu) {
+ 		return 0;

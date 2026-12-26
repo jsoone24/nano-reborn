@@ -1,0 +1,24 @@
+drm/tegra: nvhost: keep engine channel buffer mappings by default (BSP 0135 default Y)
+
+tegra_drm.nvhost_persist_engines is now Y by default, as R32 keeps these
+mappings for the life of the buffer; N restores per-job mappings.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -312,12 +312,13 @@ void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id);
+  * Y: relocations on an engine channel's own device use its persistent cache
+  * (entries dropped as for the camera channels: buffer freed by user space, last
+  * channel fd closed, client unregistered). N: per-job mappings. Read at each
+- * submit; entries made while Y stay until they are dropped.
++ * submit; entries made while Y stay until they are dropped. BSP 0137: default
++ * Y; N keeps the per-job mappings.
+  */
+-static bool nvhost_persist_engines;
++static bool nvhost_persist_engines = true;
+ module_param(nvhost_persist_engines, bool, 0644);
+ MODULE_PARM_DESC(nvhost_persist_engines,
+-		 "Keep VIC/NVENC/NVDEC/NVJPG relocation mappings for the buffer lifetime like VI/ISP (BSP 0135)");
++		 "Keep VIC/NVENC/NVDEC/NVJPG relocation mappings for the buffer lifetime like VI/ISP (BSP 0135, default Y since 0137)");
+ 
+ struct nvhost_persist_cache {
+ 	struct mutex lock;		/* list, count, entry creation */

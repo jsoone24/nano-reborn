@@ -1,0 +1,2 @@
+# Memory bandwidth share of the display and the camera, as a module (BSP 0199). The images load it before tegra_drm.
+CONFIG_TEGRA210_DISP_PTSA=m

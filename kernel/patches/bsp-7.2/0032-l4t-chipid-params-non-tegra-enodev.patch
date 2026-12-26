@@ -1,0 +1,64 @@
+--- a/drivers/soc/tegra/fuse/l4t-chipid-params.c
++++ b/drivers/soc/tegra/fuse/l4t-chipid-params.c
+@@ -4,10 +4,13 @@
+  * The nodes are those of the L4T file: tegra_chip_id, tegra_chip_rev and
+  * tegra_platform. Values use the L4T encodings: tegra_chip_rev is the L4T
+  * enum tegra_revision (which differs from the upstream enum), computed with
+- * the L4T tegra_init_revision() table for Tegra210.
++ * the L4T tegra_init_revision() table for Tegra210. On a non-Tegra machine
++ * (e.g. QEMU virt with the same kernel) every getter returns -ENODEV instead
++ * of reading the unmapped APB MISC block.
+  */
+ #include <linux/errno.h>
+ #include <linux/moduleparam.h>
++#include <soc/tegra/common.h>
+ #include <soc/tegra/fuse.h>
+ 
+ #undef MODULE_PARAM_PREFIX
+@@ -33,17 +36,24 @@
+ 
+ static int l4t_get_chip_id(char *val, const struct kernel_param *kp)
+ {
++	if (!soc_is_tegra())
++		return -ENODEV;	/* no APB MISC/fuse on other SoCs */
+ 	l4t_chip_id = (tegra_read_chipid() >> 8) & 0xff;
+ 	return param_get_uint(val, kp);
+ }
+ 
+ static int l4t_get_chip_rev(char *val, const struct kernel_param *kp)
+ {
+-	u32 id = tegra_read_chipid();
+-	u32 chipid = (id >> 8) & 0xff, major = (id >> 4) & 0xf;
+-	u32 minor = (id >> 16) & 0xf, subrev;
++	u32 id, chipid, major, minor, subrev;
+ 	int err;
+ 
++	if (!soc_is_tegra())
++		return -ENODEV;	/* no APB MISC/fuse on other SoCs */
++	id = tegra_read_chipid();
++	chipid = (id >> 8) & 0xff;
++	major = (id >> 4) & 0xf;
++	minor = (id >> 16) & 0xf;
++
+ 	l4t_chip_rev = L4T_REVISION_UNKNOWN;
+ 	if (major == 0) {
+ 		if (minor == 1)
+@@ -72,6 +82,8 @@
+ 
+ static int l4t_get_platform(char *val, const struct kernel_param *kp)
+ {
++	if (!soc_is_tegra())
++		return -ENODEV;	/* no APB MISC/fuse on other SoCs */
+ 	switch (tegra_get_platform()) {
+ 	case TEGRA_PLATFORM_SILICON:
+ 		l4t_platform = "silicon";
+@@ -108,6 +120,9 @@
+ 	u32 reg;
+ 	int err;
+ 
++	if (!soc_is_tegra())
++		return -ENODEV;	/* no APB MISC/fuse on other SoCs */
++
+ 	l4t_prod_mode = 0;
+ 	if (tegra_is_silicon()) {
+ 		err = tegra_fuse_readl(L4T_FUSE_PRODUCTION_MODE, &reg);

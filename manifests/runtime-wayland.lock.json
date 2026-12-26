@@ -1,0 +1,33 @@
+{
+  "layer": "wayland",
+  "provenance": "Versions, sizes and SHA-256 from Ubuntu's signed arm64 package indexes. The packages are unpacked, not installed.",
+  "packages": [
+    {
+      "package": "libwayland-client0",
+      "version": "1.22.0-2.1build1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/w/wayland/libwayland-client0_1.22.0-2.1build1_arm64.deb",
+      "filename": "libwayland-client0_1.22.0-2.1build1_arm64.deb",
+      "bytes": 25904,
+      "sha256": "f1d258e71fd42820cbc7ddd0cae3ae0b928e27b46e0b63877caa6affbe653752"
+    },
+    {
+      "package": "libwayland-server0",
+      "version": "1.22.0-2.1build1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/w/wayland/libwayland-server0_1.22.0-2.1build1_arm64.deb",
+      "filename": "libwayland-server0_1.22.0-2.1build1_arm64.deb",
+      "bytes": 34640,
+      "sha256": "2b6dec0d40070685f4ce346d20b064fc5e118a3149f30be88465251985b496ed"
+    },
+    {
+      "package": "libffi8",
+      "version": "3.4.6-1build1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libf/libffi/libffi8_3.4.6-1build1_arm64.deb",
+      "filename": "libffi8_3.4.6-1build1_arm64.deb",
+      "bytes": 22716,
+      "sha256": "a4d4607144bc599328a913d7312761fd8f4a650d67c7d5058f1f3667d771d37c"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+# Nano Reborn: 40-pin header and M.2 Key E pads (Jetson-IO definitions) and their tegra-gpio line offsets
+# (gpiochip "tegra-gpio", gpiochip1 on 7.2.8; gpiochip0 is the max77620 PMIC).  pin<TAB>pad<TAB>offset
+3	gen2_i2c_sda_pj3	75
+5	gen2_i2c_scl_pj2	74
+7	aud_mclk_pbb0	216
+8	uart2_tx_pg0	48
+10	uart2_rx_pg1	49
+11	uart2_rts_pg2	50
+12	dap4_sclk_pj7	79
+13	spi2_sck_pb6	14
+16	spi2_cs1_pdd0	232
+18	spi2_cs0_pb7	15
+19	spi1_mosi_pc0	16
+21	spi1_miso_pc1	17
+22	spi2_miso_pb5	13
+23	spi1_sck_pc2	18
+24	spi1_cs0_pc3	19
+26	spi1_cs1_pc4	20
+27	gen1_i2c_sda_pj0	72
+28	gen1_i2c_scl_pj1	73
+32	lcd_bl_pwm_pv0	168
+33	pe6	38
+35	dap4_fs_pj4	76
+36	uart2_cts_pg3	51
+37	spi2_mosi_pb4	12
+38	dap4_din_pj5	77
+40	dap4_dout_pj6	78
+m2ke-8	dmic2_dat_pe3	35
+m2ke-10	dmic1_clk_pe0	32
+m2ke-12	dmic1_dat_pe1	33
+m2ke-14	dmic2_clk_pe2	34

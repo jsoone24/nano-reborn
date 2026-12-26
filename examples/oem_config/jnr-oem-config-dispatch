@@ -1,0 +1,354 @@
+#!/bin/sh
+# Nano Reborn first-boot setup dispatcher.
+# Adapted from NVIDIA nvidia-l4t-oem-config 32.7.6 /etc/systemd/nv-oem-config.sh:
+#   SPDX-FileCopyrightText: Copyright (c) 2019-2021 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#   SPDX-License-Identifier: BSD-3-Clause (full text: /usr/share/doc/nano-reborn/oem-config/NOTICE)
+# Changes: the display check is the desktop's DRM connector check (tegra-drm HDMI), waited for up to 15 s;
+# nothing is isolated (a live system keeps every running unit: an earlier test image, the
+# isolate of graphical.target stopped GDM/gnome-initial-setup, Bluetooth, sound and the USB gadget and left a bare
+# login: on tty1 with no account); the text setup runs inside the console's own getty unit (jnr-oem-config-console)
+# and the GUI route is watched until an administrator exists (fallback: text setup on tty1, also when the
+# initial-setup session failed: GNOME then shows its "Oh no! Something has gone wrong"
+# screen while the session user still has processes); every route decision
+# and switch is a JNR_OEM_CONFIG kernel log line written before the systemctl call it announces; the GUI route holds
+# getty@tty1 (runtime mask) so that no start job of the tty1 getty can stop the running GDM (an earlier test
+# image: graphical.target pulled getty@tty1, its Conflicts= stopped GDM, tty1 took the setup) and
+# plymouth-quit (gdm.service Conflicts=plymouth-quit.service: an earlier test image: GDM restarted once, greeter c1
+# lost, see gui_hold_getty);
+# the graphical route is GNOME's first-boot wizard (gnome-initial-setup under GDM on Wayland) instead of
+# oem-config-gtk under X; the text route also serves the HDMI console (tty1) of an image without desktop
+# and takes a jnr-oem-config.port= override; the NVIDIA resizefs/swap/qspi-update/nvpmodel templates are
+# not loaded (plugins omitted or deferred, see NOTICE);
+# no nv-auto-config preseed mode; no USB device-mode start here (jnr-usb-device-mode.service, started by udev when the
+# UDC appears, provides ttyGS0); kernel console messages are lowered while the setup runs on a console that also
+# carries them.
+set -u
+D=/usr/lib/nano-reborn/oem-config
+CONF=/etc/nano-reborn/oem-config.conf
+PENDING=/var/lib/nano-reborn/oem-config.pending
+R=/run/nano-reborn
+SYSTEMCTL=/usr/bin/systemctl
+# Route lines are kernel log records at level 1 (alert): the console level is lowered to 2 below, so they reach
+# every console (HDMI tty0 and the serial console) while ordinary kernel messages stay off the setup screens.
+kmsg() { echo "<1>JNR_OEM_CONFIG $*" >> /dev/kmsg 2>/dev/null || true; }
+
+FORCE_TEXT=
+PORT_OVERRIDE=
+for x in $(cat /proc/cmdline); do
+	case $x in
+		jnr-oem-config=text) FORCE_TEXT=1 ;;
+		jnr-oem-config.port=*) PORT_OVERRIDE="${x#jnr-oem-config.port=}" ;;
+	esac
+done
+mkdir -p "$R"
+rm -f "$R/oem-config.route"
+# A forced text route holds GDM at once (the /run flag of the GDM guard drop-ins), before the debconf and connector
+# waits below: the udev hotplug start of jnr-gdm-launch came before this point on an earlier test image (the guard's
+# jnr-oem-config=text condition covers the start jobs before this dispatcher runs; a .port= override has only this flag).
+if [ -n "$FORCE_TEXT" ] || [ -n "$PORT_OVERRIDE" ]; then
+	: > "$R/oem-config.text"
+	if [ -n "$FORCE_TEXT" ]; then kmsg "route=text reason=text-forced action=hold-gdm"; else kmsg "route=text reason=port-override action=hold-gdm"; fi
+else
+	rm -f "$R/oem-config.text"
+fi
+
+# Wait for the process that holds the debconf database (stock behaviour), then load the answers.
+while fuser /var/cache/debconf/config.dat >/dev/null 2>&1; do sleep 1; done
+while fuser /var/cache/debconf/templates.dat >/dev/null 2>&1; do sleep 1; done
+debconf-set-selections "$D/jnr-oem-config.preseed" || true
+# The text setup's hostname question (netcfg) offers the edition's hostname instead of netcfg's "ubuntu"; unseen, so
+# it is still asked (ubiquity writes /etc/hostname from this answer).
+H="$(cat /etc/hostname 2>/dev/null || true)"
+if [ -n "$H" ]; then echo "d-i netcfg/get_hostname string $H" | debconf-set-selections -u || true; fi
+
+# Keep kernel messages from overwriting the setup screens (console=tty0 console=ttyS0); restored by -post.
+cat /proc/sys/kernel/printk > /run/jnr-oem-config.printk 2>/dev/null && echo 2 > /proc/sys/kernel/printk
+
+# The GUI route's hold of the tty1 getty (see gui_hold_getty); the flag names a runtime mask this setup made.
+HOLD="$R/oem-config.getty-hold"
+
+# Wait (up to 15 s) for tegra-drm to report its connectors.
+DISPLAY_CONNECTED=
+i=0
+while [ $i -lt 15 ] && ! ls /sys/class/drm/card0-*/status >/dev/null 2>&1; do
+	sleep 1; i=$((i + 1))
+done
+if [ -x /usr/libexec/jnr-desktop-display-connected ]; then
+	# desktop image: the GDM launcher's own connector check
+	/usr/libexec/jnr-desktop-display-connected && DISPLAY_CONNECTED=1
+else
+	# headless image: any DRM connector reporting "connected"
+	for s in /sys/class/drm/card*-*/status; do
+		[ "$(cat "$s" 2>/dev/null)" = connected ] && DISPLAY_CONNECTED=1
+	done
+fi
+
+gdm_active() {
+	case "$($SYSTEMCTL is-active gdm.service 2>/dev/null)" in
+		active|activating|reloading) return 0 ;;
+	esac
+	return 1
+}
+done_or_gone() {
+	"$D/jnr-oem-config-complete" >/dev/null 2>&1 || [ ! -e "$PENDING" ]
+}
+# The setup unit of a console: its own getty (the getty drop-in runs jnr-oem-config-console, which runs the text
+# setup there while the pending marker exists and the normal agetty afterwards; no second unit on the same tty).
+console_unit() {
+	case $1 in
+		tty[0-9]*) echo "getty@$1.service" ;;
+		*) echo "serial-getty@$1.service" ;;
+	esac
+}
+# The GUI route's hold of the tty1 getty: gdm.service Conflicts=getty@tty1.service, so a start job of getty@tty1 queues a
+# stop of the running GDM (and its gnome-initial-setup session). graphical.target -> multi-user.target -> getty.target
+# wants getty@tty1, and a start of graphical.target while GDM is already running has no GDM start job that would drop the
+# getty job (an earlier test image: GDM stopped at 55.9 s, getty@tty1 started and its
+# setup console took the route at 61.4 s). A masked unit gets no job at
+# all (the Wants= is dropped from the transaction), so GDM is never stopped and tty1 never takes over. The mask is
+# --runtime (/run, gone at the next boot); jnr-oem-config-complete lifts it right after its graphical.target start job
+# is queued, the switch to the text setup on tty1 lifts it before that getty is started.
+# plymouth-quit.service is held with it for the same reason: gdm.service Conflicts=plymouth-quit.service, and
+# multi-user.target Wants= plymouth-quit (inactive: GDM quits plymouth itself), so the graphical.target start queued a
+# plymouth-quit start job and with it a GDM stop job; jnr-gdm-launch.service (in the same transaction) then started GDM
+# again, whose Conflicts= turned the plymouth-quit start into a stop (an earlier test image: GDM inactive 55.70 s,
+# new PID at 56.03 s, greeter session c1 "never registered", the wizard ran in c2, plymouth-quit ExecMainStart 0;
+# reproduced with the same unit graph under systemd 255, and the runtime mask removes the GDM stop job).
+gui_hold_getty() {
+	: > "$HOLD"
+	kmsg "route=gui reason=$1 action=mask-runtime-getty@tty1.service,plymouth-quit.service"
+	$SYSTEMCTL mask --runtime getty@tty1.service plymouth-quit.service
+}
+gui_release_getty() {
+	[ -e "$HOLD" ] || return 0
+	kmsg "route=$(cat "$R/oem-config.route" 2>/dev/null) reason=$1 action=unmask-runtime-getty@tty1.service,plymouth-quit.service"
+	$SYSTEMCTL unmask --runtime getty@tty1.service plymouth-quit.service || true
+	rm -f "$HOLD"
+}
+# a hold left by an earlier run of this dispatcher in this boot
+gui_release_getty dispatcher-start
+# The HDMI text console after GDM (an earlier test image: HDMI stayed black after GDM was stopped, also on tty2; the
+# DRM fbdev client gets the scanout back only at the last close of the DRM device, and a text VT switch does not commit
+# it again): end the initial-setup session (by user and exact unit, stop bounded to 20 s), wait at most 15 s until no
+# process holds the DRM nodes, then switch to tty1, toggle tty1 KD_GRAPHICS -> KD_TEXT (the fbcon unblank of that mode
+# switch forces the fbdev commit even past a DRM master: FB_ACTIVATE_KD_TEXT) and rebind the framebuffer console. Each
+# step is logged before it runs, with the VT modes of tty1/tty2 before and after it; a failed step is logged and the
+# switch goes on. drm.debug is 0x14 (KMS|ATOMIC) around these steps (commit errors in the kernel log) and restored.
+drm_holders() {
+	for p in $(fuser /dev/dri/card0 /dev/dri/renderD128 2>/dev/null); do
+		printf '%s:%s ' "$p" "$(cat "/proc/$p/comm" 2>/dev/null)"
+	done
+}
+vt_modes() {
+	printf 'tty1=%s tty2=%s' "$(kbdinfo -C /dev/tty1 getmode 2>/dev/null || echo unknown)" "$(kbdinfo -C /dev/tty2 getmode 2>/dev/null || echo unknown)"
+}
+# DRM clients (master flag) and the atomic state (debugfs; "unavailable" without it), each its own record: the CRTC
+# lines (enable/active) first, then the plane lines, so that the cut at 900 bytes never drops the CRTC state
+drm_clients() {
+	c=
+	for f in /sys/kernel/debug/dri/*/clients; do
+		[ -r "$f" ] && c="$c$(awk 'NR > 1 {printf "%s:%s:m=%s ", $1, $2, $4}' "$f" 2>/dev/null)"
+	done
+	printf '%s' "${c:-unavailable}"
+}
+drm_state() {
+	st=
+	for f in /sys/kernel/debug/dri/*/state; do
+		[ -r "$f" ] && st="$st$(awk -v want="$1" '/^[^[:space:]]/ {cur = $0 ~ "^" want "\\[" } cur {printf "%s ", $0}' "$f" 2>/dev/null | tr -s ' \t' ' ')"
+	done
+	printf '%s' "${st:-unavailable}"
+}
+console_state() {
+	x="console-state at=$1 fgconsole=$(fgconsole 2>/dev/null) $(vt_modes) hdmi=$(cat /sys/class/drm/card0-HDMI-A-1/enabled 2>/dev/null)/$(cat /sys/class/drm/card0-HDMI-A-1/dpms 2>/dev/null)"
+	x="$x drm-holders=[$(drm_holders)] sessions=[$(loginctl list-sessions --no-legend 2>/dev/null | awk '{printf "%s:%s ", $1, $3}')]"
+	kmsg "$(printf '%s' "$x" | cut -c1-900)"
+	kmsg "$(printf 'console-drm at=%s drm-clients=[%s]' "$1" "$(drm_clients)" | cut -c1-900)"
+	kmsg "$(printf 'console-crtc at=%s drm-state=[%s]' "$1" "$(drm_state crtc)" | cut -c1-900)"
+	kmsg "$(printf 'console-planes at=%s drm-state=[%s]' "$1" "$(drm_state plane)" | cut -c1-900)"
+}
+step_log() { kmsg "route=text:tty1 reason=$1 step=$2 $(vt_modes)"; }
+restore_console() {
+	console_state gdm-stopped
+	kmsg "route=text:tty1 reason=$1 action=terminate-user-gnome-initial-setup"
+	loginctl terminate-user gnome-initial-setup 2>/dev/null || kmsg "route=text:tty1 reason=$1 step=terminate-user result=failed"
+	u="$(id -u gnome-initial-setup 2>/dev/null)"
+	if [ -n "$u" ]; then
+		kmsg "route=text:tty1 reason=$1 action=stop-user@$u.service"
+		timeout 20 $SYSTEMCTL stop "user@$u.service" || kmsg "route=text:tty1 reason=$1 step=stop-user@$u.service result=failed-or-timeout"
+	fi
+	i=0
+	while [ $i -lt 15 ] && [ -n "$(drm_holders)" ]; do sleep 1; i=$((i + 1)); done
+	h="$(drm_holders)"
+	[ -z "$h" ] || kmsg "route=text:tty1 reason=$1 step=wait-drm-free result=holders-remain after=${i}s holders=[$h]"
+	console_state drm-wait-ended
+	dbg="$(cat /sys/module/drm/parameters/debug 2>/dev/null)"
+	[ -z "$dbg" ] || echo 0x14 > /sys/module/drm/parameters/debug 2>/dev/null || dbg=
+	kmsg "route=text:tty1 reason=$1 action=chvt-1 drm-debug=${dbg:-unchanged}"
+	chvt 1 2>/dev/null || kmsg "route=text:tty1 reason=$1 step=chvt-1 result=failed"
+	step_log "$1" chvt-1-done
+	kmsg "route=text:tty1 reason=$1 action=kd-toggle-tty1"
+	python3 -c 'import fcntl, os, sys
+f = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+fcntl.ioctl(f, 0x4B3A, 1)   # KDSETMODE KD_GRAPHICS
+fcntl.ioctl(f, 0x4B3A, 0)   # KDSETMODE KD_TEXT
+' /dev/tty1 2>/dev/null || kmsg "route=text:tty1 reason=$1 step=kd-toggle-tty1 result=failed"
+	step_log "$1" kd-toggle-tty1-done
+	for v in /sys/class/vtconsole/vtcon*; do
+		case "$(cat "$v/name" 2>/dev/null)" in
+			*"frame buffer"*)
+				kmsg "route=text:tty1 reason=$1 action=rebind-${v##*/}"
+				{ echo 0 > "$v/bind" && echo 1 > "$v/bind"; } 2>/dev/null || kmsg "route=text:tty1 reason=$1 step=rebind-${v##*/} result=failed"
+				step_log "$1" "rebind-${v##*/}-done"
+				;;
+		esac
+	done
+	[ -z "$dbg" ] || echo "$dbg" > /sys/module/drm/parameters/debug 2>/dev/null || kmsg "route=text:tty1 reason=$1 step=drm-debug-restore result=failed"
+	console_state restored
+}
+# Text route on PORT: the route file names the setup console, the /run flag holds GDM (gdm.service Conflicts=getty@tty1).
+start_text() {
+	prev="$(cat "$R/oem-config.route" 2>/dev/null)"
+	echo "text:$1" > "$R/oem-config.route"
+	: > "$R/oem-config.text"
+	gdm_was=
+	if [ "$1" = tty1 ] && gdm_active; then
+		# the stop of GDM queues a getty@tty1 start (50-jnr-getty-fallback ExecStopPost): hold that getty until the console
+		# is restored (the GUI route already holds it), released by gui_release_getty below
+		if [ ! -e "$HOLD" ]; then
+			: > "$HOLD"
+			kmsg "route=text:tty1 reason=$2 action=mask-runtime-getty@tty1.service,plymouth-quit.service"
+			$SYSTEMCTL mask --runtime getty@tty1.service plymouth-quit.service || kmsg "route=text:tty1 reason=$2 step=mask-getty result=failed"
+		fi
+		kmsg "route=text:tty1 reason=$2 action=stop-gdm.service"
+		timeout 30 $SYSTEMCTL stop gdm.service || kmsg "route=text:tty1 reason=$2 step=stop-gdm.service result=failed-or-timeout"
+		gdm_was=1
+	fi
+	# GDM or its initial-setup session had the display (GDM stopped now, or the GUI route's watchdog): give the HDMI
+	# console its scanout back before the tty1 getty starts
+	if [ "$1" = tty1 ] && { [ -n "$gdm_was" ] || [ "$prev" = gui ]; }; then restore_console "$2"; fi
+	# GDM is down now: the tty1 getty may start (GUI watchdog switch)
+	[ "$1" = tty1 ] && gui_release_getty "$2"
+	kmsg "route=text:$1 reason=$2 action=start-$(console_unit "$1")"
+	$SYSTEMCTL --no-block start "$(console_unit "$1")" || true
+}
+# The setup outcome decides (an administrator exists and the setup state has ended), never a start job's result.
+wait_done() {
+	while ! done_or_gone; do sleep 3; done
+	exit 0
+}
+
+# Graphical route (desktop image, display connected): GNOME's own first-boot wizard. GDM finds no user account
+# and starts gnome-initial-setup on Wayland, which creates the administrator; jnr-oem-config-complete (also run by
+# its .path unit) then ends the setup state. A running GDM (started early by the launcher) is kept as it is.
+if [ -z "$FORCE_TEXT" ] && [ -z "$PORT_OVERRIDE" ] && [ -n "$DISPLAY_CONNECTED" ] \
+   && [ -x /usr/libexec/gnome-initial-setup ] && [ -e /etc/systemd/system/jnr-gdm-launch.service ] && [ ! -e /etc/jnr-desktop/disabled ]; then
+	echo gui > "$R/oem-config.route"
+	kmsg "Please complete system configuration setup on the HDMI display to proceed..."
+	# GDM owns tty1 for the whole GUI route: hold the tty1 getty before anything is started (gui_hold_getty)
+	HELD=
+	gui_hold_getty gdm-owns-tty1 && HELD=1
+	if gdm_active; then
+		kmsg "route=gui reason=display-connected action=keep-running-gdm.service"
+	else
+		kmsg "route=gui reason=display-connected action=start-gdm.service"
+		timeout 120 $SYSTEMCTL start gdm.service || true
+	fi
+	# The rest of the system (network, time sync, ...) as on every later boot; graphical.target is started, not
+	# isolated, and only while the tty1 getty is held: its getty.target Wants= getty@tty1 then adds no job, so the running
+	# GDM is not stopped. Without the hold graphical.target waits for the completion (which holds the getty itself).
+	if gdm_active && [ -z "$HELD" ]; then
+		kmsg "route=gui reason=getty-hold-failed action=defer-graphical.target"
+	elif gdm_active; then
+		kmsg "route=gui reason=gdm-running action=start-graphical.target"
+		$SYSTEMCTL --no-block start graphical.target || true
+	fi
+	# Watchdog (no administrator yet) -> the text setup on the HDMI console (tty1) when:
+	#   GDM is not running for 10 s (gdm-not-running);
+	#   GNOME's failure screen runs in the initial-setup session for 10 s (session-failed): gnome-session 46 starts
+	#   gnome-session-failed.service (ExecStart=/usr/libexec/gnome-session-failed --allow-logout, "Oh no! Something has gone
+	#   wrong.") from OnFailure= of gnome-session@.target when a required component fails; the session's shell stays up
+	#   (so a check for any process of the session user would not notice the failure);
+	#   no process of the session user for 30 s after one was seen (initial-setup-session-ended);
+	#   the wizard itself (exe /usr/libexec/gnome-initial-setup; the -wrapper execs it) absent for 30 s after it was seen
+	#   (gis-app-absent), or never seen within 180 s (initial-setup-not-started without any session process, else
+	#   gis-app-not-started). The wizard runs until the account exists; the completion then ends the watch.
+	# One pgrep per poll; the processes are told apart by /proc/PID/exe (comm is cut to 15 characters).
+	down=0; seen=; gone=0; appseen=; appgone=0; failed=0; t=0
+	while ! done_or_gone; do
+		r="$(cat "$R/oem-config.route" 2>/dev/null)"
+		if [ "$r" != gui ]; then
+			# a console took the setup (getty@tty1 started after GDM stopped, jnr-oem-config-console)
+			kmsg "route=$r reason=console-took-over action=wait"
+			wait_done
+		fi
+		if gdm_active; then down=0; else down=$((down + 2)); fi
+		sess=; app=; whale=
+		for p in $(pgrep -u gnome-initial-setup 2>/dev/null); do
+			sess=1
+			case "$(readlink "/proc/$p/exe" 2>/dev/null)" in
+				/usr/libexec/gnome-initial-setup|"/usr/libexec/gnome-initial-setup (deleted)") app=1 ;;
+				/usr/libexec/gnome-session-failed|"/usr/libexec/gnome-session-failed (deleted)") whale=1 ;;
+			esac
+		done
+		if [ -n "$sess" ]; then seen=1; gone=0
+		elif [ -n "$seen" ]; then gone=$((gone + 2)); fi
+		if [ -n "$app" ]; then appseen=1; appgone=0
+		elif [ -n "$appseen" ]; then appgone=$((appgone + 2)); fi
+		if [ -n "$whale" ]; then failed=$((failed + 2)); else failed=0; fi
+		t=$((t + 2))
+		why=
+		if [ $down -ge 10 ]; then why=gdm-not-running
+		elif [ $failed -ge 10 ]; then why=session-failed
+		elif [ -n "$seen" ] && [ $gone -ge 30 ]; then why=initial-setup-session-ended
+		elif [ -n "$appseen" ] && [ $appgone -ge 30 ]; then why=gis-app-absent
+		elif [ -z "$appseen" ] && [ $t -ge 180 ]; then
+			if [ -n "$seen" ]; then why=gis-app-not-started; else why=initial-setup-not-started; fi
+		fi
+		if [ -n "$why" ]; then
+			done_or_gone && exit 0
+			kmsg "switch from=gui to=text:tty1 reason=$why"
+			start_text tty1 "$why"
+			wait_done
+		fi
+		sleep 2
+	done
+	exit 0
+fi
+
+# Text route (oem-config debconf frontend): an explicit jnr-oem-config.port=, else the HDMI console (tty1) when
+# a display is connected, else the USB serial gadget (ttyGS0, waited for 5 s), else the debug UART ttyS0.
+if [ -n "$PORT_OVERRIDE" ]; then
+	UART_PORT="$PORT_OVERRIDE"; WHY=port-override
+elif [ -n "$DISPLAY_CONNECTED" ]; then
+	UART_PORT=tty1; WHY=display-connected
+	[ -n "$FORCE_TEXT" ] && WHY=text-forced
+else
+	WHY=no-display
+	UART_PORT="$(grep '^jnr-oem-config-uart-port=' "$CONF" 2>/dev/null | cut -d '=' -f 2)"
+	if [ -n "$UART_PORT" ]; then
+		i=1
+		while [ ! -e "/dev/$UART_PORT" ]; do
+			if [ $i -ge 5 ]; then
+				WHY="no-display-$UART_PORT-absent"; UART_PORT=ttyS0
+				break
+			fi
+			sleep 1; i=$((i + 1))
+		done
+	else
+		UART_PORT=ttyS0
+	fi
+fi
+if [ ! -e "/dev/$UART_PORT" ]; then
+	kmsg "route=none reason=no-console action=none: No display and no serial port found to configure the system (tried /dev/$UART_PORT)!"
+	# a missing .port= console does not hold GDM for the whole boot (only jnr-oem-config=text does)
+	[ -n "$FORCE_TEXT" ] || rm -f "$R/oem-config.text"
+	exit 1
+fi
+case $UART_PORT in
+	ttyGS*) hint="the USB device-mode serial port (/dev/ttyACMx on the host)" ;;
+	tty[0-9]*) hint="the HDMI console (keyboard)" ;;
+	*) hint="the serial console /dev/$UART_PORT (115200 8N1; /dev/ttyUSBx on the host adapter)" ;;
+esac
+kmsg "Please complete system configuration setup on $hint"
+start_text "$UART_PORT" "$WHY"
+wait_done

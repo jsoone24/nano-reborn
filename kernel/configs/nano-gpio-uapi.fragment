@@ -1,0 +1,6 @@
+# GPIO userspace ABIs as in Ubuntu kernels: libgpiod 1.6 on Noble needs the v1 character-device uAPI;
+# Jetson.GPIO (stock JetPack) and many 40-pin tutorials use /sys/class/gpio.
+# GPIO_SYSFS is only selectable with EXPERT (Ubuntu kernels set CONFIG_EXPERT=y as well).
+CONFIG_EXPERT=y
+CONFIG_GPIO_CDEV_V1=y
+CONFIG_GPIO_SYSFS=y

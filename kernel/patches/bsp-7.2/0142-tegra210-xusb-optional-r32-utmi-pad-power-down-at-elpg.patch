@@ -1,0 +1,78 @@
+phy: tegra: xusb: tegra210: optional R32 UTMI pad power-down at ELPG (default off)
+
+L4T R32 xhci-tegra tegra_xhci_enter_elpg() (kernel-4.9
+drivers/usb/host/xhci-tegra.c, the USB2 loop before phy_power_off())
+calls tegra_phy_xusb_utmi_pad_power_down() for every host-mode USB2 PHY.
+On T210 that is tegra210_utmi_pad_power_down() (kernel-4.9
+drivers/phy/tegra/xusb-tegra210.c), which sets USB2_OTG_PD in
+OTG_PADX_CTL_0 and USB2_OTG_PD_DR in OTG_PADX_CTL_1 before the bias pad
+goes down. In SC7 the line is then held only by the PMC sleepwalk
+(FSLS/PCTRL/TCTRL_USE_PMC).
+
+Upstream T210 has no utmi_pad_power_on/down ops (T186 has them), so
+tegra_phy_xusb_utmi_pad_power_down() is a no-op, and
+tegra210_usb2_phy_power_off() only sets USB2_BIAS_PAD_CTL0_PD once the last
+port is off. The port pad drivers and receivers stay powered through ELPG and
+SC7. That is the only register-level difference found between the R32 and
+upstream SC7 USB wake paths (the sleepwalk programming in
+tegra210_pmc_utmi_enable_phy_sleepwalk() matches R32
+tegra_pmc_utmi_phy_enable_sleepwalk() step by step), and it is a candidate for
+"USB keyboard does not wake SC7".
+
+Add t210_elpg_utmi_pd (default false). When set, power_off sets PD and
+PD_DR on the lane's pad for host-mode ports, before the shared bias pad
+handling. tegra210_usb2_phy_power_on() already clears PD, PD2, PD_ZI and
+PD_DR, so the pad comes back on the normal resume path. The parameter is
+read at each power_off, so one kernel can test both settings. It also
+applies to runtime ELPG, which uses the same power_off.
+
+--- a/drivers/phy/tegra/xusb-tegra210.c
++++ b/drivers/phy/tegra/xusb-tegra210.c
+@@ -2121,6 +2121,24 @@ out:
+ 	return err;
+ }
+ 
++/*
++ * R32 parity test aid (BSP 0142, default off). L4T R32 xhci-tegra
++ * tegra_xhci_enter_elpg() calls tegra_phy_xusb_utmi_pad_power_down() on every
++ * host-mode USB2 PHY right before phy_power_off(); for T210 that is kernel-4.9
++ * xusb-tegra210.c tegra210_utmi_pad_power_down(), which sets USB2_OTG_PD and
++ * USB2_OTG_PD_DR of the port's pad, so in SC7 the UTMIP line state is held only
++ * by the PMC sleepwalk (FSLS/PCTRL/TCTRL_USE_PMC). Upstream T210 has no
++ * utmi_pad_power_down op, and power_off here only powers down the shared bias
++ * pad, leaving the port pad drivers and receivers on through ELPG and SC7.
++ * Setting this parameter makes power_off set PD and PD_DR on host-mode ports as
++ * R32 does; power_on already clears both, so the pad comes back on the normal
++ * resume path.
++ */
++static bool t210_elpg_utmi_pd;
++module_param(t210_elpg_utmi_pd, bool, 0644);
++MODULE_PARM_DESC(t210_elpg_utmi_pd,
++		 "T210: power down host-mode UTMI pads (PD, PD_DR) at USB2 PHY power off, like L4T R32 ELPG (default false)");
++
+ static int tegra210_usb2_phy_power_off(struct phy *phy)
+ {
+ 	struct tegra_xusb_lane *lane = phy_get_drvdata(phy);
+@@ -2164,6 +2182,22 @@ static int tegra210_usb2_phy_power_off(struct phy *phy)
+ 		padctl_writel(padctl, value, XUSB_PADCTL_SS_PORT_MAP);
+ 	}
+ 
++	if (READ_ONCE(t210_elpg_utmi_pd) && port->mode == USB_DR_MODE_HOST) {
++		value = padctl_readl(padctl,
++				     XUSB_PADCTL_USB2_OTG_PADX_CTL0(lane->index));
++		value |= XUSB_PADCTL_USB2_OTG_PAD_CTL0_PD;
++		padctl_writel(padctl, value,
++			      XUSB_PADCTL_USB2_OTG_PADX_CTL0(lane->index));
++
++		value = padctl_readl(padctl,
++				     XUSB_PADCTL_USB2_OTG_PADX_CTL1(lane->index));
++		value |= XUSB_PADCTL_USB2_OTG_PAD_CTL1_PD_DR;
++		padctl_writel(padctl, value,
++			      XUSB_PADCTL_USB2_OTG_PADX_CTL1(lane->index));
++
++		dev_dbg(&phy->dev, "UTMI pad %u powered down\n", lane->index);
++	}
++
+ 	if (WARN_ON(pad->enable == 0))
+ 		goto out;
+ 

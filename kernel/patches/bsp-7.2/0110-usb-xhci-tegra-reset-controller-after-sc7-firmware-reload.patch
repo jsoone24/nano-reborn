@@ -1,0 +1,84 @@
+usb: xhci-tegra: reset the controller after SC7 reloaded the firmware
+
+Tegra210 SC7 powers off the XUSB partitions. tegra_xusb_exit_elpg()
+reloads the falcon firmware (CSB ILOAD_BASE_LO reads 0) and then calls
+xhci_resume(xhci, false, ...), i.e. it asks the freshly booted firmware
+to restore the internal state saved by CSS before suspend (CRS). The
+kernel then keeps using its rings and contexts as if nothing happened.
+
+Pass power_lost = true when the firmware had to be reloaded on a system
+resume. xhci_resume() then halts and resets the controller, rebuilds the
+command/event rings and frees all virtual devices, and tells the USB
+core that both root hubs lost power, which is what the hardware state
+actually is. Runtime ELPG exit and resumes that found the firmware still
+loaded (s2idle, pm_test) are unchanged. The module parameter
+xhci_tegra.sc7_reset (0644, default Y) gives the old behaviour back.
+A dev_info line names the path taken on every system resume.
+
+The cmdline-only equivalent for a quick test is xhci_hcd.quirks=0x80
+(XHCI_RESET_ON_RESUME), which also resets on runtime resume and keeps
+the controller runtime-active while devices are attached.
+
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -34,6 +34,19 @@
+ 
+ #include "xhci.h"
+ 
++/*
++ * Tegra210 SC7 switches off the XUSB host/SS partitions, so the falcon firmware
++ * is loaded afresh on resume, yet the driver asked xhci_resume() to restore the
++ * saved xHCI state (CRS) on top of it. When the firmware had to be reloaded
++ * during system resume, do not trust the restored state: reset the controller
++ * (power_lost), so the command/event rings and device contexts are rebuilt and
++ * the USB core reset-resumes or re-enumerates every device. sc7_reset=0
++ * restores the upstream behaviour for A/B tests.
++ */
++static bool sc7_reset = true;
++module_param(sc7_reset, bool, 0644);
++MODULE_PARM_DESC(sc7_reset, "Reset the xHCI after a system resume that reloaded the XUSB firmware (default: Y)");
++
+ #define TEGRA_XHCI_SS_HIGH_SPEED 120000000
+ #define TEGRA_XHCI_SS_LOW_SPEED   12000000
+ 
+@@ -2311,6 +2324,7 @@ static int tegra_xusb_exit_elpg(struct tegra_xusb *tegra, bool is_auto_resume)
+ 	struct xhci_hcd *xhci = hcd_to_xhci(tegra->hcd);
+ 	struct device *dev = tegra->dev;
+ 	bool wakeup = is_auto_resume ? true : device_may_wakeup(dev);
++	bool fw_lost = false, power_lost = false;
+ 	unsigned int i;
+ 	u32 usbcmd;
+ 	int err;
+@@ -2346,12 +2360,23 @@ static int tegra_xusb_exit_elpg(struct tegra_xusb *tegra, bool is_auto_resume)
+ 	tegra_xusb_config(tegra);
+ 	tegra_xusb_restore_context(tegra);
+ 
++	/* Same test as tegra_xusb_load_firmware_rom(): no ILOAD base = reload. */
++	if (tegra->soc->firmware)
++		fw_lost = csb_readl(tegra, XUSB_CSB_MP_ILOAD_BASE_LO) == 0;
++
+ 	err = tegra_xusb_load_firmware(tegra);
+ 	if (err < 0) {
+ 		dev_err(tegra->dev, "failed to load firmware: %d\n", err);
+ 		goto disable_phy;
+ 	}
+ 
++	if (!is_auto_resume && tegra->suspended) {
++		power_lost = fw_lost && sc7_reset;
++		dev_info(dev, "system resume: firmware %s, %s\n",
++			 fw_lost ? "reloaded" : "retained",
++			 power_lost ? "resetting xHCI" : "restoring xHCI state");
++	}
++
+ 	err = __tegra_xusb_enable_firmware_messages(tegra);
+ 	if (err < 0) {
+ 		dev_err(tegra->dev, "failed to enable messages: %d\n", err);
+@@ -2361,7 +2386,7 @@ static int tegra_xusb_exit_elpg(struct tegra_xusb *tegra, bool is_auto_resume)
+ 	if (wakeup)
+ 		tegra_xhci_disable_phy_sleepwalk(tegra);
+ 
+-	err = xhci_resume(xhci, false, is_auto_resume);
++	err = xhci_resume(xhci, power_lost, is_auto_resume);
+ 	if (err < 0) {
+ 		dev_err(tegra->dev, "failed to resume XHCI: %d\n", err);
+ 		goto disable_phy;

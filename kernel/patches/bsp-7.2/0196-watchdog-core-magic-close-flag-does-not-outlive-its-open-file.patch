@@ -1,0 +1,45 @@
+watchdog: core: a magic close character does not outlive its open file
+
+_WDOG_ALLOW_RELEASE is set by a 'V' written to the device and cleared
+only by the next write or by watchdog_release() of an *active* watchdog.
+When the 'V' is written while the watchdog is stopped, the release takes
+the inactive branch and the flag stays set. The next opener inherits it:
+its plain close (no 'V') then stops the watchdog silently instead of
+printing "watchdog did not stop!" and leaving it armed.
+
+systemd 255 (Ubuntu 24.04) hits this on every daemon-reexec: the old PID 1
+closes the device with watchdog_close(true), i.e.
+WDIOC_SETOPTIONS(WDIOS_DISABLECARD) and then a 'V', so the release finds the
+watchdog stopped. The new PID 1 opens it again and pings it by ioctl only.
+
+Clear the flag when the device is opened and at the end of every release, so a
+magic character applies only to the close of the open file it was written to.
+A normal magic close (write 'V', then close the same file while the watchdog
+runs) still stops the watchdog: the flag is tested before it is cleared.
+
+--- a/drivers/watchdog/watchdog_dev.c
++++ b/drivers/watchdog/watchdog_dev.c
+@@ -874,6 +874,13 @@
+ 	if (test_and_set_bit(_WDOG_DEV_OPEN, &wd_data->status))
+ 		return -EBUSY;
+ 
++	/*
++	 * A magic character applies only to the close of the open file it
++	 * was written to. Drop one left over from an earlier open whose
++	 * close found the watchdog already stopped.
++	 */
++	clear_bit(_WDOG_ALLOW_RELEASE, &wd_data->status);
++
+ 	wdd = wd_data->wdd;
+ 
+ 	/*
+@@ -958,6 +965,9 @@
+ 		 !(wdd->info->options & WDIOF_MAGICCLOSE))
+ 		err = watchdog_stop(wdd);
+ 
++	/* the magic character never outlives this open file */
++	clear_bit(_WDOG_ALLOW_RELEASE, &wd_data->status);
++
+ 	/* If the watchdog was not stopped, send a keepalive ping */
+ 	if (err < 0) {
+ 		pr_crit("watchdog%d: watchdog did not stop!\n", wdd->id);

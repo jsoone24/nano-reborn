@@ -1,0 +1,85 @@
+arm64: dts: tegra210-p3450: 40-pin header I2C and stock I2C bus numbers
+
+Stock L4T R32 enables both (400 kHz and 100 kHz) and numbers the buses with
+aliases i2c0..i2c6 (header buses 0 and 1, INA3221 on 6-0040, CAM0 mux channel
+7).
+
+- tegra210-p3450-0000-nvgpu.dts: enable both controllers with the stock clock
+  frequencies and add the stock aliases i2c0..i2c7, so "i2cdetect -y -r 1"
+  probes pins 3/5 as on stock and the IMX219 is "imx219 7-0010" in the default
+  DTB too (it was dynamically numbered 5-0010).
+- tegra210-p3450-0000-nvgpu-argus.dts: drop its own aliases (the 7.2.8
+  numbering of DT 0021) so it inherits the stock set; the devname
+  "imx219 7-0010" is unchanged. The DPAUX DDC bus loses its alias and is
+  numbered dynamically.
+
+Pin functions come from the boot-time pinmux (BCT) or Jetson-IO, as on stock.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
+@@ -13,8 +13,9 @@
+  *   (3264x2464, 3264x1848, 1920x1080, 1640x1232, 1280x720), with the stock
+  *   gain/exposure limits.
+  * - the lens node (lens_imx219@RBPCV2).
+- * - I2C aliases that keep the 7.2.8 bus numbers and number the CAM0 mux channel
+- *   7, so the sensor subdev is "imx219 7-0010" as the stock devname expects.
++ * - the stock I2C bus numbers of tegra210-p3450-0000-nvgpu.dts (BSP 0132), with
++ *   the CAM0 mux channel as bus 7, so the sensor subdev is "imx219 7-0010" as
++ *   the stock devname expects.
+  * - both ISP units (BSP 0086 /dev/nvhost-isp, /dev/nvhost-isp.1) with the R32
+  *   partitions: ISPA in VENC (R32 pd_venc clocks/resets), ISPB in VE2.
+  *   Alternative DTB; the default DTB and the raw /dev/video0 path are not
+@@ -23,15 +24,6 @@
+ #include "tegra210-p3450-0000-nvgpu.dts"
+ 
+ / {
+-	aliases {
+-		i2c0 = "/i2c@7000c500";
+-		i2c1 = "/i2c@7000d000";
+-		i2c2 = "/host1x@50000000/i2c@546c0000";
+-		i2c3 = "/i2c@7000c700";
+-		i2c4 = "/host1x@50000000/dpaux@545c0000/i2c-bus";
+-		i2c7 = "/cam_i2cmux/i2c@0";
+-	};
+-
+ 	lens_imx219@RBPCV2 {
+ 		min_focus_distance = "0.0";
+ 		hyper_focal = "0.0";
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -521,3 +521,35 @@
+ 		};
+ 	};
+ };
++
++/*
++ * 40-pin header I2C as on stock L4T R32 (tegra210-porg-p3448-common.dtsi):
++ * I2C1/GEN1 (header pins 27/28) at 400 kHz and I2C2/GEN2 (header pins 3/5) at
++ * 100 kHz, with the stock bus numbers (aliases i2c0..i2c7), so "i2cdetect -y -r
++ * 1" probes pins 3/5 and "-r 0" pins 27/28 as on stock. The CAM0 mux channel is
++ * bus 7 ("imx219 7-0010", the stock devname) and the INA3221 is on bus 6
++ * (6-0040) as on stock. Pin functions come from the boot-time pinmux (BCT) or
++ * Jetson-IO, as on stock.
++ */
++/ {
++	aliases {
++		i2c0 = &{/i2c@7000c000};
++		i2c1 = &{/i2c@7000c400};
++		i2c2 = &{/i2c@7000c500};
++		i2c3 = &{/i2c@7000c700};
++		i2c4 = &{/i2c@7000d000};
++		i2c5 = &{/i2c@7000d100};
++		i2c6 = &{/host1x@50000000/i2c@546c0000};
++		i2c7 = &{/cam_i2cmux/i2c@0};
++	};
++};
++
++&{/i2c@7000c000} {
++	status = "okay";
++	clock-frequency = <400000>;
++};
++
++&{/i2c@7000c400} {
++	status = "okay";
++	clock-frequency = <100000>;
++};

@@ -1,0 +1,206 @@
+nvgpu 0059: GMMU big pages and compression under SMMU translation, with a DMA
+alignment guard and qualification counters.
+
+With tegra_smmu.translate=gpu (BSP 0075) the GPU sits in an IOMMU DMA domain,
+nvgpu_iommuable() is true and 0048 keeps big pages on, as stock T210 did.
+This patch:
+
+- nvgpu.translated_bigpages (default 1, boot/modprobe parameter): 0 keeps
+  translation but small pages only, so one kernel separates "translation" from
+  "translation + big pages". No effect without translation.
+- Guard in nvgpu_vm_map(): a big-page mapping needs a big-page-aligned DMA
+  address. Fixed-offset maps take the page size of their VA area without
+  checking the buffer. Such a fixed map is now refused (-EINVAL, counted,
+  warned); any other misaligned big-page choice is demoted to small pages.
+  Upstream iommu-dma aligns an IOVA to the power-of-two size of its
+  allocation, not to the 128 KiB that stock L4T's gpu_as (alignment =
+  <0x20000>) gave, so small buffers can be misaligned.
+- debugfs gpu.0/disable_bigpage refuses to enable big pages without IOMMU
+  translation (keeps the 0048 invariant).
+- debugfs gpu.0/mm_translation: iommuable, big page state, comptag capacity
+  and use, and counters for big-page maps, refused/demoted big-page maps,
+  compressible maps and compressible kinds demoted for page size.
+
+Identity-mapped GPU (default): behaviour unchanged except the debugfs
+hardening and the new read-only file.
+
+--- a/drivers/gpu/nvgpu/common/mm/vm.c
++++ b/drivers/gpu/nvgpu/common/mm/vm.c
+@@ -906,6 +906,29 @@ struct nvgpu_mapped_buf *nvgpu_vm_map(struct vm_gk20a *vm,
+ 		binfo.pgsz_idx = nvgpu_vm_get_pte_size(vm, map_addr,
+ 						min_t(u64, binfo.size, align));
+ 	}
++
++	/*
++	 * A big PTE maps one big-page-sized, big-page-aligned range of the
++	 * buffer's DMA address space (the IOVA when translated). A fixed-offset
++	 * map takes the page size of its VA area without looking at the buffer,
++	 * so a DMA address that is not big-page aligned would put unrelated
++	 * memory (or other IOVA mappings) under the buffer's VA. With physical
++	 * addresses 0048 turns big pages off. Refuse such fixed maps; demote
++	 * any other case to small pages.
++	 */
++	if (binfo.pgsz_idx == GMMU_PAGE_SIZE_BIG &&
++	    align < vm->gmmu_page_sizes[GMMU_PAGE_SIZE_BIG]) {
++		if (flags & NVGPU_VM_MAP_FIXED_OFFSET) {
++			nvgpu_atomic_inc(&g->mm.bigpage_refused);
++			nvgpu_warn(g, "fixed big-page map at 0x%llx refused: DMA address alignment 0x%llx < big page 0x%x",
++				   map_addr, align,
++				   vm->gmmu_page_sizes[GMMU_PAGE_SIZE_BIG]);
++			err = -EINVAL;
++			goto clean_up_nolock;
++		}
++		nvgpu_atomic_inc(&g->mm.bigpage_demoted);
++		binfo.pgsz_idx = GMMU_PAGE_SIZE_SMALL;
++	}
+ 	map_size = (map_size != 0ULL) ? map_size : binfo.size;
+ 	map_size = ALIGN(map_size, SZ_4K);
+ 
+@@ -1089,6 +1112,11 @@ struct nvgpu_mapped_buf *nvgpu_vm_map(struct vm_gk20a *vm,
+ 
+ 	vm->num_user_mapped_buffers++;
+ 
++	if (binfo.pgsz_idx == GMMU_PAGE_SIZE_BIG)
++		nvgpu_atomic_inc(&g->mm.bigpage_maps);
++	if (ctag_offset != 0U)
++		nvgpu_atomic_inc(&g->mm.compr_maps);
++
+ 	if (vm_area) {
+ 		nvgpu_list_add_tail(&mapped_buffer->buffer_list,
+ 			      &vm_area->buffer_list_head);
+@@ -1267,6 +1295,7 @@ static int nvgpu_vm_compute_compression(struct vm_gk20a *vm,
+ 			nvgpu_log(g, gpu_dbg_map,
+ 				  "Unsupported page size for compressible "
+ 				  "kind, demoting to incompressible");
++			nvgpu_atomic_inc(&g->mm.compr_demoted);
+ 			binfo->compr_kind = NVGPU_KIND_INVALID;
+ 			kind_compressible = false;
+ 		}
+--- a/drivers/gpu/nvgpu/include/nvgpu/mm.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/mm.h
+@@ -148,6 +148,19 @@ struct mm_gk20a {
+ 	bool ltc_enabled_target;
+ 	bool disable_bigpage;
+ 
++	/*
++	 * Translation qualification counters (nvgpu 0059), read through
++	 * debugfs gpu.0/mm_translation: user maps that got big pages, big-page
++	 * maps refused or demoted because the DMA address was not big-page
++	 * aligned, maps that got comptags, and compressible kinds demoted to
++	 * incompressible because the page size was too small.
++	 */
++	nvgpu_atomic_t bigpage_maps;
++	nvgpu_atomic_t bigpage_refused;
++	nvgpu_atomic_t bigpage_demoted;
++	nvgpu_atomic_t compr_maps;
++	nvgpu_atomic_t compr_demoted;
++
+ 	struct nvgpu_mem sysmem_flush;
+ 
+ 	u32 pramin_window;
+--- a/drivers/gpu/nvgpu/os/linux/debug.c
++++ b/drivers/gpu/nvgpu/os/linux/debug.c
+@@ -35,6 +35,10 @@
+ #include <linux/uaccess.h>
+ 
+ #include <nvgpu/debug.h>
++#include <nvgpu/dma.h>
++#include <nvgpu/mm.h>
++#include <nvgpu/comptags.h>
++#include <linux/bitmap.h>
+ 
+ unsigned int gk20a_debug_trace_cmdbuf;
+ 
+@@ -204,6 +208,12 @@ static ssize_t disable_bigpage_write(struct file *file, const char __user *user_
+ 		return -EFAULT;
+ 
+ 	if (kstrtobool(buf, &bv) == 0) {
++		/*
++		 * Big pages need IOMMU translation (0048); never enable them
++		 * on an identity-mapped GPU from here.
++		 */
++		if (!bv && !nvgpu_iommuable(g))
++			return -EINVAL;
+ 		g->mm.disable_bigpage = bv;
+ 		gk20a_init_gpu_characteristics(g);
+ 	}
+@@ -211,6 +221,35 @@ static ssize_t disable_bigpage_write(struct file *file, const char __user *user_
+ 	return count;
+ }
+ 
++static int mm_translation_show(struct seq_file *s, void *unused)
++{
++	struct gk20a *g = s->private;
++	struct gr_gk20a *gr = &g->gr;
++	unsigned long used = 0;
++
++	if (gr->comp_tags.bitmap && gr->comp_tags.size) {
++		nvgpu_mutex_acquire(&gr->comp_tags.lock);
++		used = bitmap_weight(gr->comp_tags.bitmap, gr->comp_tags.size);
++		nvgpu_mutex_release(&gr->comp_tags.lock);
++	}
++
++	seq_printf(s, "iommuable %d\n", nvgpu_iommuable(g));
++	seq_printf(s, "disable_bigpage %d\n", g->mm.disable_bigpage);
++	seq_printf(s, "big_page_sizes 0x%x\n",
++		   nvgpu_mm_get_available_big_page_sizes(g));
++	seq_printf(s, "max_comptag_lines %u\n", gr->max_comptag_lines);
++	seq_printf(s, "comptag_lines_used %lu\n", used);
++	seq_printf(s, "compbit_backing_size %u\n", gr->compbit_backing_size);
++	seq_printf(s, "bigpage_maps %d\n", nvgpu_atomic_read(&g->mm.bigpage_maps));
++	seq_printf(s, "bigpage_refused %d\n", nvgpu_atomic_read(&g->mm.bigpage_refused));
++	seq_printf(s, "bigpage_demoted %d\n", nvgpu_atomic_read(&g->mm.bigpage_demoted));
++	seq_printf(s, "compr_maps %d\n", nvgpu_atomic_read(&g->mm.compr_maps));
++	seq_printf(s, "compr_demoted %d\n", nvgpu_atomic_read(&g->mm.compr_demoted));
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(mm_translation);
++
+ static struct file_operations disable_bigpage_fops = {
+ 	.open =		simple_open,
+ 	.read =		disable_bigpage_read,
+@@ -385,6 +424,8 @@ void gk20a_debug_init(struct gk20a *g, const char *debugfs_symlink)
+ 					l->debugfs,
+ 					g,
+ 					&disable_bigpage_fops);
++	debugfs_create_file("mm_translation", S_IRUGO, l->debugfs, g,
++			    &mm_translation_fops);
+ 
+ 			debugfs_create_u32("timeslice_low_priority_us",
+ 					S_IRUGO|S_IWUSR,
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -1112,6 +1112,15 @@ void nvgpu_t210_gpcclk_unregister(struct gk20a *g)
+ #endif
+ #endif /* CONFIG_COMMON_CLK */
+ 
++/*
++ * With the GPU behind SMMU translation (tegra_smmu.translate=gpu) big pages
++ * follow stock T210. translated_bigpages=0 keeps translation but small pages
++ * only, to separate the two effects in one kernel. Read at probe.
++ */
++static bool nvgpu_translated_bigpages = true;
++module_param_named(translated_bigpages, nvgpu_translated_bigpages, bool, 0444);
++MODULE_PARM_DESC(translated_bigpages, "Use GMMU big pages when the GPU is behind IOMMU translation (no effect without translation)");
++
+ static int gk20a_tegra_probe(struct device *dev)
+ {
+ 	struct gk20a_platform *platform = dev_get_drvdata(dev);
+@@ -1175,9 +1184,14 @@ static int gk20a_tegra_probe(struct device *dev)
+ 	 * the gp10b/gv11b platform rule here: no IOMMU translation, no big
+ 	 * pages. Read by nvgpu_init_mm_vars() after this probe.
+ 	 */
+-	platform->disable_bigpage = !nvgpu_iommuable(platform->g);
+-	if (platform->disable_bigpage)
++	platform->disable_bigpage = !nvgpu_iommuable(platform->g) ||
++				    !nvgpu_translated_bigpages;
++	if (!nvgpu_iommuable(platform->g))
+ 		dev_info(dev, "no IOMMU translation: GMMU big pages disabled\n");
++	else if (platform->disable_bigpage)
++		dev_info(dev, "IOMMU translation, big pages off (nvgpu.translated_bigpages=0)\n");
++	else
++		dev_info(dev, "IOMMU translation: GMMU big pages enabled\n");
+ 
+ 	platform->g->clk.gpc_pll.id = GK20A_GPC_PLL;
+ 	if (tegra_get_chip_id() == TEGRA210) {

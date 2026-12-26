@@ -1,0 +1,16 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: [PATCH] Include existing usermode write declaration
+
+Expose the matching existing declaration under modern missing-prototype
+checks; no register operation, target or behavior changes.
+
+--- a/drivers/gpu/nvgpu/os/linux/io_usermode.c
++++ b/drivers/gpu/nvgpu/os/linux/io_usermode.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include <nvgpu/io.h>
++#include <nvgpu/io_usermode.h>
+ #include <nvgpu/types.h>
+ #include <nvgpu/gk20a.h>
+ 

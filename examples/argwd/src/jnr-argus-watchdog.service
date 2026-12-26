@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Nano Reborn: Argus daemon wedge watchdog. Restarts nvargus-daemon once when a capture
+# session logged a critical error / waitForIdle timeout and a sensor's VI syncpoint stops, or no client can open a session.
+[Unit]
+Description=Argus camera daemon wedge watchdog (restarts nvargus-daemon after a stalled capture session)
+ConditionPathExists=/proc/device-tree/tegra-camera-platform
+After=nvargus-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/jnr-argus-watchdog/jnr-argus-watchdog
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=jnr-argus-watchdog
+RuntimeDirectoryPreserve=restart
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

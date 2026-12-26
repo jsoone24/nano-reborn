@@ -1,0 +1,46 @@
+--- a/drivers/gpu/host1x/syncpt.c
++++ b/drivers/gpu/host1x/syncpt.c
+@@ -425,6 +425,31 @@
+ }
+ EXPORT_SYMBOL(host1x_syncpt_read);
+ 
++/*
++ * L4T nvhost_syncpt_set_minval/set_maxval for nvgpu: nvgpu releases every
++ * waiter on channel teardown by moving a syncpoint far ahead
++ * (set_safe_state) or to its max. Writing the shadow min to hardware lets
++ * the threshold comparator fire pending interrupts and fences.
++ */
++void host1x_syncpt_set_min(struct host1x_syncpt *sp, u32 val)
++{
++	atomic_set(&sp->min_val, val);
++	host1x_hw_syncpt_restore(sp->host, sp);
++}
++EXPORT_SYMBOL(host1x_syncpt_set_min);
++
++void host1x_syncpt_set_max(struct host1x_syncpt *sp, u32 val)
++{
++	atomic_set(&sp->max_val, val);
++}
++EXPORT_SYMBOL(host1x_syncpt_set_max);
++
++void host1x_syncpt_set_min_eq_max(struct host1x_syncpt *sp)
++{
++	host1x_syncpt_set_min(sp, atomic_read(&sp->max_val));
++}
++EXPORT_SYMBOL(host1x_syncpt_set_min_eq_max);
++
+ unsigned int host1x_syncpt_nb_pts(struct host1x *host)
+ {
+ 	return host->info->nb_pts;
+--- a/include/linux/host1x.h
++++ b/include/linux/host1x.h
+@@ -217,6 +217,9 @@
+ u32 host1x_syncpt_read_min(struct host1x_syncpt *sp);
+ u32 host1x_syncpt_read_max(struct host1x_syncpt *sp);
+ u32 host1x_syncpt_read(struct host1x_syncpt *sp);
++void host1x_syncpt_set_min(struct host1x_syncpt *sp, u32 val);
++void host1x_syncpt_set_max(struct host1x_syncpt *sp, u32 val);
++void host1x_syncpt_set_min_eq_max(struct host1x_syncpt *sp);
+ int host1x_syncpt_incr(struct host1x_syncpt *sp);
+ u32 host1x_syncpt_incr_max(struct host1x_syncpt *sp, u32 incrs);
+ int host1x_syncpt_wait(struct host1x_syncpt *sp, u32 thresh, long timeout,

@@ -1,0 +1,13 @@
+--- a/nvmap_heap.c
++++ b/nvmap_heap.c
+@@ -369,6 +369,10 @@
+ 			if (h->is_ivm_vpr)
+ 				handle->ivm_id |= 1ULL << NVMAP_IVM_ISVPR_SHIFT;
+ 		}
++	} else if (h->pm_ops.busy && h->pm_ops.idle) {
++		/* Allocation failed after busy acquired the heap PM hold. */
++		if (h->pm_ops.idle() < 0)
++			WARN_ON(1);
+ 	}
+ 	mutex_unlock(&h->lock);
+ 	return b;

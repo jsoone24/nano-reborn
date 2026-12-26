@@ -1,0 +1,101 @@
+Nano release defaults: Kconfig-backed defaults for three boot parameters
+
+  CONFIG_TEGRA_IOMMU_SMMU_TRANSLATE    tegra_smmu.translate   (BSP 0075, "")
+  CONFIG_IOMMU_IOVA_ALIGN_CAP_ORDER    iova.align_cap_order   (BSP 0077, 0)
+  CONFIG_TEGRA210_EMC_MAX_KHZ          tegra210_emc.max_khz   (BSP 0009, 204000)
+
+A kernel command line overrides each of them, e.g. tegra_smmu.translate=none
+iova.align_cap_order=0 (GPU in the identity domain).
+
+--- a/drivers/iommu/Kconfig
++++ b/drivers/iommu/Kconfig
+@@ -3,6 +3,18 @@
+ config IOMMU_IOVA
+ 	tristate
+ 
++config IOMMU_IOVA_ALIGN_CAP_ORDER
++	int "Default cap on size-aligned IOVA alignment (granule order)"
++	depends on IOMMU_IOVA
++	range 0 31
++	default 0
++	help
++	  Built-in default of the iova.align_cap_order boot parameter (BSP
++	  0077). 0 keeps the upstream rule (align to the size rounded up to a
++	  power of two); N caps the alignment at 2^N granules (5 = 128 KiB
++	  with 4 KiB granules, the stock L4T T210 GPU IOVA alignment). The
++	  boot parameter still overrides it.
++
+ # IOMMU_API always gets selected by whoever wants it.
+ config IOMMU_API
+ 	bool
+@@ -256,6 +268,18 @@ config TEGRA_IOMMU_SMMU
+ 	  This driver supports the IOMMU hardware (SMMU) found on NVIDIA Tegra
+ 	  SoCs (Tegra30 up to Tegra210).
+ 
++config TEGRA_IOMMU_SMMU_TRANSLATE
++	string "Default swgroups with a translated DMA default domain"
++	depends on TEGRA_IOMMU_SMMU
++	default ""
++	help
++	  Built-in default of the tegra_smmu.translate boot parameter (BSP
++	  0075): a comma-separated list of swgroup names (for example "gpu")
++	  whose devices get an IOMMU_DOMAIN_DMA default domain instead of the
++	  identity domain. Empty keeps the upstream identity behaviour. The
++	  boot parameter still overrides it; tegra_smmu.translate=none (no
++	  swgroup has that name) selects identity for every device.
++
+ config EXYNOS_IOMMU
+ 	bool "Exynos IOMMU Support"
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
+--- a/drivers/iommu/iova.c
++++ b/drivers/iommu/iova.c
+@@ -171,7 +171,7 @@ iova_insert_rbtree(struct rb_root *root, struct iova *iova,
+  * granules) are unaffected for caps >= 5, so cached ranges keep their
+  * alignment. Boot time only.
+  */
+-static unsigned int iova_align_cap_order;
++static unsigned int iova_align_cap_order = CONFIG_IOMMU_IOVA_ALIGN_CAP_ORDER;
+ module_param_named(align_cap_order, iova_align_cap_order, uint, 0444);
+ MODULE_PARM_DESC(align_cap_order, "Cap size-aligned IOVA alignment at 2^N granules (0 = no cap, upstream)");
+ 
+--- a/drivers/iommu/tegra-smmu.c
++++ b/drivers/iommu/tegra-smmu.c
+@@ -999,7 +999,7 @@ static int tegra_smmu_of_xlate(struct device *dev,
+  * domain (tegra-drm, host1x) keep doing so; tegra-drm leaves a client that is
+  * already in a DMA domain on the DMA API (host1x_client_iommu_attach()).
+  */
+-static char *tegra_smmu_translate = "";
++static char *tegra_smmu_translate = CONFIG_TEGRA_IOMMU_SMMU_TRANSLATE;
+ module_param_named(translate, tegra_smmu_translate, charp, 0444);
+ MODULE_PARM_DESC(translate,
+ 		 "Comma-separated swgroup names (e.g. gpu) whose devices get a translated DMA default domain instead of identity");
+--- a/drivers/memory/tegra/Kconfig
++++ b/drivers/memory/tegra/Kconfig
+@@ -77,6 +77,16 @@ config TEGRA210_EMC
+ 	  This driver is required to change memory timings / clock rate for
+ 	  external memory.
+ 
++config TEGRA210_EMC_MAX_KHZ
++	int "Default highest EMC rate offered from L4T-format tables (kHz)"
++	depends on TEGRA210_EMC
++	default 204000
++	help
++	  Built-in default of the tegra210_emc.max_khz boot parameter (BSP
++	  0009). 204000 offers only the boot rate; 1600000 offers every rate
++	  of the Nano LPDDR4 tables (the edition setting). The boot parameter
++	  still overrides it.
++
+ config TEGRA_EMC_COMMON
+ 	tristate
+ 
+--- a/drivers/memory/tegra/tegra210-emc-core.c
++++ b/drivers/memory/tegra/tegra210-emc-core.c
+@@ -2217,7 +2217,7 @@ static int tegra210_emc_validate_timings(struct tegra210_emc *emc,
+ }
+ 
+ /* Highest EMC rate offered from L4T-format tables (kHz). */
+-static unsigned int tegra210_emc_max_khz = 204000;
++static unsigned int tegra210_emc_max_khz = CONFIG_TEGRA210_EMC_MAX_KHZ;
+ module_param_named(max_khz, tegra210_emc_max_khz, uint, 0444);
+ MODULE_PARM_DESC(max_khz, "highest EMC rate offered from L4T-format tables (kHz)");
+ /*

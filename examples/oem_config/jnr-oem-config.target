@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2019 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Nano Reborn contributors (changes, 2026)
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms and conditions of the GNU General Public License,
+# version 2, as published by the Free Software Foundation.
+#
+# This program is distributed in the hope it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+# more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+# Nano Reborn: first-boot setup target (oem-config), the image's default.target until setup succeeds.
+# Adapted from NVIDIA nvidia-l4t-oem-config 32.7.6 nv-oem-config.target (GPL-2.0-only), itself based on
+# Ubuntu oem-config.target (ubiquity, GPL-2+). Changes: unit names; also pulls the image's first-boot
+# growth/host-key/machine-id unit and the edition boot report, which are otherwise wanted by multi-user.target.
+[Unit]
+Description=Nano Reborn system configuration (oem-config)
+Requires=basic.target
+Conflicts=rescue.service rescue.target multi-user.target
+After=basic.target rescue.service rescue.target
+AllowIsolate=yes
+# The completion watch runs during the setup, not only after multi-user.target (the GUI route's account appears here).
+Wants=nano-reborn-firstboot.service nano-reborn-boot-report.service jnr-oem-config.service systemd-user-sessions.service jnr-oem-config-complete.path

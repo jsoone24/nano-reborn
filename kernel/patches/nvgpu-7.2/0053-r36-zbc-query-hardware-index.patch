@@ -1,0 +1,95 @@
+nvgpu: translate R36 ZBC_QUERY_TABLE indices (hardware index 1..15) to the R32
+0-based software table.
+
+Cause (from the sources):
+- R36 nvgpu common/gr/zbc.c nvgpu_gr_zbc_query_table() accepts
+  min_color_index..max_color_index, and hal/gr/zbc/zbc_gm20b.c sets min =
+  NVGPU_GR_ZBC_STARTOF_TABLE (1), max = 15 (same for depth); the size query
+  returns max - min + 1 = 15. R36 user space may therefore query 1..15.
+  (linux-nvgpu 8a0a5345705e069e398a79dbcba96c5db54a37f1.)
+- R32 gr_gk20a_query_zbc() indexes zbc_col_tbl[0..GK20A_ZBC_TABLE_SIZE-1] (15
+  entries) whose hardware index is i + GK20A_STARTOF_ZBC_TABLE.
+- nvgpu 0042 r36x_zbc_query() passes index_size through unchanged, so R36
+  index i returns hardware entry i+1 and index 15 fails with -EINVAL + the
+  error print.
+
+Change (ioctl_ctrl.c only; header ioctl_r36_launch.h untouched):
+- COLOR/DEPTH queries: R36 index 1..15 -> R32 index 0..14; 0 or >15 -> -EINVAL
+  (R36 range check), without the R32 error print.
+- the R36 output keeps the caller's index_size for COLOR/DEPTH (R36 only
+  writes it back for the size query). Runtime toggle:
+  /sys/module/nvgpu/parameters/r36_zbc_hw_index (bool, 0644, default 1 =
+  translate; 0 = previous pass-through for A/B).
+
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -20,6 +20,7 @@
+ #include <linux/anon_inodes.h>
+ #include <linux/fs.h>
+ #include <linux/pm_runtime.h>
++#include <linux/moduleparam.h>
+ #include <uapi/linux/nvgpu.h>
+ 
+ #include <nvgpu/bitops.h>
+@@ -1777,6 +1778,31 @@ static int nvgpu_gpu_r36_gpc_map(struct gk20a *g, struct nvgpu_gpu_r36_gpc_map_a
+ 	return 0;
+ }
+ 
++/*
++ * R36 ZBC_QUERY_TABLE indices are hardware table indices (common/gr/zbc.c:
++ * min..max = NVGPU_GR_ZBC_STARTOF_TABLE (1)..15 on GM20B). The R32 software
++ * table is 0-based: entry i is hardware index i + GK20A_STARTOF_ZBC_TABLE.
++ * Passing the index through made R36 index i read hardware entry i+1 and index
++ * 15 fail ("invalid zbc color table index"). Runtime toggle:
++ * /sys/module/nvgpu/parameters/r36_zbc_hw_index (1 = translate, default; 0 =
++ * previous pass-through, for A/B only).
++ */
++static bool nvgpu_r36_zbc_hw_index = true;
++module_param_named(r36_zbc_hw_index, nvgpu_r36_zbc_hw_index, bool, 0644);
++MODULE_PARM_DESC(r36_zbc_hw_index, "Translate R36 ZBC query indices (hardware 1..15) to the R32 0-based table");
++
++static int nvgpu_r36_zbc_index_to_r32(u32 type, u32 r36_index, u32 *r32_index)
++{
++	if (!READ_ONCE(nvgpu_r36_zbc_hw_index) ||
++	    (type != R36X_ZBC_TYPE_COLOR && type != R36X_ZBC_TYPE_DEPTH))
++		return 0;
++	if (r36_index < GK20A_STARTOF_ZBC_TABLE ||
++	    r36_index >= GK20A_STARTOF_ZBC_TABLE + GK20A_ZBC_TABLE_SIZE)
++		return -EINVAL;
++	*r32_index = r36_index - GK20A_STARTOF_ZBC_TABLE;
++	return 0;
++}
++
+ /*
+  * R36 GPU requests (nvgpu 0042): translate the R36 arguments in buf into the
+  * R32 request; *r32_cmd stays 0 for anything else. r36 keeps the original.
+@@ -1874,6 +1900,9 @@ static int nvgpu_r36_ctrl_in(struct gk20a *g, unsigned int cmd, u8 *buf, u8 *r36
+ 
+ 		memcpy(in, buf, sizeof(*in));
+ 		err = r36x_zbc_query(in, &out);
++		if (err)
++			return err;
++		err = nvgpu_r36_zbc_index_to_r32(in->type, in->index_size, &out.index_size);
+ 		if (err)
+ 			return err;
+ 		memset(buf, 0, sizeof(*in));
+@@ -1896,10 +1925,16 @@ static void nvgpu_r36_ctrl_out(unsigned int r36_cmd, u8 *buf, u8 *r36)
+ 	case NVGPU_GPU_IOCTL_R36_OPEN_TSG:
+ 		r36x_open_tsg_out((struct r32_open_tsg_args *)buf, (struct r36_open_tsg_args *)r36);
+ 		break;
+-	case NVGPU_GPU_IOCTL_R36_ZBC_QUERY_TABLE:
+-		r36x_zbc_query_out((struct r32_zbc_query_table_args *)buf,
+-				   (struct r36_zbc_query_table_args *)r36);
++	case NVGPU_GPU_IOCTL_R36_ZBC_QUERY_TABLE: {
++		struct r36_zbc_query_table_args *q = (struct r36_zbc_query_table_args *)r36;
++		u32 type = q->type, index = q->index_size;
++
++		r36x_zbc_query_out((struct r32_zbc_query_table_args *)buf, q);
++		/* R36 writes index_size back only for the size query. */
++		if (READ_ONCE(nvgpu_r36_zbc_hw_index) && type != R36X_ZBC_TYPE_INVALID)
++			q->index_size = index;
+ 		break;
++	}
+ 	default:
+ 		break;
+ 	}

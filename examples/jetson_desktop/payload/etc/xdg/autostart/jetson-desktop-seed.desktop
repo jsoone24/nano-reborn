@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Jetson desktop icons
+Comment=Place the Jetson desktop icons and mark them trusted
+Exec=/usr/libexec/jetson-desktop/desktop-seed
+NoDisplay=true
+OnlyShowIn=GNOME;Unity;
+X-GNOME-Autostart-Phase=Applications
+X-GNOME-Autostart-enabled=true

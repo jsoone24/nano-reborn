@@ -1,0 +1,17 @@
+--- a/drivers/video/tegra/nvmap/nvmap_dev.c
++++ b/drivers/video/tegra/nvmap/nvmap_dev.c
+@@ -530,7 +530,13 @@
+ 			return -EFAULT;
+ 		if (op.numa_nid != 0 && op.numa_nid != NUMA_NO_NODE)
+ 			return -EINVAL;
+-		if (op.r32.heap_mask & NVMAP_R36_HEAP_NO_T210)
++		/*
++		 * nvmap 0011: heap_mask is the set of acceptable heaps. Strip
++		 * only the heaps T210 lacks (bit 2 must never reach R32's
++		 * IVM_VPR path) and refuse only when no acceptable heap is left.
++		 */
++		op.r32.heap_mask &= ~NVMAP_R36_HEAP_NO_T210;
++		if (!op.r32.heap_mask)
+ 			return -ENOMEM;
+ 		return nvmap_ioctl_alloc_op(filp, op.r32);
+ 	}

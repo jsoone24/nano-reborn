@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Tegrastats
+Comment=CPU/GPU/EMC load, temperatures and power
+Icon=utilities-system-monitor
+Exec=gnome-terminal --title=tegrastats -- /usr/bin/tegrastats
+Terminal=false
+StartupNotify=true
+Categories=System;Monitor;
+X-Nano-Reborn=jetson-desktop

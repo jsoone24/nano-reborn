@@ -1,0 +1,93 @@
+--- a/nvmap_ioctl.c
++++ b/nvmap_ioctl.c
+@@ -38,6 +38,7 @@
+ 
+ #include "nvmap_ioctl.h"
+ #include "nvmap_priv.h"
++#include "nvmap-usercopy.h"
+ #include "nvmap_heap.h"
+ 
+ 
+@@ -521,10 +522,8 @@
+ 			if (h->heap_type &
+ 				(NVMAP_HEAP_CARVEOUT_VPR |
+ 					NVMAP_HEAP_CARVEOUT_IVM_VPR)) {
+-				uaccess_enable();
+-				memcpy_toio(addr, (void *)sys_addr, elem_size);
+-				uaccess_disable();
+-				ret = 0;
++				ret = nvmap_copy_user_toio((void __iomem *)addr,
++						(const void __user *)sys_addr, elem_size);
+ 			} else
+ #endif
+ 				ret = copy_from_user(addr, (void *)sys_addr, elem_size);
+@@ -707,7 +706,7 @@
+ 		return -EINVAL;
+ 
+ 	bytes = op.nr * sizeof(*refs);
+-	if (!access_ok(VERIFY_READ, op.handles, op.nr * sizeof(u32)))
++	if (!access_ok((void __user *)(uintptr_t)op.handles, op.nr * sizeof(u32)))
+ 		return -EFAULT;
+ 
+ 	elem_size  = (op.op & NVMAP_ELEM_SIZE_U64) ?
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -57,6 +57,7 @@
+ #include <trace/events/nvmap.h>
+ 
+ #include "nvmap_priv.h"
++#include "nvmap-usercopy.h"
+ #include "nvmap_ioctl.h"
+ 
+ #define NVMAP_CARVEOUT_KILLER_RETRY_TIME 100 /* msecs */
+@@ -319,10 +320,7 @@
+ 	if (_IOC_NR(cmd) > NVMAP_IOC_MAXNR)
+ 		return -ENOTTY;
+ 
+-	if (_IOC_DIR(cmd) & _IOC_READ)
+-		err = !access_ok(VERIFY_WRITE, uarg, _IOC_SIZE(cmd));
+-	if (!err && (_IOC_DIR(cmd) & _IOC_WRITE))
+-		err = !access_ok(VERIFY_READ, uarg, _IOC_SIZE(cmd));
++	err = !nvmap_ioctl_access_ok(cmd, uarg);
+ 
+ 	if (err)
+ 		return -EFAULT;
+--- /dev/null
++++ b/nvmap-usercopy.h
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_USERCOPY_H
++#define NVMAP_USERCOPY_H
++#include <linux/io.h>
++#include <linux/ioctl.h>
++#include <linux/minmax.h>
++#include <linux/uaccess.h>
++
++/* L4T arm64 ignored VERIFY_READ/VERIFY_WRITE in access_ok already. */
++static inline bool nvmap_ioctl_access_ok(unsigned int command, void __user *argument)
++{
++	return !(_IOC_DIR(command) & (_IOC_READ | _IOC_WRITE)) ||
++		access_ok(argument, _IOC_SIZE(command));
++}
++
++/* Faultable userspace must never be passed directly to memcpy_toio.
++ * Writes already completed in earlier chunks remain visible on a later fault.
++ * No byte from the failing chunk is sent to I/O, and EFAULT reaches the caller.
++ */
++static inline int nvmap_copy_user_toio(void __iomem *destination,
++		const void __user *source, size_t bytes)
++{
++	unsigned char bounce[256] = { 0 };
++
++	while (bytes) {
++		size_t chunk = min_t(size_t, bytes, sizeof(bounce));
++		if (copy_from_user(bounce, source, chunk))
++			return -EFAULT;
++		memcpy_toio(destination, bounce, chunk);
++		destination += chunk;
++		source += chunk;
++		bytes -= chunk;
++	}
++	return 0;
++}
++#endif

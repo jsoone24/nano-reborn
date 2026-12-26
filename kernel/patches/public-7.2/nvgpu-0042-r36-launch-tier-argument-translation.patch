@@ -1,0 +1,781 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_as.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_as.c
+@@ -30,6 +30,9 @@
+ #include <nvgpu/linux/vm.h>
+ 
+ #include "platform_gk20a.h"
++#include "ioctl_r36_launch.h"
++/* R36 ALLOC_SPACE/FREE_SPACE (32 bytes) fit the R32 AS argument buffer. */
++static_assert(sizeof(struct r36_as_alloc_space_args) <= NVGPU_AS_IOCTL_MAX_ARG_SIZE);
+ #include "ioctl_as.h"
+ #include "os_linux.h"
+ 
+@@ -330,6 +333,43 @@ int gk20a_as_dev_release(struct inode *inode, struct file *filp)
+ 	return gk20a_as_release_share(as_share);
+ }
+ 
++/* R36 AS requests (nvgpu 0042), as in gk20a_ctrl_dev_ioctl. */
++static int nvgpu_r36_as_in(unsigned int cmd, u8 *buf, u8 *r36, unsigned int *r32_cmd)
++{
++	int err;
++
++	switch (cmd) {
++	case NVGPU_AS_IOCTL_R36_ALLOC_SPACE: {
++		struct r36_as_alloc_space_args *in = (struct r36_as_alloc_space_args *)r36;
++		struct r32_as_alloc_space_args out;
++
++		memcpy(in, buf, sizeof(*in));
++		err = r36x_alloc_space(in, &out);
++		if (err)
++			return err;
++		memset(buf, 0, sizeof(*in));
++		memcpy(buf, &out, sizeof(out));
++		*r32_cmd = NVGPU_AS_IOCTL_ALLOC_SPACE;
++		return 0;
++	}
++	case NVGPU_AS_IOCTL_R36_FREE_SPACE: {
++		struct r36_as_free_space_args *in = (struct r36_as_free_space_args *)r36;
++		struct r32_as_free_space_args out;
++
++		memcpy(in, buf, sizeof(*in));
++		err = r36x_free_space(in, &out);
++		if (err)
++			return err;
++		memset(buf, 0, sizeof(*in));
++		memcpy(buf, &out, sizeof(out));
++		*r32_cmd = NVGPU_AS_IOCTL_FREE_SPACE;
++		return 0;
++	}
++	default:
++		return 0;
++	}
++}
++
+ long gk20a_as_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ {
+ 	int err = 0;
+@@ -337,6 +377,8 @@ long gk20a_as_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 	struct gk20a *g = gk20a_from_as(as_share->as);
+ 
+ 	u8 buf[NVGPU_AS_IOCTL_MAX_ARG_SIZE];
++	u8 r36_args[NVGPU_AS_IOCTL_MAX_ARG_SIZE];
++	unsigned int r36_cmd = 0, r32_cmd = 0;
+ 
+ 	nvgpu_log_fn(g, "start %d", _IOC_NR(cmd));
+ 
+@@ -352,6 +394,14 @@ long gk20a_as_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 			return -EFAULT;
+ 	}
+ 
++	err = nvgpu_r36_as_in(cmd, buf, r36_args, &r32_cmd);
++	if (err)
++		return err;
++	if (r32_cmd) {
++		r36_cmd = cmd;
++		cmd = r32_cmd;
++	}
++
+ 	err = gk20a_busy(g);
+ 	if (err)
+ 		return err;
+@@ -419,6 +469,15 @@ long gk20a_as_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 
+ 	gk20a_idle(g);
+ 
++	if (r36_cmd) {
++		if (err == 0 && r36_cmd == NVGPU_AS_IOCTL_R36_ALLOC_SPACE)
++			r36x_alloc_space_out((struct r32_as_alloc_space_args *)buf,
++					     (struct r36_as_alloc_space_args *)r36_args);
++		if (err == 0)
++			memcpy(buf, r36_args, _IOC_SIZE(r36_cmd));
++		cmd = r36_cmd;
++	}
++
+ 	if ((err == 0) && (_IOC_DIR(cmd) & _IOC_READ))
+ 		if (copy_to_user((void __user *)arg, buf, _IOC_SIZE(cmd)))
+ 			err = -EFAULT;
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_channel.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_channel.c
+@@ -42,6 +42,8 @@
+ #include "gk20a/fence_gk20a.h"
+ 
+ #include "platform_gk20a.h"
++#include "ioctl_r36_launch.h"
++static_assert(NVGPU_R36_MAX_ARG_SIZE >= NVGPU_IOCTL_CHANNEL_MAX_ARG_SIZE);
+ #include "ioctl_channel.h"
+ #include "channel.h"
+ #include "os_linux.h"
+@@ -1086,7 +1088,10 @@ long gk20a_channel_ioctl(struct file *filp,
+ 	struct channel_priv *priv = filp->private_data;
+ 	struct channel_gk20a *ch = priv->c;
+ 	struct device *dev = dev_from_gk20a(ch->g);
+-	u8 buf[NVGPU_IOCTL_CHANNEL_MAX_ARG_SIZE] = {0};
++	/* R36 SETUP_BIND (104 bytes) is larger than every R32 channel request. */
++	u8 buf[NVGPU_R36_MAX_ARG_SIZE] = {0};
++	u8 r36_args[NVGPU_R36_MAX_ARG_SIZE];
++	unsigned int r36_cmd = 0;
+ 	int err = 0;
+ 	struct gk20a *g = ch->g;
+ 
+@@ -1095,7 +1100,8 @@ long gk20a_channel_ioctl(struct file *filp,
+ 	if ((_IOC_TYPE(cmd) != NVGPU_IOCTL_MAGIC) ||
+ 		(_IOC_NR(cmd) == 0) ||
+ 		(_IOC_NR(cmd) > NVGPU_IOCTL_CHANNEL_LAST) ||
+-		(_IOC_SIZE(cmd) > NVGPU_IOCTL_CHANNEL_MAX_ARG_SIZE))
++		((_IOC_SIZE(cmd) > NVGPU_IOCTL_CHANNEL_MAX_ARG_SIZE) &&
++		 cmd != NVGPU_IOCTL_CHANNEL_R36_SETUP_BIND))
+ 		return -EINVAL;
+ 
+ 	if (_IOC_DIR(cmd) & _IOC_WRITE) {
+@@ -1103,6 +1109,21 @@ long gk20a_channel_ioctl(struct file *filp,
+ 			return -EFAULT;
+ 	}
+ 
++	/* R36 kernel-mode SETUP_BIND (nvgpu 0042): translate to the R32 request. */
++	if (cmd == NVGPU_IOCTL_CHANNEL_R36_SETUP_BIND) {
++		struct r36_setup_bind_args *in = (struct r36_setup_bind_args *)r36_args;
++		struct r32_setup_bind_args out;
++
++		memcpy(in, buf, sizeof(*in));
++		err = r36x_setup_bind(in, 0 /* no VPR supplier (0034) */, &out);
++		if (err)
++			return err;
++		memset(buf, 0, sizeof(buf));
++		memcpy(buf, &out, sizeof(out));
++		r36_cmd = cmd;
++		cmd = NVGPU_IOCTL_CHANNEL_SETUP_BIND;
++	}
++
+ 	/* take a ref or return timeout if channel refs can't be taken */
+ 	ch = gk20a_channel_get(ch);
+ 	if (!ch)
+@@ -1407,6 +1428,15 @@ long gk20a_channel_ioctl(struct file *filp,
+ 		break;
+ 	}
+ 
++	if (r36_cmd) {
++		if (err == 0) {
++			r36x_setup_bind_out((struct r32_setup_bind_args *)buf,
++					    (struct r36_setup_bind_args *)r36_args);
++			memcpy(buf, r36_args, _IOC_SIZE(r36_cmd));
++		}
++		cmd = r36_cmd;
++	}
++
+ 	if ((err == 0) && (_IOC_DIR(cmd) & _IOC_READ))
+ 		err = copy_to_user((void __user *)arg, buf, _IOC_SIZE(cmd));
+ 
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -37,6 +37,7 @@
+ 
+ #include "ioctl_ctrl.h"
+ #include "ioctl_ctrl_r36.h"
++#include "ioctl_r36_launch.h"
+ #include "ioctl_dbg.h"
+ #include "ioctl_as.h"
+ #include "ioctl_tsg.h"
+@@ -1763,6 +1764,114 @@ static int nvgpu_gpu_r36_gpc_map(struct gk20a *g, struct nvgpu_gpu_r36_gpc_map_a
+ 	return 0;
+ }
+ 
++/*
++ * R36 GPU requests (nvgpu 0042): translate the R36 arguments in buf into the
++ * R32 request; *r32_cmd stays 0 for anything else. r36 keeps the original.
++ */
++static int nvgpu_r36_ctrl_in(struct gk20a *g, unsigned int cmd, u8 *buf, u8 *r36,
++			     unsigned int *r32_cmd)
++{
++	struct mm_gk20a *mm = &g->mm;
++	int err;
++
++	switch (cmd) {
++	case NVGPU_GPU_IOCTL_R36_ALLOC_AS: {
++		struct r36_alloc_as_args *in = (struct r36_alloc_as_args *)r36;
++		struct r32_alloc_as_args out;
++		struct r36x_vm_layout vm;
++		u32 big;
++
++		memcpy(in, buf, sizeof(*in));
++		big = in->big_page_size ? in->big_page_size :
++			g->ops.mm.get_default_big_page_size();
++		if (!is_power_of_2(big) ||
++		    !(big & nvgpu_mm_get_available_big_page_sizes(g)))
++			return -EINVAL;
++		err = r36x_alloc_as(in, g->ops.mm.get_mmu_levels(g, big)[0].lo_bit[0],
++				    mm->channel.kernel_size, NV_MM_DEFAULT_USER_SIZE,
++				    nvgpu_gmmu_va_small_page_limit(),
++				    nvgpu_is_enabled(g, NVGPU_MM_UNIFY_ADDRESS_SPACES),
++				    !mm->disable_bigpage, &out, &vm);
++		/* R32 VM init only builds its own default layout. */
++		if (!err && (vm.needs_split_param || vm.needs_unified_param || !vm.big_pages ||
++			     vm.low_hole != ((u64)in->big_page_size << 10) ||
++			     vm.aperture_size != mm->channel.user_size + mm->channel.kernel_size))
++			err = -EINVAL;
++		if (err) {
++			nvgpu_warn(g, "R36 ALLOC_AS refused: big %u flags %#x range %#llx-%#llx split %#llx",
++				   in->big_page_size, in->flags, in->va_range_start,
++				   in->va_range_end, in->va_range_split);
++			return err;
++		}
++		memset(buf, 0, sizeof(*in));
++		memcpy(buf, &out, sizeof(out));
++		*r32_cmd = NVGPU_GPU_IOCTL_ALLOC_AS;
++		return 0;
++	}
++	case NVGPU_GPU_IOCTL_R36_OPEN_TSG: {
++		struct r36_open_tsg_args *in = (struct r36_open_tsg_args *)r36;
++		struct r32_open_tsg_args out;
++
++		memcpy(in, buf, sizeof(*in));
++		err = r36x_open_tsg(in, &out);
++		if (err)
++			return err;
++		memset(buf, 0, sizeof(*in));
++		memcpy(buf, &out, sizeof(out));
++		*r32_cmd = NVGPU_GPU_IOCTL_OPEN_TSG;
++		return 0;
++	}
++	case NVGPU_GPU_IOCTL_R36_ZBC_SET_TABLE: {
++		struct r36_zbc_set_table_args *in = (struct r36_zbc_set_table_args *)r36;
++		struct r32_zbc_set_table_args out;
++
++		memcpy(in, buf, sizeof(*in));
++		err = r36x_zbc_set(in, &out);
++		if (err)
++			return err;
++		memset(buf, 0, sizeof(*in));
++		memcpy(buf, &out, sizeof(out));
++		*r32_cmd = NVGPU_GPU_IOCTL_ZBC_SET_TABLE;
++		return 0;
++	}
++	case NVGPU_GPU_IOCTL_R36_ZBC_QUERY_TABLE: {
++		struct r36_zbc_query_table_args *in = (struct r36_zbc_query_table_args *)r36;
++		struct r32_zbc_query_table_args out;
++
++		memcpy(in, buf, sizeof(*in));
++		err = r36x_zbc_query(in, &out);
++		if (err)
++			return err;
++		memset(buf, 0, sizeof(*in));
++		memcpy(buf, &out, sizeof(out));
++		*r32_cmd = NVGPU_GPU_IOCTL_ZBC_QUERY_TABLE;
++		return 0;
++	}
++	default:
++		return 0;
++	}
++}
++
++/* R32 results in buf back into the R36 layout (r36 holds the inputs). */
++static void nvgpu_r36_ctrl_out(unsigned int r36_cmd, u8 *buf, u8 *r36)
++{
++	switch (r36_cmd) {
++	case NVGPU_GPU_IOCTL_R36_ALLOC_AS:
++		r36x_alloc_as_out((struct r32_alloc_as_args *)buf, (struct r36_alloc_as_args *)r36);
++		break;
++	case NVGPU_GPU_IOCTL_R36_OPEN_TSG:
++		r36x_open_tsg_out((struct r32_open_tsg_args *)buf, (struct r36_open_tsg_args *)r36);
++		break;
++	case NVGPU_GPU_IOCTL_R36_ZBC_QUERY_TABLE:
++		r36x_zbc_query_out((struct r32_zbc_query_table_args *)buf,
++				   (struct r36_zbc_query_table_args *)r36);
++		break;
++	default:
++		break;
++	}
++	memcpy(buf, r36, _IOC_SIZE(r36_cmd));
++}
++
+ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ {
+ 	struct gk20a_ctrl_priv *priv = filp->private_data;
+@@ -1772,6 +1881,8 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 	struct nvgpu_gpu_zbc_set_table_args *set_table_args;
+ 	struct nvgpu_gpu_zbc_query_table_args *query_table_args;
+ 	u8 buf[NVGPU_GPU_IOCTL_MAX_ARG_SIZE];
++	u8 r36_args[NVGPU_GPU_IOCTL_MAX_ARG_SIZE];
++	unsigned int r36_cmd = 0, r32_cmd = 0;
+ 	struct gr_zcull_info *zcull_info;
+ 	struct zbc_entry *zbc_val;
+ 	struct zbc_query_params *zbc_tbl;
+@@ -1799,6 +1910,14 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 		gk20a_idle(g);
+ 	}
+ 
++	err = nvgpu_r36_ctrl_in(g, cmd, buf, r36_args, &r32_cmd);
++	if (err)
++		return err;
++	if (r32_cmd) {
++		r36_cmd = cmd;
++		cmd = r32_cmd;
++	}
++
+ 	nvgpu_speculation_barrier();
+ 	switch (cmd) {
+ 	case NVGPU_GPU_IOCTL_ZCULL_GET_CTX_SIZE:
+@@ -2090,6 +2209,12 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 		break;
+ 	}
+ 
++	if (r36_cmd) {
++		if (err == 0)
++			nvgpu_r36_ctrl_out(r36_cmd, buf, r36_args);
++		cmd = r36_cmd;
++	}
++
+ 	if ((err == 0) && (_IOC_DIR(cmd) & _IOC_READ))
+ 		err = copy_to_user((void __user *)arg, buf, _IOC_SIZE(cmd));
+ 
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_r36_launch.h
+@@ -0,0 +1,432 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2021-2023, NVIDIA CORPORATION. All rights reserved. (UAPI
++ * structures) R36.4.4 -> R32 argument translation for GM20B. It covers every
++ * nvgpu request that both public headers have (nvgpu*.h of L4T R32.7.6 and
++ * R36.4.4) and whose size differs. The R36 requests differ from the R32 ones in
++ * argument size, so they are distinct ioctl numbers; each dispatcher translates
++ * the R36 arguments, runs the unchanged R32 case and translates the results
++ * back. Features GM20B lacks are refused with -EINVAL.
++ */
++#ifndef NVGPU_IOCTL_R36_LAUNCH_H
++#define NVGPU_IOCTL_R36_LAUNCH_H
++
++#include <linux/build_bug.h>
++#include <linux/ioctl.h>
++#include <linux/types.h>
++#include <uapi/linux/nvgpu.h>
++
++#define R36X_EINVAL 22
++
++/* ---- mirrors: R36.4.4 UAPI ---- */
++struct r36_alloc_as_args {           /* NVGPU_GPU_IOCTL_ALLOC_AS 0xc0404708 */
++	uint32_t big_page_size;
++	int32_t as_fd;                   /* out */
++	uint32_t flags;
++	uint32_t reserved;
++	uint64_t va_range_start;
++	uint64_t va_range_end;
++	uint64_t va_range_split;
++	uint32_t padding[6];
++};
++struct r36_open_tsg_args {           /* NVGPU_GPU_IOCTL_OPEN_TSG 0xc0184709 */
++	uint32_t tsg_fd;                 /* out */
++	uint32_t flags;
++	uint64_t source_device_instance_id;
++	uint64_t share_token;
++};
++struct r36_as_alloc_space_args {     /* NVGPU_AS_IOCTL_ALLOC_SPACE 0xc0204106 */
++	uint64_t pages;
++	uint32_t page_size;
++	uint32_t flags;
++	union { uint64_t offset; uint64_t align; } o_a;  /* in: align or fixed offset; out: offset */
++	uint32_t padding[2];
++};
++struct r36_as_free_space_args {      /* NVGPU_AS_IOCTL_FREE_SPACE 0xc0204103 */
++	uint64_t offset;
++	uint64_t pages;
++	uint32_t page_size;
++	uint32_t padding[3];
++};
++struct r36_setup_bind_args {         /* NVGPU_IOCTL_CHANNEL_SETUP_BIND 0xc0684880 */
++	uint32_t num_gpfifo_entries;
++	uint32_t num_inflight_jobs;
++	uint32_t flags;
++	int32_t userd_dmabuf_fd;
++	int32_t gpfifo_dmabuf_fd;
++	uint32_t work_submit_token;      /* out */
++	uint64_t userd_dmabuf_offset;
++	uint64_t gpfifo_dmabuf_offset;
++	uint64_t gpfifo_gpu_va;          /* out */
++	uint64_t userd_gpu_va;           /* out */
++	uint64_t usermode_mmio_gpu_va;   /* out */
++	uint32_t reserved[9];
++};
++struct r36_zbc_set_table_args {      /* NVGPU_GPU_IOCTL_ZBC_SET_TABLE 0x40304703 */
++	uint32_t color_ds[4];
++	uint32_t color_l2[4];
++	uint32_t depth;
++	uint32_t stencil;
++	uint32_t format;
++	uint32_t type;
++};
++struct r36_zbc_query_table_args {    /* NVGPU_GPU_IOCTL_ZBC_QUERY_TABLE 0xc0384704 */
++	uint32_t color_ds[4];
++	uint32_t color_l2[4];
++	uint32_t depth;
++	uint32_t stencil;
++	uint32_t ref_cnt;
++	uint32_t format;
++	uint32_t type;
++	uint32_t index_size;
++};
++struct r36_tsg_bind_channel_ex_args { /* NVGPU_TSG_IOCTL_BIND_CHANNEL_EX 0xc018540b */
++	int32_t channel_fd;
++	uint32_t subcontext_id;
++	uint8_t reserved[16];
++};
++
++/* ---- mirrors: R32 UAPI (identical in the 7.2 nvgpu tree) ---- */
++struct r32_alloc_as_args {           /* 0xc0104708 */
++	uint32_t big_page_size;
++	int32_t as_fd;
++	uint32_t flags;
++	uint32_t reserved;
++};
++struct r32_open_tsg_args {           /* 0xc0084709 */
++	uint32_t tsg_fd;
++	uint32_t reserved;
++};
++struct r32_as_alloc_space_args {     /* 0xc0184106 */
++	uint32_t pages;
++	uint32_t page_size;
++	uint32_t flags;
++	uint32_t padding;
++	union { uint64_t offset; uint64_t align; } o_a;
++};
++struct r32_as_free_space_args {      /* 0xc0104103 */
++	uint64_t offset;
++	uint32_t pages;
++	uint32_t page_size;
++};
++struct r32_setup_bind_args {         /* 0xc0504880 */
++	uint32_t num_gpfifo_entries;
++	uint32_t num_inflight_jobs;
++	uint32_t flags;
++	int32_t userd_dmabuf_fd;
++	int32_t gpfifo_dmabuf_fd;
++	uint32_t work_submit_token;
++	uint64_t userd_dmabuf_offset;
++	uint64_t gpfifo_dmabuf_offset;
++	uint32_t reserved[9];
++};
++struct r32_zbc_set_table_args {      /* 0x402c4703 */
++	uint32_t color_ds[4];
++	uint32_t color_l2[4];
++	uint32_t depth;
++	uint32_t format;
++	uint32_t type;
++};
++struct r32_zbc_query_table_args {    /* 0xc0344704 */
++	uint32_t color_ds[4];
++	uint32_t color_l2[4];
++	uint32_t depth;
++	uint32_t ref_cnt;
++	uint32_t format;
++	uint32_t type;
++	uint32_t index_size;
++};
++
++/* flags (R36 values; R32 values where they differ are noted) */
++#define R36X_ALLOC_AS_FLAGS_UNIFIED_VA      (1u << 1)  /* R32 bit 0 USERSPACE_MANAGED has no R36 user */
++#define R36X_ALLOC_SPACE_FIXED_OFFSET       0x1u
++#define R36X_ALLOC_SPACE_SPARSE             0x2u
++#define R36X_SETUP_BIND_VPR_ENABLED         (1u << 0)
++#define R36X_SETUP_BIND_DETERMINISTIC       (1u << 1)
++#define R36X_SETUP_BIND_REPLAYABLE_FAULTS   (1u << 2)
++#define R36X_SETUP_BIND_USERMODE            (1u << 3)
++#define R36X_SETUP_BIND_USERMODE_GPU_MAP    (1u << 4)
++#define R36X_OPEN_TSG_FLAGS_SHARE           (1u << 0)
++#define R36X_ZBC_TYPE_INVALID 0u
++#define R36X_ZBC_TYPE_COLOR   1u
++#define R36X_ZBC_TYPE_DEPTH   2u
++#define R36X_ZBC_TYPE_STENCIL 3u
++
++static inline int r36x_zero(const void *p, unsigned long n)
++{
++	const unsigned char *b = (const unsigned char *)p;
++	unsigned long i;
++
++	for (i = 0; i < n; i++)
++		if (b[i])
++			return 0;
++	return 1;
++}
++
++/* ---- ALLOC_AS -------------------------------------------------------------
++ * GM20B facts the caller supplies (R32 tree): pde_coverage_bits 26 (64 KiB big
++ * pages) or 27 (128 KiB); kernel_reserved = NV_MM_DEFAULT_KERNEL_SIZE (1 << 32);
++ * max_aperture = NV_MM_DEFAULT_USER_SIZE (1 << 37); r32_fixed_split =
++ * nvgpu_gmmu_va_small_page_limit() (56 GiB); platform_unified = T210 platform
++ * unify_address_spaces (false); big_pages = !mm->disable_bigpage.
++ */
++struct r36x_vm_layout {
++	uint32_t big_page_size;      /* 0 = default chosen by the kernel */
++	uint64_t low_hole;           /* -> __nvgpu_vm_init(low_hole) */
++	uint64_t kernel_reserved;
++	uint64_t aperture_size;      /* -> __nvgpu_vm_init(aperture_size) */
++	uint64_t split;              /* 0 when unified or without big pages */
++	int unified;
++	int big_pages;               /* -> __nvgpu_vm_init(big_pages); R36: big_page_size 0 => none */
++	int needs_split_param;       /* 1: R32 vm init must take the split as a parameter */
++	int needs_unified_param;     /* 1: R32 vm init must take a per-AS unified flag */
++};
++
++static inline int r36x_alloc_as(const struct r36_alloc_as_args *in, uint32_t pde_coverage_bits,
++				uint64_t kernel_reserved, uint64_t max_aperture, uint64_t r32_fixed_split,
++				int platform_unified, int big_pages, struct r32_alloc_as_args *out,
++				struct r36x_vm_layout *vm)
++{
++	uint64_t pde_mask = (1ull << pde_coverage_bits) - 1;
++	int unified;
++
++	if (in->flags & ~R36X_ALLOC_AS_FLAGS_UNIFIED_VA)
++		return -R36X_EINVAL;
++	if (in->reserved || !r36x_zero(in->padding, sizeof(in->padding)))
++		return -R36X_EINVAL;
++	if (in->big_page_size && (in->big_page_size & (in->big_page_size - 1)))
++		return -R36X_EINVAL;                       /* R36: is_power_of_2 */
++	unified = platform_unified || (in->flags & R36X_ALLOC_AS_FLAGS_UNIFIED_VA);
++	if (in->big_page_size == 0)
++		big_pages = 0;                             /* R36: big_page_size 0 => no big pages */
++	if (!in->va_range_start || (in->va_range_start & pde_mask))
++		return -R36X_EINVAL;
++	if (!in->va_range_end || (in->va_range_end & pde_mask))
++		return -R36X_EINVAL;
++	if (in->va_range_start >= in->va_range_end)
++		return -R36X_EINVAL;
++	if (unified || !big_pages) {
++		if (in->va_range_split)
++			return -R36X_EINVAL;
++	} else {
++		if (!in->va_range_split || (in->va_range_split & pde_mask))
++			return -R36X_EINVAL;
++		if (in->va_range_split <= in->va_range_start || in->va_range_split >= in->va_range_end)
++			return -R36X_EINVAL;
++	}
++	/* R36: aperture = low_hole + user + kernel must not exceed the default aperture */
++	if (in->va_range_end > max_aperture || kernel_reserved > max_aperture - in->va_range_end)
++		return -R36X_EINVAL;
++	out->big_page_size = in->big_page_size;
++	out->as_fd = -1;
++	out->flags = 0;                                    /* never USERSPACE_MANAGED */
++	out->reserved = 0;
++	vm->big_page_size = in->big_page_size;
++	vm->low_hole = in->va_range_start;
++	vm->kernel_reserved = kernel_reserved;
++	vm->aperture_size = in->va_range_end + kernel_reserved;
++	vm->split = (unified || !big_pages) ? 0 : in->va_range_split;
++	vm->unified = unified;
++	vm->big_pages = big_pages;
++	vm->needs_split_param = !unified && big_pages && in->va_range_split != r32_fixed_split;
++	vm->needs_unified_param = unified != !!platform_unified;
++	return 0;
++}
++
++static inline void r36x_alloc_as_out(const struct r32_alloc_as_args *r32, struct r36_alloc_as_args *r36)
++{
++	r36->as_fd = r32->as_fd;                           /* the only output */
++}
++
++/*
++ * ---- OPEN_TSG ----
++ * This driver does not share a TSG between files. R36 refuses the SHARE flag
++ * with source_device_instance_id 0 or share_token 0; this driver reports
++ * device_instance_id 0 (0041) and issues no token, so no caller has valid ones.
++ */
++static inline int r36x_open_tsg(const struct r36_open_tsg_args *in, struct r32_open_tsg_args *out)
++{
++	if (in->flags)                                     /* SHARE; R36 ignores unknown flags */
++		return -R36X_EINVAL;
++	if (in->source_device_instance_id || in->share_token)
++		return -R36X_EINVAL;                       /* R36 rejects these without SHARE */
++	out->tsg_fd = 0;
++	out->reserved = 0;
++	return 0;
++}
++
++static inline void r36x_open_tsg_out(const struct r32_open_tsg_args *r32, struct r36_open_tsg_args *r36)
++{
++	r36->tsg_fd = r32->tsg_fd;
++}
++
++/* ---- AS ALLOC_SPACE / FREE_SPACE ---- */
++static inline int r36x_alloc_space(const struct r36_as_alloc_space_args *in, struct r32_as_alloc_space_args *out)
++{
++	if (in->pages > 0xffffffffull)                     /* R32 nvgpu_vm_area_alloc takes u32 pages */
++		return -R36X_EINVAL;
++	if (in->flags & ~(R36X_ALLOC_SPACE_FIXED_OFFSET | R36X_ALLOC_SPACE_SPARSE))
++		return -R36X_EINVAL;
++	if (!r36x_zero(in->padding, sizeof(in->padding)))
++		return -R36X_EINVAL;
++	out->pages = (uint32_t)in->pages;
++	out->page_size = in->page_size;
++	out->flags = in->flags;
++	out->padding = 0;
++	out->o_a.offset = in->o_a.offset;                  /* same union, same meaning */
++	return 0;
++}
++
++static inline void r36x_alloc_space_out(const struct r32_as_alloc_space_args *r32, struct r36_as_alloc_space_args *r36)
++{
++	r36->o_a.offset = r32->o_a.offset;                 /* allocated GPU VA */
++}
++
++static inline int r36x_free_space(const struct r36_as_free_space_args *in, struct r32_as_free_space_args *out)
++{
++	if (!r36x_zero(in->padding, sizeof(in->padding)))
++		return -R36X_EINVAL;
++	out->offset = in->offset;                          /* the only field either handler uses */
++	out->pages = (uint32_t)in->pages;                  /* ignored by R32 and R36 */
++	out->page_size = in->page_size;                    /* ignored by R32 and R36 */
++	return 0;
++}
++
++/* ---- SETUP_BIND, kernel-mode submit only ---- */
++static inline int r36x_setup_bind(const struct r36_setup_bind_args *in, int vpr_available,
++				  struct r32_setup_bind_args *out)
++{
++	uint32_t known = R36X_SETUP_BIND_VPR_ENABLED | R36X_SETUP_BIND_DETERMINISTIC;
++
++	if (in->flags & (R36X_SETUP_BIND_USERMODE | R36X_SETUP_BIND_USERMODE_GPU_MAP))
++		return -R36X_EINVAL;                       /* GM20B: no usermode class/doorbell */
++	if (in->flags & R36X_SETUP_BIND_REPLAYABLE_FAULTS)
++		return -R36X_EINVAL;                       /* GM20B: no replayable faults */
++	if (in->flags & ~known)
++		return -R36X_EINVAL;
++	if ((in->flags & R36X_SETUP_BIND_VPR_ENABLED) && !vpr_available)
++		return -R36X_EINVAL;
++	/* R36 kernel-mode checks: >= 4 entries, power of two, entries*8 fits u32 */
++	if (in->num_gpfifo_entries < 4 || (in->num_gpfifo_entries & (in->num_gpfifo_entries - 1)))
++		return -R36X_EINVAL;
++	if (in->num_gpfifo_entries > 0xffffffffu / 8u)
++		return -R36X_EINVAL;
++	if (!r36x_zero(in->reserved, sizeof(in->reserved)))
++		return -R36X_EINVAL;
++	/* userd/gpfifo dmabuf fields belong to usermode setup; R32 ignores them without it */
++	out->num_gpfifo_entries = in->num_gpfifo_entries;
++	out->num_inflight_jobs = in->num_inflight_jobs;
++	out->flags = in->flags;
++	out->userd_dmabuf_fd = in->userd_dmabuf_fd;
++	out->gpfifo_dmabuf_fd = in->gpfifo_dmabuf_fd;
++	out->work_submit_token = 0;
++	out->userd_dmabuf_offset = in->userd_dmabuf_offset;
++	out->gpfifo_dmabuf_offset = in->gpfifo_dmabuf_offset;
++	{
++		int i;
++
++		for (i = 0; i < 9; i++)
++			out->reserved[i] = 0;
++	}
++	return 0;
++}
++
++static inline void r36x_setup_bind_out(const struct r32_setup_bind_args *r32, struct r36_setup_bind_args *r36)
++{
++	r36->work_submit_token = r32->work_submit_token;   /* 0 for kernel-mode submit */
++	r36->gpfifo_gpu_va = 0;                            /* usermode-only outputs: defined zeros */
++	r36->userd_gpu_va = 0;
++	r36->usermode_mmio_gpu_va = 0;
++}
++
++/* ---- ZBC pair: GM20B has colour and depth tables only ---- */
++static inline int r36x_zbc_set(const struct r36_zbc_set_table_args *in, struct r32_zbc_set_table_args *out)
++{
++	int i;
++
++	if (in->type != R36X_ZBC_TYPE_COLOR && in->type != R36X_ZBC_TYPE_DEPTH)
++		return -R36X_EINVAL;                       /* STENCIL (3) and unknown */
++	for (i = 0; i < 4; i++) {
++		out->color_ds[i] = in->color_ds[i];
++		out->color_l2[i] = in->color_l2[i];
++	}
++	out->depth = in->depth;                            /* stencil is ignored for these types, as in R36 */
++	out->format = in->format;
++	out->type = in->type;
++	return 0;
++}
++
++static inline int r36x_zbc_query(const struct r36_zbc_query_table_args *in, struct r32_zbc_query_table_args *out)
++{
++	if (in->type > R36X_ZBC_TYPE_DEPTH)
++		return -R36X_EINVAL;                       /* STENCIL (3) and unknown */
++	*out = (struct r32_zbc_query_table_args){0};
++	out->type = in->type;
++	out->index_size = in->index_size;
++	return 0;
++}
++
++static inline void r36x_zbc_query_out(const struct r32_zbc_query_table_args *r32, struct r36_zbc_query_table_args *r36)
++{
++	int i;
++
++	for (i = 0; i < 4; i++) {
++		r36->color_ds[i] = r32->color_ds[i];
++		r36->color_l2[i] = r32->color_l2[i];
++	}
++	r36->depth = r32->depth;
++	r36->stencil = 0;
++	r36->ref_cnt = r32->ref_cnt;
++	r36->format = r32->format;
++	r36->type = r32->type;
++	r36->index_size = r32->index_size;
++}
++
++/* ---- TSG BIND_CHANNEL_EX: GM20B has one context (no VEIDs) ---- */
++static inline int r36x_bind_channel_ex(const struct r36_tsg_bind_channel_ex_args *in, int32_t *channel_fd)
++{
++	if (in->subcontext_id != 0)
++		return -R36X_EINVAL;
++	if (!r36x_zero(in->reserved, sizeof(in->reserved)))
++		return -R36X_EINVAL;                       /* R32 reads TPC-PG fields here */
++	*channel_fd = in->channel_fd;                      /* then the plain BIND_CHANNEL path */
++	return 0;
++}
++
++/* ---- R36 request numbers (nvgpu*.h of R36.4.4) ---- */
++#define NVGPU_GPU_IOCTL_R36_ALLOC_AS \
++	_IOWR(NVGPU_GPU_IOCTL_MAGIC, 8, struct r36_alloc_as_args)
++#define NVGPU_GPU_IOCTL_R36_OPEN_TSG \
++	_IOWR(NVGPU_GPU_IOCTL_MAGIC, 9, struct r36_open_tsg_args)
++#define NVGPU_GPU_IOCTL_R36_ZBC_SET_TABLE \
++	_IOW(NVGPU_GPU_IOCTL_MAGIC, 3, struct r36_zbc_set_table_args)
++#define NVGPU_GPU_IOCTL_R36_ZBC_QUERY_TABLE \
++	_IOWR(NVGPU_GPU_IOCTL_MAGIC, 4, struct r36_zbc_query_table_args)
++#define NVGPU_AS_IOCTL_R36_ALLOC_SPACE \
++	_IOWR(NVGPU_AS_IOCTL_MAGIC, 6, struct r36_as_alloc_space_args)
++#define NVGPU_AS_IOCTL_R36_FREE_SPACE \
++	_IOWR(NVGPU_AS_IOCTL_MAGIC, 3, struct r36_as_free_space_args)
++#define NVGPU_IOCTL_CHANNEL_R36_SETUP_BIND \
++	_IOWR(NVGPU_IOCTL_MAGIC, 128, struct r36_setup_bind_args)
++
++static_assert(NVGPU_GPU_IOCTL_R36_ALLOC_AS == 0xc0404708);
++static_assert(NVGPU_GPU_IOCTL_R36_OPEN_TSG == 0xc0184709);
++static_assert(NVGPU_GPU_IOCTL_R36_ZBC_SET_TABLE == 0x40304703);
++static_assert(NVGPU_GPU_IOCTL_R36_ZBC_QUERY_TABLE == 0xc0384704);
++static_assert(NVGPU_AS_IOCTL_R36_ALLOC_SPACE == 0xc0204106);
++static_assert(NVGPU_AS_IOCTL_R36_FREE_SPACE == 0xc0204103);
++static_assert(NVGPU_IOCTL_CHANNEL_R36_SETUP_BIND == 0xc0684880);
++/* The R32 mirrors are the real R32 UAPI layouts of this tree. */
++static_assert(sizeof(struct r32_alloc_as_args) == sizeof(struct nvgpu_alloc_as_args));
++static_assert(sizeof(struct r32_open_tsg_args) == sizeof(struct nvgpu_gpu_open_tsg_args));
++static_assert(sizeof(struct r32_as_alloc_space_args) == sizeof(struct nvgpu_as_alloc_space_args));
++static_assert(sizeof(struct r32_as_free_space_args) == sizeof(struct nvgpu_as_free_space_args));
++static_assert(sizeof(struct r32_setup_bind_args) == sizeof(struct nvgpu_channel_setup_bind_args));
++static_assert(sizeof(struct r32_zbc_set_table_args) == sizeof(struct nvgpu_gpu_zbc_set_table_args));
++static_assert(sizeof(struct r32_zbc_query_table_args) == sizeof(struct nvgpu_gpu_zbc_query_table_args));
++static_assert(NVGPU_GPU_IOCTL_ALLOC_AS == 0xc0104708);
++static_assert(NVGPU_IOCTL_CHANNEL_SETUP_BIND == 0xc0504880);
++
++/* Largest R36 argument handled by a dispatcher with a smaller R32 buffer. */
++#define NVGPU_R36_MAX_ARG_SIZE	sizeof(struct r36_setup_bind_args)
++
++#endif
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_tsg.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_tsg.c
+@@ -98,6 +98,14 @@ static int gk20a_tsg_ioctl_bind_channel_ex(struct gk20a *g,
+ 
+ 	if (arg->subcontext_id < g->fifo.max_subctx_count) {
+ 		ch->subctx_id = arg->subcontext_id;
++	} else if (g->fifo.max_subctx_count == 0U && arg->subcontext_id == 0U &&
++		   !arg->tpc_pg_enabled && !arg->num_active_tpcs &&
++		   !memchr_inv(arg->reserved, 0, sizeof(arg->reserved))) {
++		/*
++		 * R36 BIND_CHANNEL_EX on a chip without subcontexts (GM20B):
++		 * the one context, i.e. plain BIND_CHANNEL.
++		 */
++		ch->subctx_id = 0;
+ 	} else {
+ 		err = -EINVAL;
+ 		goto ch_put;

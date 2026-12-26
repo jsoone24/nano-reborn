@@ -1,0 +1,8 @@
+# Nano Reborn: system default applications (users can override them in Settings > Default Apps).
+# Web: Chromium as on the stock JetPack image, then Firefox; mail: Thunderbird.
+[Default Applications]
+x-scheme-handler/http=chromium.desktop;firefox.desktop;
+x-scheme-handler/https=chromium.desktop;firefox.desktop;
+text/html=chromium.desktop;firefox.desktop;
+application/xhtml+xml=chromium.desktop;firefox.desktop;
+x-scheme-handler/mailto=thunderbird.desktop;

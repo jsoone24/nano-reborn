@@ -1,0 +1,50 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -326,3 +326,47 @@
+ 		};
+ 	};
+ };
++
++/*
++ * Guaranteed throttle floors on the hottest zone. Stock L4T throttles CPU and
++ * GPU together ("cpu-balanced"/"gpu-balanced"). Above these CPU-zone trips the
++ * cooling devices are held at least at the lower bound, so the throttle cannot
++ * fall back while the board stays hot.
++ */
++&{/thermal-zones/cpu-thermal} {
++	trips {
++		cpu_floor1_jnr: cpu-floor1-jnr {
++			temperature = <94000>;
++			hysteresis = <3000>;
++			type = "passive";
++		};
++
++		cpu_floor2_jnr: cpu-floor2-jnr {
++			temperature = <97000>;
++			hysteresis = <3000>;
++			type = "passive";
++		};
++	};
++
++	cooling-maps {
++		map-floor1-cpu-jnr {
++			trip = <&cpu_floor1_jnr>;
++			cooling-device = <&{/cpus/cpu@0} 6 0xffffffff>;
++		};
++
++		map-floor1-gpu-jnr {
++			trip = <&cpu_floor1_jnr>;
++			cooling-device = <&{/gpu@57000000} 3 0xffffffff>;
++		};
++
++		map-floor2-cpu-jnr {
++			trip = <&cpu_floor2_jnr>;
++			cooling-device = <&{/cpus/cpu@0} 10 0xffffffff>;
++		};
++
++		map-floor2-gpu-jnr {
++			trip = <&cpu_floor2_jnr>;
++			cooling-device = <&{/gpu@57000000} 7 0xffffffff>;
++		};
++	};
++};

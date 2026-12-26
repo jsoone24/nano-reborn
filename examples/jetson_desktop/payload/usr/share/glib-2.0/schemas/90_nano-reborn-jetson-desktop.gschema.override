@@ -1,0 +1,36 @@
+# Nano Reborn: Jetson desktop defaults (stock L4T wallpaper, logo and dock).
+# Sorted after Ubuntu's 10_ubuntu-settings.gschema.override, so these defaults win for the plain schema and for
+# the Ubuntu session (desktop-specific sections ":ubuntu") and the GDM greeter (":GNOME-Greeter").
+# Users can still change everything; these are system defaults only.
+# Dock: the stock JetPack 4.6 favourites (ubuntu-settings 18.04.7 [org.gnome.shell] favorite-apps) mapped to
+# Noble desktop ids; the live-installer entry (ubiquity) is dropped.
+
+[org.gnome.desktop.background]
+picture-uri='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+picture-uri-dark='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+picture-options='zoom'
+
+[org.gnome.desktop.background:ubuntu]
+picture-uri='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+picture-uri-dark='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+picture-options='zoom'
+show-desktop-icons=true
+
+[org.gnome.desktop.background:GNOME-Greeter]
+picture-uri='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+picture-uri-dark='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+
+[org.gnome.desktop.screensaver]
+picture-uri='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+
+[org.gnome.desktop.screensaver:ubuntu]
+picture-uri='file:///usr/share/backgrounds/nano-reborn/nano-reborn-wallpaper.svg'
+
+[org.gnome.login-screen]
+logo='/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg'
+
+[org.gnome.shell]
+favorite-apps=['firefox.desktop', 'thunderbird.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Rhythmbox3.desktop', 'libreoffice-writer.desktop', 'org.gnome.Software.desktop', 'yelp.desktop']
+
+[org.gnome.shell:ubuntu]
+favorite-apps=['firefox.desktop', 'thunderbird.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Rhythmbox3.desktop', 'libreoffice-writer.desktop', 'org.gnome.Software.desktop', 'yelp.desktop']

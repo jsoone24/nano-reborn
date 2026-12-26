@@ -1,0 +1,497 @@
+--- a/nvmap_heap.c
++++ b/nvmap_heap.c
+@@ -43,6 +43,7 @@
+ #include "nvmap_priv.h"
+ #include "nvmap_heap.h"
+ #include "nvmap-cma-extent.h"
++#include "nvmap-heap-provider.h"
+ 
+ /*
+  * "carveouts" are platform-defined regions of physically contiguous memory
+@@ -64,6 +65,7 @@
+ 	size_t align;
+ 	struct nvmap_heap *heap;
+ 	struct list_head free_list;
++	struct nvmap_heap_allocation allocation;
+ };
+ 
+ struct nvmap_heap {
+@@ -83,6 +85,8 @@
+ 	int vm_id;       /* Used only if is_ivm == true */
+ 	bool is_ivm_vpr; /* Used only if is_ivm == true */
+ 	struct nvmap_pm_ops pm_ops;
++	struct nvmap_heap_provider provider;
++	int last_error;
+ };
+ 
+ struct device *dma_dev_from_handle(unsigned long type)
+@@ -133,73 +137,35 @@
+ 			heap_root, (u32 *)&heap->len);
+ }
+ 
+-static phys_addr_t nvmap_alloc_mem(struct nvmap_heap *h, size_t len,
+-				   phys_addr_t *start)
+-{
+-	phys_addr_t pa;
+-	DEFINE_DMA_ATTRS(attrs);
+-	struct device *dev = h->dma_dev;
+-
+-	dma_set_attr(DMA_ATTR_ALLOC_EXACT_SIZE, __DMA_ATTR(attrs));
+-
+-#ifdef CONFIG_TEGRA_VIRTUALIZATION
+-	if (start && h->is_ivm) {
+-		void *ret;
+-		pa = h->base + (*start);
+-		ret = dma_mark_declared_memory_occupied(dev, pa, len,
+-					__DMA_ATTR(attrs));
+-		if (IS_ERR(ret)) {
+-			dev_err(dev, "Failed to reserve (%pa) len(%zu)\n",
+-					&pa, len);
+-			return DMA_ERROR_CODE;
+-		} else {
+-			dev_dbg(dev, "reserved (%pa) len(%zu)\n",
+-				&pa, len);
+-		}
+-	} else
+-#endif
+-	{
+-		(void)dma_alloc_attrs(dev, len, &pa,
+-				GFP_KERNEL, __DMA_ATTR(attrs));
+-		if (!dma_mapping_error(dev, pa)) {
+-			int ret;
+-
+-			dev_dbg(dev, "Allocated addr (%pa) len(%zu)\n",
+-					&pa, len);
+-			if (!dma_is_coherent_dev(dev) && h->cma_dev) {
+-				ret = nvmap_cache_maint_phys_range(
+-					NVMAP_CACHE_OP_WB, pa, pa + len,
+-					true, true);
+-				if (!ret)
+-					return pa;
+-
+-				dev_err(dev, "cache WB on (%pa, %zu) failed\n",
+-					&pa, len);
+-			}
+-		}
+-	}
+-
+-	return pa;
+-}
+-
+-static void nvmap_free_mem(struct nvmap_heap *h, phys_addr_t base,
+-				size_t len)
+-{
+-	struct device *dev = h->dma_dev;
+-	DEFINE_DMA_ATTRS(attrs);
+-
+-	dma_set_attr(DMA_ATTR_ALLOC_EXACT_SIZE, __DMA_ATTR(attrs));
+-	dev_dbg(dev, "Free base (%pa) size (%zu)\n", &base, len);
+-#ifdef CONFIG_TEGRA_VIRTUALIZATION
+-	if (h->is_ivm && !h->can_alloc) {
+-		dma_mark_declared_memory_unoccupied(dev, base, len, __DMA_ATTR(attrs));
+-	} else
+-#endif
+-	{
+-		dma_free_attrs(dev, len,
+-			        (void *)(uintptr_t)base,
+-			        (dma_addr_t)base, __DMA_ATTR(attrs));
+-	}
++static int nvmap_alloc_mem(struct nvmap_heap *heap, size_t len, size_t align,
++                           phys_addr_t *start,
++                           struct nvmap_heap_allocation *allocation)
++{
++    int error;
++
++    if (heap->is_ivm)
++        return -EOPNOTSUPP;
++    error = nvmap_heap_provider_alloc(&heap->provider, len, align, start,
++                                      allocation);
++    if (error)
++        return error;
++    if (allocation->kind == NVMAP_HEAP_PROVIDER_DIRECT_CMA &&
++        !dev_is_dma_coherent(allocation->dma.owner)) {
++        error = nvmap_cache_maint_phys_range(NVMAP_CACHE_OP_WB,
++                allocation->physical, allocation->physical + len, true, true);
++        if (error) {
++            int cleanup = nvmap_heap_provider_free(&heap->provider,
++                    allocation->physical, len, allocation);
++            return cleanup ? cleanup : error;
++        }
++    }
++    return 0;
++}
++
++static int nvmap_free_mem(struct nvmap_heap *heap, phys_addr_t base,
++                          size_t len, struct nvmap_heap_allocation *allocation)
++{
++    return nvmap_heap_provider_free(&heap->provider, base, len, allocation);
+ }
+ 
+ /*
+@@ -213,8 +179,19 @@
+ 					      phys_addr_t *start)
+ {
+ 	struct list_block *heap_block = NULL;
+-	dma_addr_t dev_base;
++	phys_addr_t dev_base;
++	int error;
+ 	struct device *dev = heap->dma_dev;
++
++    if (!len || len > SIZE_MAX - (PAGE_SIZE - 1) || !align ||
++        !is_power_of_2(align)) {
++        heap->last_error = -EINVAL;
++        return NULL;
++    }
++    if (heap->is_ivm || start || base_max) {
++        heap->last_error = -EOPNOTSUPP;
++        return NULL;
++    }
+ 
+ 	/* since pages are only mappable with one cache attribute,
+ 	 * and most allocations from carveout heaps are DMA coherent
+@@ -232,24 +209,20 @@
+ 
+ 	heap_block = kmem_cache_zalloc(heap_block_cache, GFP_KERNEL);
+ 	if (!heap_block) {
++		heap->last_error = -ENOMEM;
+ 		dev_err(dev, "%s: failed to alloc heap block %s\n",
+ 			__func__, dev_name(dev));
+ 		goto fail_heap_block_alloc;
+ 	}
+ 
+-	dev_base = nvmap_alloc_mem(heap, len, start);
+-	if (dma_mapping_error(dev, dev_base)) {
+-		dev_err(dev, "failed to alloc mem of size (%zu)\n",
+-			len);
+-		if (dma_is_coherent_dev(dev)) {
+-			struct dma_coherent_stats stats;
+-
+-			dma_get_coherent_stats(dev, &stats);
+-			dev_err(dev, "used:%zu,curr_size:%zu max:%zu\n",
+-				stats.used, stats.size, stats.max);
+-		}
+-		goto fail_dma_alloc;
+-	}
++    error = nvmap_alloc_mem(heap, len, align, start, &heap_block->allocation);
++    heap->last_error = error;
++    if (error) {
++        dev_err(dev, "typed provider %u failed: %d\n",
++                heap->provider.kind, error);
++        goto fail_dma_alloc;
++    }
++    dev_base = heap_block->allocation.physical;
+ 
+ 	heap_block->block.base = dev_base;
+ 	heap_block->orig_addr = dev_base;
+@@ -267,17 +240,20 @@
+ 	return NULL;
+ }
+ 
+-static struct list_block *do_heap_free(struct nvmap_heap_block *block)
++static int do_heap_free(struct nvmap_heap_block *block)
+ {
+ 	struct list_block *b = container_of(block, struct list_block, block);
+ 	struct nvmap_heap *heap = b->heap;
+ 
+-	list_del(&b->all_list);
+-
+-	nvmap_free_mem(heap, block->base, b->size);
++    int error = nvmap_free_mem(heap, block->base, b->size, &b->allocation);
++
++    heap->last_error = error;
++    if (error)
++        return error;
++    list_del(&b->all_list);
+ 	kmem_cache_free(heap_block_cache, b);
+ 
+-	return b;
++	return 0;
+ }
+ 
+ /* nvmap_heap_alloc: allocates a block of memory of len bytes, aligned to
+@@ -401,7 +377,12 @@
+ 
+ 	lb = container_of(b, struct list_block, block);
+ 	nvmap_flush_heap_block(NULL, b, lb->size, lb->mem_prot);
+-	do_heap_free(b);
++    if (do_heap_free(b)) {
++        /* Corrupt ownership must not unlink storage or release the PM hold. */
++        WARN_ON(1);
++        mutex_unlock(&h->lock);
++        return;
++    }
+ 	/*
+ 	 * If this HEAP has pm_ops defined and powering off the
+ 	 * RAM attached with the HEAP returns error, raise warning.
+--- /dev/null
++++ b/nvmap-heap-provider.h
+@@ -0,0 +1,100 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_HEAP_PROVIDER_H
++#define NVMAP_HEAP_PROVIDER_H
++#include "nvmap-phys-pool.h"
++#include "nvmap-dma-zero-lease.h"
++/* Internal backing contract. A factory must select an actual ordinary supplier.
++ * Unbound/protected/resizable/IVM inputs are never guessed from cma_dev.
++ * Caller serializes the provider/allocation and keeps backing/devices alive. */
++enum nvmap_heap_provider_kind {
++    NVMAP_HEAP_PROVIDER_UNBOUND,
++    NVMAP_HEAP_PROVIDER_FIXED,
++    NVMAP_HEAP_PROVIDER_DIRECT_CMA,
++};
++struct nvmap_heap_provider {
++    enum nvmap_heap_provider_kind kind;
++    struct nvmap_phys_pool *fixed;
++    struct device *dma_dev;
++};
++struct nvmap_heap_allocation {
++    struct nvmap_heap_provider *owner;
++    enum nvmap_heap_provider_kind kind;
++    struct nvmap_phys_pool *fixed;
++    phys_addr_t physical;
++    size_t bytes;
++    struct nvmap_dma_lease dma;
++    bool active;
++};
++static inline int nvmap_heap_provider_alloc(struct nvmap_heap_provider *provider,
++        size_t bytes, size_t alignment, phys_addr_t *start,
++        struct nvmap_heap_allocation *allocation)
++{
++    struct nvmap_heap_allocation result = {0};
++    int error;
++    if (!provider || !allocation || !bytes || !alignment ||
++        !is_power_of_2(alignment))
++        return -EINVAL;
++    if (bytes > SIZE_MAX - (PAGE_SIZE - 1))
++        return -EOVERFLOW;
++    if (allocation->active)
++        return -EBUSY;
++    if (start)
++        return -EOPNOTSUPP;
++    result.owner = provider;
++    result.kind = provider->kind;
++    result.bytes = bytes;
++    switch (provider->kind) {
++    case NVMAP_HEAP_PROVIDER_FIXED:
++        if (!provider->fixed || !provider->fixed->bitmap)
++            return -ENODEV;
++        result.fixed = provider->fixed;
++        error = nvmap_phys_pool_alloc(result.fixed, bytes, alignment,
++                                      &result.physical);
++        break;
++    case NVMAP_HEAP_PROVIDER_DIRECT_CMA:
++        if (!provider->dma_dev || alignment > PAGE_SIZE)
++            return -EOPNOTSUPP;
++        error = nvmap_dma_lease_alloc(provider->dma_dev, bytes,
++                DMA_ATTR_NO_KERNEL_MAPPING, GFP_KERNEL, &result.dma);
++        if (!error)
++            result.physical = dma_to_phys(result.dma.owner, result.dma.handle);
++        break;
++    default:
++        return -EOPNOTSUPP;
++    }
++    if (error)
++        return error;
++    result.active = true;
++    *allocation = result;
++    return 0;
++}
++static inline int nvmap_heap_provider_free(struct nvmap_heap_provider *provider,
++        phys_addr_t physical, size_t bytes,
++        struct nvmap_heap_allocation *allocation)
++{
++    int error;
++    if (!provider || !allocation)
++        return -EINVAL;
++    if (!allocation->active)
++        return -ENOENT;
++    if (allocation->owner != provider)
++        return -EXDEV;
++    if (allocation->physical != physical || allocation->bytes != bytes)
++        return -EINVAL;
++    /* Free the original saved backend/supplier, never current selection. */
++    switch (allocation->kind) {
++    case NVMAP_HEAP_PROVIDER_FIXED:
++        error = nvmap_phys_pool_free(allocation->fixed, physical, bytes);
++        break;
++    case NVMAP_HEAP_PROVIDER_DIRECT_CMA:
++        error = nvmap_dma_lease_free(&allocation->dma, allocation->dma.owner,
++                bytes, allocation->dma.cookie, allocation->dma.handle);
++        break;
++    default:
++        return -EOPNOTSUPP;
++    }
++    if (!error)
++        memset(allocation, 0, sizeof(*allocation));
++    return error;
++}
++#endif
+--- /dev/null
++++ b/nvmap-phys-pool.h
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_PHYS_POOL_H
++#define NVMAP_PHYS_POOL_H
++#include <linux/bitmap.h>
++#include <linux/list.h>
++#include <linux/mm.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++
++/* Caller owns the entire physical extent. No CPU or DMA mapping is created.
++ * This fixed, exclusive provider is not a CMA/VPR/resizable provider.
++ * Caller must quiesce users before teardown; a live allocation rejects destroy.
++ */
++struct nvmap_phys_pool {
++    phys_addr_t base;
++    unsigned long pages;
++    unsigned long *bitmap;
++    spinlock_t lock;
++    struct list_head allocations;
++};
++struct nvmap_phys_record {
++    struct list_head entry;
++    unsigned long index, pages;
++    size_t bytes;
++};
++static inline int nvmap_phys_pool_init(struct nvmap_phys_pool *pool,
++                                      phys_addr_t base, size_t bytes)
++{
++    unsigned long *bitmap;
++    unsigned long pages;
++
++    if (!pool || !bytes || (base & (PAGE_SIZE-1)) || (bytes & (PAGE_SIZE-1)))
++        return -EINVAL;
++    if (bytes > (phys_addr_t)~0ULL-base)
++        return -EOVERFLOW;
++    pages=bytes>>PAGE_SHIFT;
++    if (pages>INT_MAX)
++        return -E2BIG;
++    if (pool->bitmap)
++        return -EBUSY;
++    bitmap=bitmap_zalloc(pages,GFP_KERNEL);
++    if (!bitmap)
++        return -ENOMEM;
++    pool->base=base;pool->pages=pages;pool->bitmap=bitmap;
++    spin_lock_init(&pool->lock);INIT_LIST_HEAD(&pool->allocations);
++    return 0;
++}
++static inline int nvmap_phys_pool_alloc(struct nvmap_phys_pool *pool, size_t bytes,
++                                       size_t alignment, phys_addr_t *address)
++{
++    struct nvmap_phys_record *record;
++    unsigned long count,index,mask,offset,flags;
++
++    if (!pool || !pool->bitmap || !address || !bytes || !alignment ||
++        !is_power_of_2(alignment))
++        return -EINVAL;
++    if (bytes>SIZE_MAX-(PAGE_SIZE-1))
++        return -EOVERFLOW;
++    count=PAGE_ALIGN(bytes)>>PAGE_SHIFT;
++    if (count>pool->pages)
++        return -ENOSPC;
++    alignment=max_t(size_t,alignment,PAGE_SIZE);
++    mask=(alignment>>PAGE_SHIFT)-1;
++    offset=(pool->base>>PAGE_SHIFT)&mask;
++    record=kmalloc(sizeof(*record),GFP_KERNEL);
++    if (!record)
++        return -ENOMEM;
++    spin_lock_irqsave(&pool->lock,flags);
++    index=bitmap_find_next_zero_area_off(pool->bitmap,pool->pages,0,count,mask,offset);
++    if (index>=pool->pages || count>pool->pages-index) {
++        spin_unlock_irqrestore(&pool->lock,flags);kfree(record);
++        return -ENOSPC;
++    }
++    bitmap_set(pool->bitmap,index,count);
++    record->index=index;record->pages=count;record->bytes=bytes;
++    list_add_tail(&record->entry,&pool->allocations);
++    *address=pool->base+((phys_addr_t)index<<PAGE_SHIFT);
++    spin_unlock_irqrestore(&pool->lock,flags);
++    return 0;
++}
++static inline int nvmap_phys_pool_free(struct nvmap_phys_pool *pool,
++                                      phys_addr_t address, size_t bytes)
++{
++    struct nvmap_phys_record *record;
++    unsigned long index,flags,i;
++    int error=-ENOENT;
++
++    if (!pool || !pool->bitmap || !bytes || address<pool->base ||
++        ((address-pool->base)&(PAGE_SIZE-1)))
++        return -EINVAL;
++    index=(address-pool->base)>>PAGE_SHIFT;
++    if (index>=pool->pages)
++        return -EINVAL;
++    spin_lock_irqsave(&pool->lock,flags);
++    list_for_each_entry(record,&pool->allocations,entry) {
++        if (record->index!=index)
++            continue;
++        if (record->bytes!=bytes) {error=-EINVAL;break;}
++        for (i=0;i<record->pages;i++)
++            if (!test_bit(index+i,pool->bitmap)) {error=-EINVAL;break;}
++        if (error==-EINVAL)
++            break;
++        bitmap_clear(pool->bitmap,index,record->pages);
++        list_del(&record->entry);
++        spin_unlock_irqrestore(&pool->lock,flags);kfree(record);
++        return 0;
++    }
++    spin_unlock_irqrestore(&pool->lock,flags);
++    return error;
++}
++static inline int nvmap_phys_pool_destroy(struct nvmap_phys_pool *pool)
++{
++    unsigned long flags,*bitmap;
++    if (!pool || !pool->bitmap)
++        return -EINVAL;
++    spin_lock_irqsave(&pool->lock,flags);
++    if (!list_empty(&pool->allocations) || !bitmap_empty(pool->bitmap,pool->pages)) {
++        spin_unlock_irqrestore(&pool->lock,flags);return -EBUSY;
++    }
++    bitmap=pool->bitmap;pool->bitmap=NULL;pool->pages=0;
++    spin_unlock_irqrestore(&pool->lock,flags);bitmap_free(bitmap);
++    return 0;
++}
++#endif
+--- /dev/null
++++ b/nvmap-dma-zero-lease.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LAB_NVMAP_DMA_ZERO_LEASE_H
++#define LAB_NVMAP_DMA_ZERO_LEASE_H
++#include <linux/dma-mapping.h>
++#include <linux/dma-direct.h>
++#include <linux/errno.h>
++#include <linux/string.h>
++/* Serialized prototype: caller keeps device alive and does not alter fields.
++ * Explicit supplier clears/prepares direct-CMA pages; mapping/protection remain open.
++ */
++struct nvmap_dma_lease {
++    struct device *owner;
++    void *cookie;
++    dma_addr_t handle;
++    size_t bytes;
++    unsigned long attrs;
++    bool active;
++};
++static int nvmap_dma_lease_alloc(struct device *dev,size_t bytes,unsigned long attrs,gfp_t gfp,struct nvmap_dma_lease *lease)
++{
++    struct nvmap_dma_lease result={0};int error;
++    if(!dev||!lease||!bytes||bytes>SIZE_MAX-(PAGE_SIZE-1))return -EINVAL;
++    if(lease->active)return -EBUSY;
++    if(attrs!=DMA_ATTR_NO_KERNEL_MAPPING)return -EOPNOTSUPP;
++    result.owner=dev;result.bytes=bytes;result.attrs=attrs;
++    error=dma_direct_alloc_zeroed_cma_nomap(dev,bytes,gfp,&result.cookie,&result.handle);
++    if(error)return error;
++    result.active=true;*lease=result;return 0;
++}
++static int nvmap_dma_lease_free(struct nvmap_dma_lease *lease,struct device *owner,size_t bytes,void *cookie,dma_addr_t handle)
++{
++    if(!lease)return -EINVAL;
++    if(!lease->active)return -ENOENT;
++    if(owner!=lease->owner)return -EXDEV;
++    if(bytes!=lease->bytes||cookie!=lease->cookie||handle!=lease->handle)return -EINVAL;
++    dma_free_attrs(lease->owner,lease->bytes,lease->cookie,lease->handle,lease->attrs);
++    memset(lease,0,sizeof(*lease));return 0;
++}
++#endif

@@ -1,0 +1,1826 @@
+--- a/drivers/gpu/drm/tegra/Kconfig
++++ b/drivers/gpu/drm/tegra/Kconfig
+@@ -35,6 +35,14 @@ config DRM_TEGRA_DEBUG
+ 	help
+ 	  Say yes here to enable debugging support.
+ 
++config DRM_TEGRA_NVHOST_CHANNEL
++	bool "L4T R32 nvhost channel devices (Jetson Nano)"
++	depends on TEGRA_NVHOST_COMPAT && !(DRM_TEGRA=y && TEGRA_NVHOST_COMPAT=m)
++	help
++	  /dev/nvhost-vic with the L4T R32 channel ioctls (submit, syncpoint,
++	  clock, timeout) on the tegra-drm VIC client, for the stock Jetson
++	  Nano multimedia userspace.
++
+ config DRM_TEGRA_STAGING
+ 	bool "Enable HOST1X interface"
+ 	depends on STAGING
+--- a/drivers/gpu/drm/tegra/Makefile
++++ b/drivers/gpu/drm/tegra/Makefile
+@@ -29,6 +29,7 @@ tegra-drm-y := \
+ 	riscv.o
+ 
+ tegra-drm-y += trace.o
++tegra-drm-$(CONFIG_DRM_TEGRA_NVHOST_CHANNEL) += nvhost_channel.o nvhost_translate.o nvenc.o
+ 
+ tegra-drm-$(CONFIG_DRM_FBDEV_EMULATION) += fbdev.o
+ 
+--- a/drivers/gpu/drm/tegra/drm.c
++++ b/drivers/gpu/drm/tegra/drm.c
+@@ -1383,6 +1383,9 @@ static const struct of_device_id host1x_drm_subdevs[] = {
+ 	{ .compatible = "nvidia,tegra210-vic", },
+ 	{ .compatible = "nvidia,tegra210-nvdec", },
+ 	{ .compatible = "nvidia,tegra210-nvjpg", },
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++	{ .compatible = "nvidia,tegra210-nvenc", },
++#endif
+ 	{ .compatible = "nvidia,tegra186-display", },
+ 	{ .compatible = "nvidia,tegra186-dc", },
+ 	{ .compatible = "nvidia,tegra186-sor", },
+@@ -1422,6 +1425,9 @@ static struct platform_driver * const drivers[] = {
+ 	&tegra_vic_driver,
+ 	&tegra_nvdec_driver,
+ 	&tegra_nvjpg_driver,
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++	&tegra_nvenc_driver,
++#endif
+ };
+ 
+ static int __init host1x_drm_init(void)
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -210,5 +210,6 @@ extern struct platform_driver tegra_gr3d_driver;
+ extern struct platform_driver tegra_vic_driver;
+ extern struct platform_driver tegra_nvdec_driver;
+ extern struct platform_driver tegra_nvjpg_driver;
++extern struct platform_driver tegra_nvenc_driver;
+ 
+ #endif /* HOST1X_DRM_H */
+--- a/drivers/gpu/drm/tegra/nvdec.c
++++ b/drivers/gpu/drm/tegra/nvdec.c
+@@ -18,6 +18,7 @@
+ #include <soc/tegra/mc.h>
+ 
+ #include "drm.h"
++#include "nvhost_channel.h"
+ #include "falcon.h"
+ #include "riscv.h"
+ #include "vic.h"
+@@ -42,6 +43,9 @@ struct nvdec {
+ 	struct device *dev;
+ 	struct clk_bulk_data clks[3];
+ 	unsigned int num_clks;
++
++	/* L4T R32 /dev/nvhost-nvdec (CONFIG_DRM_TEGRA_NVHOST_CHANNEL) */
++	struct nvhost_chan_dev *nvhost;
+ 	struct reset_control *reset;
+ 
+ 	/* Platform configuration */
+@@ -179,6 +183,14 @@ static int nvdec_init(struct host1x_client *client)
+ 	if (err < 0)
+ 		goto free_syncpt;
+ 
++	nvdec->nvhost = tegra_nvhost_channel_register(client, nvdec->channel,
++						      nvdec->clks[0].clk,
++						      HOST1X_CLASS_NVDEC, "nvdec");
++	if (IS_ERR(nvdec->nvhost)) {
++		dev_warn(nvdec->dev, "no /dev/nvhost-nvdec: %ld\n", PTR_ERR(nvdec->nvhost));
++		nvdec->nvhost = NULL;
++	}
++
+ 	/*
+ 	 * Inherit the DMA parameters (such as maximum segment size) from the
+ 	 * parent host1x device.
+@@ -205,6 +217,10 @@ static int nvdec_exit(struct host1x_client *client)
+ 	struct nvdec *nvdec = to_nvdec(drm);
+ 	int err;
+ 
++	/* Before the channel and syncpoint go: drain R32 channel users. */
++	tegra_nvhost_channel_unregister(nvdec->nvhost);
++	nvdec->nvhost = NULL;
++
+ 	/* avoid a dangling pointer just in case this disappears */
+ 	client->dev->dma_parms = NULL;
+ 
+@@ -309,11 +325,14 @@ static __maybe_unused int nvdec_runtime_resume(struct device *dev)
+ 	struct nvdec *nvdec = dev_get_drvdata(dev);
+ 	int err;
+ 
++	TEGRA_NVHOST_TRACE_STEP(dev, "resume: enable clocks (nvdec %lu Hz)\n",
++				clk_get_rate(nvdec->clks[0].clk));
+ 	err = clk_bulk_prepare_enable(nvdec->num_clks, nvdec->clks);
+ 	if (err < 0)
+ 		return err;
+ 
+ 	usleep_range(10, 20);
++	TEGRA_NVHOST_TRACE_STEP(dev, "resume: clocks on\n");
+ 
+ 	if (nvdec->config->has_riscv) {
+ 		err = nvdec_boot_riscv(nvdec);
+@@ -323,10 +342,16 @@ static __maybe_unused int nvdec_runtime_resume(struct device *dev)
+ 		err = nvdec_load_falcon_firmware(nvdec);
+ 		if (err < 0)
+ 			goto disable;
++		TEGRA_NVHOST_TRACE_STEP(dev, "resume: firmware %zu bytes at %pad\n",
++					nvdec->falcon.firmware.size, &nvdec->falcon.firmware.iova);
++		/* First NVDEC MMIO access of this power-on. */
++		TEGRA_NVHOST_TRACE_STEP(dev, "resume: falcon DMACTL %#x\n",
++					readl(nvdec->regs + FALCON_DMACTL));
+ 
+ 		err = nvdec_boot_falcon(nvdec);
+ 		if (err < 0)
+ 			goto disable;
++		TEGRA_NVHOST_TRACE_STEP(dev, "resume: falcon booted\n");
+ 	}
+ 
+ 	return 0;
+@@ -468,6 +493,9 @@ static int nvdec_probe(struct platform_device *pdev)
+ 		dev_err(&pdev->dev, "failed to set clock rate\n");
+ 		return err;
+ 	}
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++	dev_info(dev, "clock %lu Hz\n", clk_get_rate(nvdec->clks[0].clk));
++#endif
+ 
+ 	err = of_property_read_u32(dev->of_node, "nvidia,host1x-class", &host_class);
+ 	if (err < 0)
+--- /dev/null
++++ b/drivers/gpu/drm/tegra/nvenc.c
+@@ -0,0 +1,377 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Tegra210 NVENC (MSENC) falcon client for tegra-drm.
++ *
++ * Upstream describes nvenc@544c0000 in tegra210.dtsi (clock, power domain,
++ * IOMMU) but has no driver. This client follows nvjpg.c (falcon firmware
++ * load and boot on runtime resume, power through the DT power domain) and,
++ * like VIC/NVDEC, owns a host1x channel and syncpoint so that the L4T R32
++ * /dev/nvhost-msenc channel device (nvhost_channel.c) can submit to it for
++ * the stock Jetson Nano encoder userspace. Firmware: the stock R32
++ * nvhost_nvenc050.fw (non-secure falcon image) installed under the name
++ * below.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/host1x.h>
++#include <linux/iommu.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++
++#include "drm.h"
++#include "falcon.h"
++#include "nvhost_channel.h"
++
++struct nvenc_config {
++	const char *firmware;
++	unsigned int version;
++};
++
++struct nvenc {
++	struct falcon falcon;
++
++	void __iomem *regs;
++	struct tegra_drm_client client;
++	struct host1x_channel *channel;
++	struct device *dev;
++	struct clk *clk;
++
++	/* L4T R32 /dev/nvhost-msenc */
++	struct nvhost_chan_dev *nvhost;
++
++	const struct nvenc_config *config;
++};
++
++static inline struct nvenc *to_nvenc(struct tegra_drm_client *client)
++{
++	return container_of(client, struct nvenc, client);
++}
++
++static int nvenc_init(struct host1x_client *client)
++{
++	struct tegra_drm_client *drm = host1x_to_drm_client(client);
++	struct drm_device *dev = dev_get_drvdata(client->host);
++	struct tegra_drm *tegra = dev->dev_private;
++	struct nvenc *nvenc = to_nvenc(drm);
++	int err;
++
++	err = host1x_client_iommu_attach(client);
++	if (err < 0 && err != -ENODEV) {
++		dev_err(nvenc->dev, "failed to attach to domain: %d\n", err);
++		return err;
++	}
++
++	nvenc->channel = host1x_channel_request(client);
++	if (!nvenc->channel) {
++		err = -ENOMEM;
++		goto detach;
++	}
++
++	client->syncpts[0] = host1x_syncpt_request(client, 0);
++	if (!client->syncpts[0]) {
++		err = -ENOMEM;
++		goto free_channel;
++	}
++
++	err = tegra_drm_register_client(tegra, drm);
++	if (err < 0)
++		goto free_syncpt;
++
++	nvenc->nvhost = tegra_nvhost_channel_register(client, nvenc->channel, nvenc->clk,
++						      HOST1X_CLASS_NVENC, "msenc");
++	if (IS_ERR(nvenc->nvhost)) {
++		dev_warn(nvenc->dev, "no /dev/nvhost-msenc: %ld\n", PTR_ERR(nvenc->nvhost));
++		nvenc->nvhost = NULL;
++	}
++
++	/* Inherit the DMA parameters from the parent host1x device. */
++	client->dev->dma_parms = client->host->dma_parms;
++
++	return 0;
++
++free_syncpt:
++	host1x_syncpt_put(client->syncpts[0]);
++free_channel:
++	host1x_channel_put(nvenc->channel);
++detach:
++	host1x_client_iommu_detach(client);
++
++	return err;
++}
++
++static int nvenc_exit(struct host1x_client *client)
++{
++	struct tegra_drm_client *drm = host1x_to_drm_client(client);
++	struct drm_device *dev = dev_get_drvdata(client->host);
++	struct tegra_drm *tegra = dev->dev_private;
++	struct nvenc *nvenc = to_nvenc(drm);
++	int err;
++
++	/* Before the channel and syncpoint go: drain R32 channel users. */
++	tegra_nvhost_channel_unregister(nvenc->nvhost);
++	nvenc->nvhost = NULL;
++
++	client->dev->dma_parms = NULL;
++
++	err = tegra_drm_unregister_client(tegra, drm);
++	if (err < 0)
++		return err;
++
++	pm_runtime_dont_use_autosuspend(client->dev);
++	pm_runtime_force_suspend(client->dev);
++
++	host1x_syncpt_put(client->syncpts[0]);
++	host1x_channel_put(nvenc->channel);
++	host1x_client_iommu_detach(client);
++	nvenc->channel = NULL;
++
++	if (client->group) {
++		dma_unmap_single(nvenc->dev, nvenc->falcon.firmware.phys,
++				 nvenc->falcon.firmware.size, DMA_TO_DEVICE);
++		tegra_drm_free(tegra, nvenc->falcon.firmware.size,
++			       nvenc->falcon.firmware.virt,
++			       nvenc->falcon.firmware.iova);
++	} else {
++		dma_free_coherent(nvenc->dev, nvenc->falcon.firmware.size,
++				  nvenc->falcon.firmware.virt,
++				  nvenc->falcon.firmware.iova);
++	}
++
++	return 0;
++}
++
++static const struct host1x_client_ops nvenc_client_ops = {
++	.init = nvenc_init,
++	.exit = nvenc_exit,
++};
++
++static int nvenc_load_falcon_firmware(struct nvenc *nvenc)
++{
++	struct host1x_client *client = &nvenc->client.base;
++	struct tegra_drm *tegra = nvenc->client.drm;
++	dma_addr_t iova;
++	size_t size;
++	void *virt;
++	int err;
++
++	if (nvenc->falcon.firmware.virt)
++		return 0;
++
++	err = falcon_read_firmware(&nvenc->falcon, nvenc->config->firmware);
++	if (err < 0)
++		return err;
++
++	size = nvenc->falcon.firmware.size;
++
++	if (!client->group) {
++		virt = dma_alloc_coherent(nvenc->dev, size, &iova, GFP_KERNEL);
++		if (!virt)
++			return -ENOMEM;
++	} else {
++		virt = tegra_drm_alloc(tegra, size, &iova);
++		if (IS_ERR(virt))
++			return PTR_ERR(virt);
++	}
++
++	nvenc->falcon.firmware.virt = virt;
++	nvenc->falcon.firmware.iova = iova;
++
++	err = falcon_load_firmware(&nvenc->falcon);
++	if (err < 0)
++		goto cleanup;
++
++	/* Shared-domain IOVA: keep the physical address for cache flushes. */
++	if (client->group) {
++		dma_addr_t phys;
++
++		phys = dma_map_single(nvenc->dev, virt, size, DMA_TO_DEVICE);
++		err = dma_mapping_error(nvenc->dev, phys);
++		if (err < 0)
++			goto cleanup;
++		nvenc->falcon.firmware.phys = phys;
++	}
++
++	return 0;
++
++cleanup:
++	if (!client->group)
++		dma_free_coherent(nvenc->dev, size, virt, iova);
++	else
++		tegra_drm_free(tegra, size, virt, iova);
++	nvenc->falcon.firmware.virt = NULL;
++
++	return err;
++}
++
++static __maybe_unused int nvenc_runtime_resume(struct device *dev)
++{
++	struct nvenc *nvenc = dev_get_drvdata(dev);
++	int err;
++
++	err = clk_prepare_enable(nvenc->clk);
++	if (err < 0)
++		return err;
++
++	usleep_range(20, 30);
++
++	err = nvenc_load_falcon_firmware(nvenc);
++	if (err < 0)
++		goto disable_clk;
++
++	err = falcon_boot(&nvenc->falcon);
++	if (err < 0)
++		goto disable_clk;
++
++	return 0;
++
++disable_clk:
++	clk_disable_unprepare(nvenc->clk);
++	return err;
++}
++
++static __maybe_unused int nvenc_runtime_suspend(struct device *dev)
++{
++	struct nvenc *nvenc = dev_get_drvdata(dev);
++
++	if (nvenc->channel)
++		host1x_channel_stop(nvenc->channel);
++	clk_disable_unprepare(nvenc->clk);
++
++	return 0;
++}
++
++static int nvenc_can_use_memory_ctx(struct tegra_drm_client *client, bool *supported)
++{
++	*supported = false;
++
++	return 0;
++}
++
++static const struct tegra_drm_client_ops nvenc_ops = {
++	.get_streamid_offset = NULL,
++	.can_use_memory_ctx = nvenc_can_use_memory_ctx,
++};
++
++#define NVIDIA_TEGRA_210_NVENC_FIRMWARE "nvidia/tegra210/nvenc.bin"
++
++static const struct nvenc_config tegra210_nvenc_config = {
++	.firmware = NVIDIA_TEGRA_210_NVENC_FIRMWARE,
++	.version = 0x21,
++};
++
++static const struct of_device_id tegra_nvenc_of_match[] = {
++	{ .compatible = "nvidia,tegra210-nvenc", .data = &tegra210_nvenc_config },
++	{ },
++};
++MODULE_DEVICE_TABLE(of, tegra_nvenc_of_match);
++
++static int nvenc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct host1x_syncpt **syncpts;
++	struct nvenc *nvenc;
++	int err;
++
++	/* inherit DMA mask from host1x parent */
++	err = dma_coerce_mask_and_coherent(dev, *dev->parent->dma_mask);
++	if (err < 0) {
++		dev_err(&pdev->dev, "failed to set DMA mask: %d\n", err);
++		return err;
++	}
++
++	nvenc = devm_kzalloc(dev, sizeof(*nvenc), GFP_KERNEL);
++	if (!nvenc)
++		return -ENOMEM;
++
++	/* Unlike NVJPG, NVENC owns a channel syncpoint (as VIC/NVDEC). */
++	syncpts = devm_kzalloc(dev, sizeof(*syncpts), GFP_KERNEL);
++	if (!syncpts)
++		return -ENOMEM;
++
++	nvenc->config = of_device_get_match_data(dev);
++
++	nvenc->regs = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(nvenc->regs))
++		return PTR_ERR(nvenc->regs);
++
++	nvenc->clk = devm_clk_get(dev, "nvenc");
++	if (IS_ERR(nvenc->clk)) {
++		dev_err(&pdev->dev, "failed to get clock\n");
++		return PTR_ERR(nvenc->clk);
++	}
++
++	err = clk_set_rate(nvenc->clk, ULONG_MAX);
++	if (err < 0) {
++		dev_err(&pdev->dev, "failed to set clock rate\n");
++		return err;
++	}
++	dev_info(dev, "clock %lu Hz\n", clk_get_rate(nvenc->clk));
++
++	nvenc->falcon.dev = dev;
++	nvenc->falcon.regs = nvenc->regs;
++
++	err = falcon_init(&nvenc->falcon);
++	if (err < 0)
++		return err;
++
++	platform_set_drvdata(pdev, nvenc);
++
++	INIT_LIST_HEAD(&nvenc->client.base.list);
++	nvenc->client.base.ops = &nvenc_client_ops;
++	nvenc->client.base.dev = dev;
++	nvenc->client.base.class = HOST1X_CLASS_NVENC;
++	nvenc->client.base.syncpts = syncpts;
++	nvenc->client.base.num_syncpts = 1;
++	nvenc->dev = dev;
++
++	INIT_LIST_HEAD(&nvenc->client.list);
++	nvenc->client.version = nvenc->config->version;
++	nvenc->client.ops = &nvenc_ops;
++
++	err = host1x_client_register(&nvenc->client.base);
++	if (err < 0) {
++		dev_err(dev, "failed to register host1x client: %d\n", err);
++		goto exit_falcon;
++	}
++
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_set_autosuspend_delay(dev, 500);
++	devm_pm_runtime_enable(dev);
++
++	return 0;
++
++exit_falcon:
++	falcon_exit(&nvenc->falcon);
++
++	return err;
++}
++
++static void nvenc_remove(struct platform_device *pdev)
++{
++	struct nvenc *nvenc = platform_get_drvdata(pdev);
++
++	host1x_client_unregister(&nvenc->client.base);
++	falcon_exit(&nvenc->falcon);
++}
++
++static const struct dev_pm_ops nvenc_pm_ops = {
++	RUNTIME_PM_OPS(nvenc_runtime_suspend, nvenc_runtime_resume, NULL)
++	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
++};
++
++struct platform_driver tegra_nvenc_driver = {
++	.driver = {
++		.name = "tegra-nvenc",
++		.of_match_table = tegra_nvenc_of_match,
++		.pm = &nvenc_pm_ops
++	},
++	.probe = nvenc_probe,
++	.remove = nvenc_remove,
++};
++
++#if IS_ENABLED(CONFIG_ARCH_TEGRA_210_SOC)
++MODULE_FIRMWARE(NVIDIA_TEGRA_210_NVENC_FIRMWARE);
++#endif
+--- /dev/null
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -0,0 +1,896 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T R32 nvhost channel devices (/dev/nvhost-vic, ...) on tegra-drm
++ * engine clients for the stock Jetson Nano multimedia userspace.
++ *
++ * The semantics follow R32 drivers/video/tegra/host/bus_client.c and
++ * include/uapi/linux/nvhost_ioctl.h; argument
++ * validation is nvhost_translate.c. Per fd: up to 16 host-managed
++ * syncpoints from the nvhost-compat registry (GET_SYNCPOINT), a timeout
++ * (default 10000 ms, SET_TIMEOUT_EX) and a clock-rate request record
++ * (SET/GET_CLK_RATE; upstream engines run at their maximum clock, so the
++ * request is only stored and the current engine or EMC rate is reported).
++ *
++ * SUBMIT builds a host1x job on the client's channel: gathers and
++ * relocation targets are R32 nvmap dma-buf fds wrapped as host1x_bo;
++ * relocation targets are pinned on the engine device and patched in place
++ * ((iova + target_offset) >> shift), gathers are pinned for host1x and
++ * fetched directly (skip_firewall, as R32 had no software firewall on
++ * T210; the hardware gather filter stays on). The job increments the fd's
++ * syncpoint; job->syncpt_end is the R32 user-visible fence, returned in
++ * fences[] and/or as an nvhost-compat sync_fence fd. Other R32 channel
++ * ioctls return -ENOTTY.
++ *
++ * Lifetime: the device is registered when the engine client initialises
++ * and unregistered (new opens refused, open fds fail with -ENODEV, the
++ * call drains in-flight ioctls) before the client releases its channel.
++ * Submitted jobs hold their own channel, buffer and runtime-PM references.
++ */
++#include <linux/clk.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-mapping.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/host1x.h>
++#include <linux/iommu.h>
++#include <linux/iosys-map.h>
++#include <linux/kref.h>
++#include <linux/list.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/nvhost-compat.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#include "drm.h"
++#include "nvhost_channel.h"
++#include "nvhost_translate.h"
++
++/* R32 channel ioctls (uapi nvhost_ioctl.h). */
++#define NVHOST_IOCTL_MAGIC 'H'
++
++struct nvhost_r32_get_param_arg {
++	__u32 param;
++	__u32 value;
++};
++
++struct nvhost_r32_clk_rate_args {
++	__u32 rate;
++	__u32 moduleid;
++};
++
++struct nvhost_r32_set_timeout_ex_args {
++	__u32 timeout;
++	__u32 flags;
++};
++
++#define NVHOST_IOCTL_CHANNEL_GET_CLK_RATE	_IOWR(NVHOST_IOCTL_MAGIC, 9, struct nvhost_r32_clk_rate_args)
++#define NVHOST_IOCTL_CHANNEL_SET_CLK_RATE	_IOW(NVHOST_IOCTL_MAGIC, 10, struct nvhost_r32_clk_rate_args)
++#define NVHOST_IOCTL_CHANNEL_GET_SYNCPOINT	_IOWR(NVHOST_IOCTL_MAGIC, 16, struct nvhost_r32_get_param_arg)
++#define NVHOST_IOCTL_CHANNEL_SET_TIMEOUT_EX	_IOWR(NVHOST_IOCTL_MAGIC, 18, struct nvhost_r32_set_timeout_ex_args)
++#define NVHOST_IOCTL_CHANNEL_SUBMIT		_IOWR(NVHOST_IOCTL_MAGIC, 26, struct nvhost_r32_submit_args)
++
++/* Request numbers of L4T R32.7.6 nvhost_ioctl.h. */
++static_assert(NVHOST_IOCTL_CHANNEL_SUBMIT == 0xc080481a);
++static_assert(NVHOST_IOCTL_CHANNEL_SET_CLK_RATE == 0x4008480a);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_CLK_RATE == 0xc0084809);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_SYNCPOINT == 0xc0084810);
++static_assert(NVHOST_IOCTL_CHANNEL_SET_TIMEOUT_EX == 0xc0084812);
++
++#define NVHOST_FD_TIMEOUT_MS	10000
++
++/*
++ * Lowest IOVA the shim hands out in the tegra-drm shared domain. Address 0 is
++ * easily taken for "not mapped". Allocate top-down and never in the first 1
++ * MiB.
++ */
++#define NVHOST_SHARED_IOVA_MIN	SZ_1M
++
++static bool nvhost_trace;
++module_param(nvhost_trace, bool, 0644);
++MODULE_PARM_DESC(nvhost_trace, "Log every R32 channel submit's relocation and gather addresses");
++
++bool tegra_nvhost_trace(void)
++{
++	return nvhost_trace;
++}
++
++/*
++ * CLK_RATE moduleid: bits 0..15 select a clock of the engine, 0 or an id
++ * absent from the engine's R32 clock table meaning the engine clock. The
++ * T210 VIC/NVDEC/NVENC tables also hold the EMC (nvhost.h: moduleid 75,
++ * answered with the EMC rate).
++ */
++#define NVHOST_R32_MODULE_ID_MASK	0xffff
++#define NVHOST_R32_MODULE_ID_EMC	75
++
++/* L4T <linux/nvhost.h> API exported by nvhost-compat (BSP 0008). */
++u32 nvhost_get_syncpt_host_managed(struct platform_device *pdev, u32 param,
++				   const char *syncpt_name);
++void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id);
++
++struct nvhost_chan_dev {
++	struct miscdevice misc;
++	char name[32];
++	struct kref ref;		/* registration + one per open fd */
++	struct host1x_client *client;	/* valid while !dying */
++	struct platform_device *host1x_pdev;
++	struct host1x_channel *channel;
++	struct clk *clk;
++	struct clk *emc_clk;		/* NULL: none found */
++	u32 engine_class;
++	struct mutex lock;		/* dying, inflight, fds */
++	bool dying;
++	unsigned int inflight;
++	struct list_head fds;
++	wait_queue_head_t drain_wq;
++};
++
++struct nvhost_chan_fd {
++	struct list_head node;
++	struct nvhost_chan_dev *dev;
++	struct mutex lock;		/* serialises ioctls on one fd (R32) */
++	u32 syncpts[NVHOST_SHIM_FD_SYNCPTS];
++	u32 timeout_ms;
++	u32 clk_request;
++};
++
++/* ---- dma-buf as host1x_bo ------------------------------------------------ */
++
++struct nvhost_dmabuf_bo {
++	struct host1x_bo base;
++	struct dma_buf *buf;
++	/*
++	 * Channel context for devices in an unmanaged IOMMU domain: the DRM
++	 * device (no IOMMU) the buffer is attached to for its pages, and the
++	 * tegra-drm shared domain/IOVA space. Valid while the job holds the BO.
++	 */
++	struct device *import_dev;
++	struct tegra_drm *tegra;
++	struct kref ref;
++	struct iosys_map vmap;
++	unsigned int vmap_count;
++	struct mutex vmap_lock;
++};
++
++static struct nvhost_dmabuf_bo *to_dbo(struct host1x_bo *bo)
++{
++	return container_of(bo, struct nvhost_dmabuf_bo, base);
++}
++
++static void nvhost_dbo_release(struct kref *ref)
++{
++	struct nvhost_dmabuf_bo *dbo = container_of(ref, struct nvhost_dmabuf_bo, ref);
++
++	WARN_ON(dbo->vmap_count);
++	dma_buf_put(dbo->buf);
++	kfree(dbo);
++}
++
++static struct host1x_bo *nvhost_dbo_get(struct host1x_bo *bo)
++{
++	kref_get(&to_dbo(bo)->ref);
++	return bo;
++}
++
++static void nvhost_dbo_put(struct host1x_bo *bo)
++{
++	kref_put(&to_dbo(bo)->ref, nvhost_dbo_release);
++}
++
++static unsigned int nvhost_sgt_chunks(struct sg_table *sgt)
++{
++	dma_addr_t next = ~(dma_addr_t)0;
++	unsigned int count = 0, i;
++	struct scatterlist *s;
++
++	for_each_sgtable_dma_sg(sgt, s, i) {
++		if (sg_dma_address(s) == next) {
++			next += sg_dma_len(s);
++			continue;
++		}
++		next = sg_dma_address(s) + sg_dma_len(s);
++		count++;
++	}
++	return count;
++}
++
++struct nvhost_dbo_mapping {
++	struct host1x_bo_mapping base;
++	struct tegra_drm *tegra;	/* non-NULL: mapped into tegra->domain */
++	struct drm_mm_node node;
++	size_t mapped;
++};
++
++/*
++ * Upstream tegra-smmu gives every device an identity domain and tegra-drm
++ * attaches its clients to one shared unmanaged domain; host1x on T210 gets
++ * its own unmanaged domain for gathers. nvmap refuses a DMA-API mapping for
++ * a device in an unmanaged domain (it cannot know that IOVA space), so, as
++ * tegra_bo_import()/tegra_bo_iommu_map() do for imported GEM buffers, the
++ * pages come from an attachment to the DRM device and the shim maps them
++ * into the shared domain itself. host1x_job_pin() maps gathers into its own
++ * domain from the returned SG table.
++ */
++static bool nvhost_dev_unmanaged_domain(struct device *dev)
++{
++	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
++
++	return domain && domain->type != IOMMU_DOMAIN_IDENTITY && !iommu_is_dma_domain(domain);
++}
++
++static int nvhost_dbo_map_shared(struct nvhost_dbo_mapping *m, struct tegra_drm *tegra,
++				 enum dma_data_direction dir)
++{
++	int prot = 0;
++	ssize_t size;
++	int err;
++
++	if (dir == DMA_TO_DEVICE || dir == DMA_BIDIRECTIONAL)
++		prot |= IOMMU_READ;
++	if (dir == DMA_FROM_DEVICE || dir == DMA_BIDIRECTIONAL)
++		prot |= IOMMU_WRITE;
++
++	mutex_lock(&tegra->mm_lock);
++	err = drm_mm_insert_node_in_range(&tegra->mm, &m->node, m->base.size, PAGE_SIZE, 0,
++					  NVHOST_SHARED_IOVA_MIN, U64_MAX, DRM_MM_INSERT_HIGH);
++	if (err < 0)
++		goto unlock;
++	size = iommu_map_sgtable(tegra->domain, m->node.start, m->base.sgt, prot);
++	if (size < 0) {
++		err = size;
++		drm_mm_remove_node(&m->node);
++		goto unlock;
++	}
++	m->mapped = size;
++	m->tegra = tegra;
++	m->base.phys = m->node.start;
++	m->base.chunks = 1;
++unlock:
++	mutex_unlock(&tegra->mm_lock);
++	return err;
++}
++
++static struct host1x_bo_mapping *nvhost_dbo_pin(struct device *dev, struct host1x_bo *bo,
++						enum dma_data_direction dir)
++{
++	struct nvhost_dmabuf_bo *dbo = to_dbo(bo);
++	struct nvhost_dbo_mapping *m;
++	struct host1x_bo_mapping *map;
++	struct device *attach_dev = dev;
++	bool unmanaged = nvhost_dev_unmanaged_domain(dev);
++	int err;
++
++	if (unmanaged) {
++		if (!dbo->import_dev)
++			return ERR_PTR(-EOPNOTSUPP);
++		attach_dev = dbo->import_dev;
++	}
++
++	m = kzalloc(sizeof(*m), GFP_KERNEL);
++	if (!m)
++		return ERR_PTR(-ENOMEM);
++	map = &m->base;
++	kref_init(&map->ref);
++	map->bo = host1x_bo_get(bo);
++	map->direction = dir;
++	map->dev = dev;
++	map->attach = dma_buf_attach(dbo->buf, attach_dev);
++	if (IS_ERR(map->attach)) {
++		err = PTR_ERR(map->attach);
++		goto put;
++	}
++	map->sgt = dma_buf_map_attachment_unlocked(map->attach, dir);
++	if (IS_ERR(map->sgt)) {
++		err = PTR_ERR(map->sgt);
++		map->sgt = NULL;
++		goto detach;
++	}
++	map->chunks = nvhost_sgt_chunks(map->sgt);
++	map->phys = sg_dma_address(map->sgt->sgl);
++	map->size = dbo->buf->size;
++
++	/* An engine in the tegra-drm shared domain addresses this IOVA. */
++	if (unmanaged && dbo->tegra && dbo->tegra->domain &&
++	    iommu_get_domain_for_dev(dev) == dbo->tegra->domain) {
++		err = nvhost_dbo_map_shared(m, dbo->tegra, dir);
++		if (err)
++			goto unmap;
++	}
++	return map;
++
++unmap:
++	dma_buf_unmap_attachment_unlocked(map->attach, map->sgt, dir);
++detach:
++	dma_buf_detach(dbo->buf, map->attach);
++put:
++	host1x_bo_put(bo);
++	kfree(m);
++	return ERR_PTR(err);
++}
++
++static void nvhost_dbo_unpin(struct host1x_bo_mapping *map)
++{
++	struct nvhost_dbo_mapping *m = container_of(map, struct nvhost_dbo_mapping, base);
++	struct nvhost_dmabuf_bo *dbo = to_dbo(map->bo);
++
++	if (m->tegra) {
++		mutex_lock(&m->tegra->mm_lock);
++		iommu_unmap(m->tegra->domain, m->node.start, m->mapped);
++		drm_mm_remove_node(&m->node);
++		mutex_unlock(&m->tegra->mm_lock);
++	}
++	dma_buf_unmap_attachment_unlocked(map->attach, map->sgt, map->direction);
++	dma_buf_detach(dbo->buf, map->attach);
++	host1x_bo_put(map->bo);
++	kfree(m);
++}
++
++static void *nvhost_dbo_mmap(struct host1x_bo *bo)
++{
++	struct nvhost_dmabuf_bo *dbo = to_dbo(bo);
++	void *vaddr = NULL;
++
++	mutex_lock(&dbo->vmap_lock);
++	if (dbo->vmap_count || !dma_buf_vmap_unlocked(dbo->buf, &dbo->vmap)) {
++		dbo->vmap_count++;
++		vaddr = dbo->vmap.vaddr;
++	}
++	mutex_unlock(&dbo->vmap_lock);
++	return vaddr;
++}
++
++static void nvhost_dbo_munmap(struct host1x_bo *bo, void *addr)
++{
++	struct nvhost_dmabuf_bo *dbo = to_dbo(bo);
++
++	mutex_lock(&dbo->vmap_lock);
++	if (!WARN_ON(!dbo->vmap_count) && !--dbo->vmap_count)
++		dma_buf_vunmap_unlocked(dbo->buf, &dbo->vmap);
++	mutex_unlock(&dbo->vmap_lock);
++}
++
++static const struct host1x_bo_ops nvhost_dbo_ops = {
++	.get = nvhost_dbo_get,
++	.put = nvhost_dbo_put,
++	.pin = nvhost_dbo_pin,
++	.unpin = nvhost_dbo_unpin,
++	.mmap = nvhost_dbo_mmap,
++	.munmap = nvhost_dbo_munmap,
++};
++
++static struct nvhost_dmabuf_bo *nvhost_dbo_from_fd(int fd, struct device *import_dev,
++						 struct tegra_drm *tegra)
++{
++	struct nvhost_dmabuf_bo *dbo;
++	struct dma_buf *buf = dma_buf_get(fd);
++
++	if (IS_ERR(buf))
++		return ERR_CAST(buf);
++	dbo = kzalloc(sizeof(*dbo), GFP_KERNEL);
++	if (!dbo) {
++		dma_buf_put(buf);
++		return ERR_PTR(-ENOMEM);
++	}
++	host1x_bo_init(&dbo->base, &nvhost_dbo_ops);
++	dbo->buf = buf;
++	dbo->import_dev = import_dev;
++	dbo->tegra = tegra;
++	kref_init(&dbo->ref);
++	mutex_init(&dbo->vmap_lock);
++	return dbo;
++}
++
++/* One BO per distinct fd within a submit. */
++struct nvhost_bo_table {
++	struct device *import_dev;	/* DRM device: dma-buf pages without IOMMU */
++	struct tegra_drm *tegra;
++	unsigned int count;
++	int fds[NVHOST_SHIM_MAX_CMDBUFS + 2 * NVHOST_SHIM_MAX_RELOCS];
++	struct nvhost_dmabuf_bo *bos[NVHOST_SHIM_MAX_CMDBUFS + 2 * NVHOST_SHIM_MAX_RELOCS];
++};
++
++static struct nvhost_dmabuf_bo *nvhost_bo_lookup(struct nvhost_bo_table *t, int fd)
++{
++	struct nvhost_dmabuf_bo *dbo;
++	unsigned int i;
++
++	for (i = 0; i < t->count; i++)
++		if (t->fds[i] == fd)
++			return t->bos[i];
++	if (t->count == ARRAY_SIZE(t->fds))
++		return ERR_PTR(-EINVAL);
++	dbo = nvhost_dbo_from_fd(fd, t->import_dev, t->tegra);
++	if (IS_ERR(dbo))
++		return dbo;
++	t->fds[t->count] = fd;
++	t->bos[t->count++] = dbo;
++	return dbo;
++}
++
++static void nvhost_bo_table_put(struct nvhost_bo_table *t)
++{
++	while (t->count)
++		host1x_bo_put(&t->bos[--t->count]->base);
++}
++
++/* ---- submit ---------------------------------------------------------------- */
++
++static void nvhost_job_release(struct host1x_job *job)
++{
++	struct device *dev = job->user_data;
++
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++}
++
++static void *nvhost_copy_array(u64 uptr, unsigned int n, size_t size, int *err)
++{
++	void *p;
++
++	if (!n)
++		return NULL;
++	p = memdup_array_user(u64_to_user_ptr(uptr), n, size);
++	if (IS_ERR(p)) {
++		*err = PTR_ERR(p);
++		return NULL;
++	}
++	return p;
++}
++
++static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_submit_args *args)
++{
++	struct nvhost_chan_dev *dev = cfd->dev;
++	struct host1x *host1x = platform_get_drvdata(dev->host1x_pdev);
++	struct nvhost_r32_submit_in in = { .args = args };
++	struct nvhost_r32_fd_state fds = {
++		.engine_class = dev->engine_class,
++		.fd_timeout_ms = cfd->timeout_ms,
++	};
++	struct nvhost_bo_table *table;
++	struct nvhost_plan *plan;
++	struct host1x_job *job = NULL;
++	struct host1x_syncpt *sp;
++	unsigned int i;
++	int err = 0;
++
++	memcpy(fds.reserved_syncpts, cfd->syncpts, sizeof(fds.reserved_syncpts));
++	if (args->num_cmdbufs > NVHOST_SHIM_MAX_CMDBUFS ||
++	    args->num_relocs > NVHOST_SHIM_MAX_RELOCS ||
++	    args->num_waitchks > NVHOST_SHIM_MAX_WAITCHKS ||
++	    args->num_syncpt_incrs > NVHOST_R32_MAX_SYNCPT_INCRS)
++		return -EINVAL;
++
++	in.cmdbufs = nvhost_copy_array(args->cmdbufs, args->num_cmdbufs, sizeof(*in.cmdbufs), &err);
++	in.class_ids = args->class_ids ?
++		nvhost_copy_array(args->class_ids, args->num_cmdbufs, sizeof(u32), &err) : NULL;
++	in.relocs = nvhost_copy_array(args->relocs, args->num_relocs, sizeof(*in.relocs), &err);
++	in.reloc_shifts = args->reloc_shifts ?
++		nvhost_copy_array(args->reloc_shifts, args->num_relocs, sizeof(*in.reloc_shifts), &err) : NULL;
++	in.waitchks = nvhost_copy_array(args->waitchks, args->num_waitchks, sizeof(*in.waitchks), &err);
++	in.syncpt_incrs = nvhost_copy_array(args->syncpt_incrs, args->num_syncpt_incrs,
++					    sizeof(*in.syncpt_incrs), &err);
++	if (args->cmdbuf_exts && args->num_cmdbufs) {
++		int ext_err = 0;
++
++		/* R32: an unreadable cmdbuf_exts means "no pre-fence". */
++		in.cmdbuf_exts = nvhost_copy_array(args->cmdbuf_exts, args->num_cmdbufs,
++						   sizeof(*in.cmdbuf_exts), &ext_err);
++	}
++	if (err)
++		goto free_arrays;
++
++	plan = kzalloc(sizeof(*plan), GFP_KERNEL);
++	table = kzalloc(sizeof(*table), GFP_KERNEL);
++	if (!plan || !table) {
++		err = -ENOMEM;
++		goto free_plan;
++	}
++	table->import_dev = dev->client->host;
++	table->tegra = ((struct drm_device *)dev_get_drvdata(dev->client->host))->dev_private;
++	err = nvhost_r32_translate_submit(&in, &fds, plan);
++	if (err) {
++		if (plan->refusal)
++			dev_warn_ratelimited(dev->client->dev, "nvhost: submit refused: %s\n",
++					     plan->refusal);
++		goto free_plan;
++	}
++	for (i = 0; i < plan->num_gathers; i++) {
++		if (plan->gathers[i].pre_fence >= 0) {
++			dev_warn_ratelimited(dev->client->dev, "nvhost: submit refused: pre-fence\n");
++			err = -EINVAL;
++			goto free_plan;
++		}
++	}
++
++	job = host1x_job_alloc(dev->channel, plan->num_gathers, plan->num_relocs, true);
++	if (!job) {
++		err = -ENOMEM;
++		goto free_plan;
++	}
++	for (i = 0; i < plan->num_gathers; i++) {
++		const struct nvhost_plan_gather *g = &plan->gathers[i];
++		struct nvhost_dmabuf_bo *dbo = nvhost_bo_lookup(table, g->mem);
++
++		if (IS_ERR(dbo)) {
++			err = PTR_ERR(dbo);
++			dev_warn_ratelimited(dev->client->dev, "nvhost: submit gather %u fd %u: %d\n",
++					     i, g->mem, err);
++			goto put_job;
++		}
++		/* R32: the gather must end within its buffer. */
++		if ((u64)g->offset + (u64)g->words * 4 > dbo->buf->size) {
++			err = -EINVAL;
++			goto put_job;
++		}
++		host1x_job_add_gather(job, &dbo->base, g->words, g->offset);
++	}
++	for (i = 0; i < plan->num_relocs; i++) {
++		const struct nvhost_r32_reloc *r = &in.relocs[i];
++		struct nvhost_dmabuf_bo *cbo = nvhost_bo_lookup(table, r->cmdbuf_mem);
++		struct nvhost_dmabuf_bo *tbo = IS_ERR(cbo) ? cbo : nvhost_bo_lookup(table, r->target);
++
++		if (IS_ERR(tbo)) {
++			err = PTR_ERR(tbo);
++			dev_warn_ratelimited(dev->client->dev, "nvhost: submit reloc %u fd: %d\n", i, err);
++			goto put_job;
++		}
++		/* R32: 4-byte aligned (translator) and inside the command buffer. */
++		if ((u64)r->cmdbuf_offset + 4 > cbo->buf->size ||
++		    r->target_offset >= tbo->buf->size) {
++			err = -EINVAL;
++			goto put_job;
++		}
++		job->relocs[i] = (struct host1x_reloc){
++			.cmdbuf = { .bo = &cbo->base, .offset = r->cmdbuf_offset },
++			.target = { .bo = &tbo->base, .offset = r->target_offset },
++			.shift = in.reloc_shifts ? in.reloc_shifts[i].shift : 0,
++			/* R32 maps relocation targets bidirectionally on T210. */
++			.flags = HOST1X_RELOC_READ | HOST1X_RELOC_WRITE,
++		};
++	}
++	job->num_relocs = plan->num_relocs;
++
++	sp = host1x_syncpt_get_by_id(host1x, plan->syncpt_id);
++	if (!sp) {
++		err = -EINVAL;
++		goto put_job;
++	}
++	job->syncpt = sp;	/* the job owns this reference */
++	job->syncpt_incrs = plan->syncpt_incrs;
++	job->client = dev->client;	/* host1x_job_pin() pins relocs on client->dev */
++	job->class = dev->engine_class;
++	job->serialize = true;
++	/*
++	 * R32 completes a timed-out job's increments from the CPU; without
++	 * recovery host1x locks the syncpoint and every later submit on this
++	 * fd's syncpoint fails.
++	 */
++	job->syncpt_recovery = true;
++	job->timeout = plan->timeout_ms;
++	job->user_data = dev->client->dev;
++
++	err = host1x_job_pin(job, dev->client->dev);
++	if (err) {
++		dev_warn_ratelimited(dev->client->dev, "nvhost: submit pin: %d\n", err);
++		goto put_job;
++	}
++	if (nvhost_trace) {
++		for (i = 0; i < job->num_relocs; i++)
++			dev_info(dev->client->dev,
++				 "nvhost: syncpt %u reloc %u cmdbuf+%#lx -> %pad+%#lx >> %lu\n",
++				 plan->syncpt_id, i, job->relocs[i].cmdbuf.offset,
++				 &job->addr_phys[i], job->relocs[i].target.offset,
++				 job->relocs[i].shift);
++		/* The shim adds gathers only (no waits): one address each. */
++		for (i = 0; i < plan->num_gathers; i++)
++			dev_info(dev->client->dev, "nvhost: syncpt %u gather %u %pad words %u\n",
++				 plan->syncpt_id, i, &job->gather_addr_phys[i],
++				 plan->gathers[i].words);
++	}
++	err = pm_runtime_resume_and_get(dev->client->dev);
++	if (err) {
++		dev_warn_ratelimited(dev->client->dev, "nvhost: submit power-on: %d\n", err);
++		goto unpin;
++	}
++	/* From here the job owns the PM reference; release drops it once. */
++	job->release = nvhost_job_release;
++	err = host1x_job_submit(job);
++	if (err) {
++		dev_warn_ratelimited(dev->client->dev, "nvhost: submit: %d\n", err);
++		goto unpin;
++	}
++
++	/* R32 fence delivery; fd errors are reported after submission. */
++	if (plan->fences_array) {
++		/* R32 ignores copy errors for fences[]. */
++		if (put_user(job->syncpt_end, (u32 __user *)u64_to_user_ptr(args->fences)))
++			dev_dbg(dev->client->dev, "nvhost: fences[] not writable\n");
++	}
++	if (plan->fence_fd) {
++		struct nvhost_compat_fence_pt pt = { plan->syncpt_id, job->syncpt_end };
++		int fence_fd;
++
++		err = nvhost_compat_fence_create_fd(&pt, 1, "fence", &fence_fd);
++		if (!err)
++			args->fence = fence_fd;
++	} else {
++		args->fence = job->syncpt_end;
++	}
++	host1x_job_put(job);
++	goto free_plan;
++
++unpin:
++	host1x_job_unpin(job);
++put_job:
++	host1x_job_put(job);
++free_plan:
++	if (table)
++		nvhost_bo_table_put(table);
++	kfree(table);
++	kfree(plan);
++free_arrays:
++	kfree(in.cmdbufs);
++	kfree(in.class_ids);
++	kfree(in.relocs);
++	kfree(in.reloc_shifts);
++	kfree(in.waitchks);
++	kfree(in.syncpt_incrs);
++	kfree(in.cmdbuf_exts);
++	return err;
++}
++
++/* ---- device ---------------------------------------------------------------- */
++
++static int nvhost_chan_get_syncpoint(struct nvhost_chan_fd *cfd, struct nvhost_r32_get_param_arg *a)
++{
++	struct platform_device *host1x_pdev = cfd->dev->host1x_pdev;
++
++	if (a->param >= NVHOST_SHIM_FD_SYNCPTS)
++		return -EINVAL;
++	if (!cfd->syncpts[a->param]) {
++		cfd->syncpts[a->param] = nvhost_get_syncpt_host_managed(host1x_pdev, a->param,
++									 cfd->dev->name);
++		if (!cfd->syncpts[a->param])
++			return -EAGAIN;
++	}
++	a->value = cfd->syncpts[a->param];
++	return 0;
++}
++
++static long nvhost_chan_dispatch(struct nvhost_chan_fd *cfd, unsigned int cmd, void *buf)
++{
++	switch (cmd) {
++	case NVHOST_IOCTL_CHANNEL_SUBMIT:
++		return nvhost_chan_submit(cfd, buf);
++	case NVHOST_IOCTL_CHANNEL_GET_SYNCPOINT:
++		return nvhost_chan_get_syncpoint(cfd, buf);
++	case NVHOST_IOCTL_CHANNEL_SET_TIMEOUT_EX: {
++		struct nvhost_r32_set_timeout_ex_args *a = buf;
++
++		cfd->timeout_ms = a->timeout;
++		return 0;
++	}
++	case NVHOST_IOCTL_CHANNEL_SET_CLK_RATE: {
++		struct nvhost_r32_clk_rate_args *a = buf;
++
++		/* Stored only: upstream engines run at their maximum clock. */
++		cfd->clk_request = a->rate;
++		return 0;
++	}
++	case NVHOST_IOCTL_CHANNEL_GET_CLK_RATE: {
++		struct nvhost_r32_clk_rate_args *a = buf;
++		struct clk *clk = cfd->dev->clk;
++		unsigned long rate;
++
++		if ((a->moduleid & NVHOST_R32_MODULE_ID_MASK) == NVHOST_R32_MODULE_ID_EMC &&
++		    cfd->dev->emc_clk)
++			clk = cfd->dev->emc_clk;
++		rate = clk ? clk_get_rate(clk) : 0;
++		a->rate = min_t(unsigned long, rate, U32_MAX);
++		return 0;
++	}
++	default:
++		dev_warn_ratelimited(cfd->dev->client->dev, "nvhost: unsupported ioctl 0x%x\n", cmd);
++		return -ENOTTY;
++	}
++}
++
++static long nvhost_chan_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct nvhost_chan_fd *cfd = file->private_data;
++	struct nvhost_chan_dev *dev = cfd->dev;
++	u8 buf[sizeof(struct nvhost_r32_submit_args)] __aligned(sizeof(u64)) = {};
++	long err;
++
++	if (_IOC_TYPE(cmd) != NVHOST_IOCTL_MAGIC || _IOC_SIZE(cmd) > sizeof(buf))
++		return -ENOTTY;
++	if ((_IOC_DIR(cmd) & _IOC_WRITE) && copy_from_user(buf, (void __user *)arg, _IOC_SIZE(cmd)))
++		return -EFAULT;
++
++	mutex_lock(&dev->lock);
++	if (dev->dying) {
++		mutex_unlock(&dev->lock);
++		return -ENODEV;
++	}
++	dev->inflight++;
++	mutex_unlock(&dev->lock);
++
++	mutex_lock(&cfd->lock);
++	err = nvhost_chan_dispatch(cfd, cmd, buf);
++	mutex_unlock(&cfd->lock);
++
++	mutex_lock(&dev->lock);
++	WRITE_ONCE(dev->inflight, dev->inflight - 1);
++	if (!dev->inflight)
++		wake_up_all(&dev->drain_wq);
++	mutex_unlock(&dev->lock);
++
++	/* R32: results are copied back only on success. */
++	if (!err && (_IOC_DIR(cmd) & _IOC_READ) && copy_to_user((void __user *)arg, buf, _IOC_SIZE(cmd)))
++		err = -EFAULT;
++	return err;
++}
++
++static void nvhost_chan_dev_release(struct kref *ref)
++{
++	kfree(container_of(ref, struct nvhost_chan_dev, ref));
++}
++
++/* Return the fd's syncpoints; caller holds dev->lock. */
++static void nvhost_chan_fd_put_syncpts(struct nvhost_chan_fd *cfd)
++{
++	unsigned int i;
++
++	/* In-flight jobs hold their own syncpoint references. */
++	for (i = 0; i < NVHOST_SHIM_FD_SYNCPTS; i++) {
++		if (cfd->syncpts[i])
++			nvhost_syncpt_put_ref_ext(cfd->dev->host1x_pdev, cfd->syncpts[i]);
++		cfd->syncpts[i] = 0;
++	}
++}
++
++static int nvhost_chan_open(struct inode *inode, struct file *file)
++{
++	struct nvhost_chan_dev *dev = container_of(file->private_data,
++						   struct nvhost_chan_dev, misc);
++	struct nvhost_chan_fd *cfd = kzalloc(sizeof(*cfd), GFP_KERNEL);
++
++	if (!cfd)
++		return -ENOMEM;
++	cfd->dev = dev;
++	cfd->timeout_ms = NVHOST_FD_TIMEOUT_MS;
++	mutex_init(&cfd->lock);
++	mutex_lock(&dev->lock);
++	if (dev->dying) {
++		mutex_unlock(&dev->lock);
++		kfree(cfd);
++		return -ENODEV;
++	}
++	kref_get(&dev->ref);
++	list_add(&cfd->node, &dev->fds);
++	mutex_unlock(&dev->lock);
++	file->private_data = cfd;
++	return 0;
++}
++
++static int nvhost_chan_release(struct inode *inode, struct file *file)
++{
++	struct nvhost_chan_fd *cfd = file->private_data;
++	struct nvhost_chan_dev *dev = cfd->dev;
++
++	mutex_lock(&dev->lock);
++	list_del(&cfd->node);
++	nvhost_chan_fd_put_syncpts(cfd);
++	mutex_unlock(&dev->lock);
++	kfree(cfd);
++	kref_put(&dev->ref, nvhost_chan_dev_release);
++	return 0;
++}
++
++static const struct file_operations nvhost_chan_fops = {
++	.owner = THIS_MODULE,
++	.open = nvhost_chan_open,
++	.release = nvhost_chan_release,
++	.unlocked_ioctl = nvhost_chan_ioctl,
++	.compat_ioctl = nvhost_chan_ioctl,
++};
++
++/* The EMC clock of the Tegra210 external memory controller node, if any. */
++static struct clk *nvhost_chan_get_emc_clk(struct device *dev)
++{
++	struct device_node *np;
++	struct clk *clk;
++
++	np = of_find_compatible_node(NULL, NULL, "nvidia,tegra210-emc");
++	if (!np)
++		return NULL;
++	clk = of_clk_get_by_name(np, "emc");
++	of_node_put(np);
++	if (IS_ERR(clk)) {
++		dev_info(dev, "nvhost: no EMC clock (%ld), CLK_RATE reports the engine clock\n",
++			 PTR_ERR(clk));
++		return NULL;
++	}
++	return clk;
++}
++
++struct nvhost_chan_dev *tegra_nvhost_channel_register(struct host1x_client *client,
++						      struct host1x_channel *channel,
++						      struct clk *clk, u32 engine_class,
++						      const char *engine)
++{
++	struct nvhost_chan_dev *dev;
++	int err;
++
++	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
++	if (!dev)
++		return ERR_PTR(-ENOMEM);
++	snprintf(dev->name, sizeof(dev->name), "nvhost-%s", engine);
++	kref_init(&dev->ref);
++	dev->client = client;
++	/* client->host is the logical DRM device; host1x is its parent. */
++	dev->host1x_pdev = to_platform_device(client->host->parent);
++	dev->channel = channel;
++	dev->clk = clk;
++	dev->emc_clk = nvhost_chan_get_emc_clk(client->dev);
++	dev->engine_class = engine_class;
++	mutex_init(&dev->lock);
++	INIT_LIST_HEAD(&dev->fds);
++	init_waitqueue_head(&dev->drain_wq);
++	dev->misc.minor = MISC_DYNAMIC_MINOR;
++	dev->misc.name = dev->name;
++	dev->misc.fops = &nvhost_chan_fops;
++	/* /dev/nvhost-ctrl and the syncpoint registry (also without nvgpu). */
++	err = nvhost_compat_attach(dev->host1x_pdev);
++	if (err) {
++		clk_put(dev->emc_clk);
++		kfree(dev);
++		return ERR_PTR(err);
++	}
++	err = misc_register(&dev->misc);
++	if (err) {
++		nvhost_compat_detach(dev->host1x_pdev);
++		clk_put(dev->emc_clk);
++		kfree(dev);
++		return ERR_PTR(err);
++	}
++	return dev;
++}
++
++/*
++ * Before the client releases its channel and syncpoint: refuse new opens
++ * and ioctls, drain running ioctls, return every open fd's syncpoints.
++ * Open fds keep the (dead) device memory until they close.
++ */
++void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev)
++{
++	struct nvhost_chan_fd *cfd;
++	struct clk *emc_clk;
++
++	if (IS_ERR_OR_NULL(dev))
++		return;
++	misc_deregister(&dev->misc);
++	mutex_lock(&dev->lock);
++	dev->dying = true;
++	mutex_unlock(&dev->lock);
++	wait_event(dev->drain_wq, !READ_ONCE(dev->inflight));
++	mutex_lock(&dev->lock);
++	list_for_each_entry(cfd, &dev->fds, node)
++		nvhost_chan_fd_put_syncpts(cfd);
++	dev->client = NULL;
++	dev->channel = NULL;
++	dev->clk = NULL;
++	emc_clk = dev->emc_clk;
++	dev->emc_clk = NULL;
++	mutex_unlock(&dev->lock);
++	clk_put(emc_clk);
++	nvhost_compat_detach(dev->host1x_pdev);
++	kref_put(&dev->ref, nvhost_chan_dev_release);
++}
+--- /dev/null
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -0,0 +1,43 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* L4T R32 nvhost channel devices on tegra-drm engine clients. */
++#ifndef DRM_TEGRA_NVHOST_CHANNEL_H
++#define DRM_TEGRA_NVHOST_CHANNEL_H
++
++#include <linux/types.h>
++
++struct clk;
++struct host1x_channel;
++struct host1x_client;
++struct nvhost_chan_dev;
++
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++struct nvhost_chan_dev *tegra_nvhost_channel_register(struct host1x_client *client,
++						      struct host1x_channel *channel,
++						      struct clk *clk, u32 engine_class,
++						      const char *engine);
++void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev);
++bool tegra_nvhost_trace(void);
++#else
++static inline struct nvhost_chan_dev *
++tegra_nvhost_channel_register(struct host1x_client *client, struct host1x_channel *channel,
++			      struct clk *clk, u32 engine_class, const char *engine)
++{
++	return NULL;
++}
++static inline void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev) {}
++static inline bool tegra_nvhost_trace(void) { return false; }
++#endif
++
++/*
++ * Bring-up trace for engine power-on: log and let the 115200 UART drain
++ * (~10 ms per line) so the last step before a hard bus stall is visible.
++ */
++#define TEGRA_NVHOST_TRACE_STEP(dev, fmt, ...)				\
++	do {								\
++		if (tegra_nvhost_trace()) {				\
++			dev_info(dev, "nvhost-trace: " fmt, ##__VA_ARGS__); \
++			mdelay(20);					\
++		}							\
++	} while (0)
++
++#endif
+--- /dev/null
++++ b/drivers/gpu/drm/tegra/nvhost_translate.c
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T R32 nvhost channel SUBMIT → host1x job plan (see nvhost_translate.h).
++ */
++#ifdef __KERNEL__
++#include <linux/errno.h>
++#include <linux/kernel.h>
++#else
++#include <errno.h>
++#include <stddef.h>
++#endif
++
++#include "nvhost_translate.h"
++
++static bool fd_owns_syncpt(const struct nvhost_r32_fd_state *fd, u32 id)
++{
++	unsigned int i;
++
++	for (i = 0; i < NVHOST_SHIM_FD_SYNCPTS; i++)
++		if (fd->reserved_syncpts[i] && fd->reserved_syncpts[i] == id)
++			return true;
++	return false;
++}
++
++int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
++				const struct nvhost_r32_fd_state *fd,
++				struct nvhost_plan *plan)
++{
++	const struct nvhost_r32_submit_args *args = in->args;
++	unsigned int i;
++
++	*plan = (struct nvhost_plan){ 0 };
++
++	/*
++	 * R32 step 2: 1 <= num_syncpt_incrs <= syncpoints of the module
++	 * (the engines used here have one channel syncpoint).
++	 */
++	if (args->num_syncpt_incrs < 1 ||
++	    args->num_syncpt_incrs > NVHOST_R32_MAX_SYNCPT_INCRS)
++		return -EINVAL;
++
++	/* Shim bounds on array sizes (R32: memory only). */
++	if (args->num_cmdbufs > NVHOST_SHIM_MAX_CMDBUFS ||
++	    args->num_relocs > NVHOST_SHIM_MAX_RELOCS ||
++	    args->num_waitchks > NVHOST_SHIM_MAX_WAITCHKS) {
++		plan->refusal = "array count above shim bound";
++		return -EINVAL;
++	}
++
++	/* R32 step 4: gathers, classes (0 = engine), pre-fences. */
++	for (i = 0; i < args->num_cmdbufs; i++) {
++		struct nvhost_plan_gather *g = &plan->gathers[i];
++		u32 class_id = in->class_ids ? in->class_ids[i] : 0;
++
++		if (!class_id)
++			class_id = fd->engine_class;
++		if (class_id != fd->engine_class &&
++		    class_id != NVHOST_R32_HOST1X_CLASS)
++			return -EINVAL;
++		if (class_id != fd->engine_class) {
++			/* host1x job: one class per job. */
++			plan->refusal = "host1x-class gather";
++			return -EINVAL;
++		}
++		g->mem = in->cmdbufs[i].mem;
++		g->offset = in->cmdbufs[i].offset;
++		g->words = in->cmdbufs[i].words;
++		g->class_id = class_id;
++		/* An unreadable cmdbuf_exts means no pre-fence (R32). */
++		g->pre_fence = in->cmdbuf_exts ? in->cmdbuf_exts[i].pre_fence : -1;
++	}
++	plan->num_gathers = args->num_cmdbufs;
++
++	/* R32 step 5 (relocs) is data only here; alignment is checked now. */
++	for (i = 0; i < args->num_relocs; i++)
++		if (in->relocs[i].cmdbuf_offset & 3)
++			return -EINVAL;
++	plan->num_relocs = args->num_relocs;
++
++	/* R32 step 6: waitchks copied; the shim does not insert them yet. */
++	if (args->num_waitchks) {
++		plan->refusal = "waitchk";
++		return -EINVAL;
++	}
++
++	/* R32 step 7: syncpoint increments, owned by this fd. */
++	for (i = 0; i < args->num_syncpt_incrs; i++) {
++		u32 id = in->syncpt_incrs[i].syncpt_id;
++
++		if (!id || !fd_owns_syncpt(fd, id))
++			return -EINVAL;
++	}
++	if (args->num_syncpt_incrs != 1) {
++		/* A host1x job has one syncpoint. */
++		plan->refusal = "more than one syncpoint increment";
++		return -EINVAL;
++	}
++	plan->syncpt_id = in->syncpt_incrs[0].syncpt_id;
++	plan->syncpt_incrs = in->syncpt_incrs[0].syncpt_incrs;
++
++	/* R32 step 9: timeout. */
++	plan->timeout_ms = fd->fd_timeout_ms;
++	if (args->timeout && args->timeout < plan->timeout_ms)
++		plan->timeout_ms = args->timeout;
++
++	/* R32 fence delivery. */
++	plan->fence_fd = args->flags & NVHOST_R32_SUBMIT_FLAG_SYNC_FENCE_FD;
++	plan->fences_array = args->fences != 0;
++	return 0;
++}
+--- /dev/null
++++ b/drivers/gpu/drm/tegra/nvhost_translate.h
+@@ -0,0 +1,144 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * L4T R32 nvhost channel SUBMIT, translated into a host1x job plan.
++ *
++ * Pure data transformation, shared by the kernel shim (nvhost_channel.c) and a
++ * test program on the build host: R32 argument structures (uapi nvhost_ioctl.h,
++ * 64-bit path) plus the per-fd state in, either an R32 error code or a plan
++ * out. Validation order and error codes follow R32 bus_client.c
++ * nvhost_ioctl_channel_submit() and submit_*() of
++ * drivers/video/tegra/host/bus_client.c. Buffer-size checks that need the
++ * dma-buf (gather end, relocation offset in range) are done by the kernel
++ * caller after it looks the buffers up.
++ */
++#ifndef DRM_TEGRA_NVHOST_TRANSLATE_H
++#define DRM_TEGRA_NVHOST_TRANSLATE_H
++
++#ifdef __KERNEL__
++#include <linux/types.h>
++#else
++#include <stdint.h>
++#include <stdbool.h>
++typedef uint8_t __u8;
++typedef uint32_t __u32;
++typedef int32_t __s32;
++typedef uint64_t __u64;
++typedef uint32_t u32;
++typedef int32_t s32;
++#endif
++
++/* R32 uapi (nvhost_ioctl.h), 64-bit layout. */
++struct nvhost_r32_cmdbuf {
++	__u32 mem;
++	__u32 offset;
++	__u32 words;
++} __attribute__((packed));
++
++struct nvhost_r32_cmdbuf_ext {
++	__s32 pre_fence;
++	__u32 reserved;
++};
++
++struct nvhost_r32_reloc {
++	__u32 cmdbuf_mem;
++	__u32 cmdbuf_offset;
++	__u32 target;
++	__u32 target_offset;
++};
++
++struct nvhost_r32_reloc_shift {
++	__u32 shift;
++} __attribute__((packed));
++
++struct nvhost_r32_waitchk {
++	__u32 mem;
++	__u32 offset;
++	__u32 syncpt_id;
++	__u32 thresh;
++};
++
++struct nvhost_r32_syncpt_incr {
++	__u32 syncpt_id;
++	__u32 syncpt_incrs;
++};
++
++struct nvhost_r32_submit_args {
++	__u32 submit_version;
++	__u32 num_syncpt_incrs;
++	__u32 num_cmdbufs;
++	__u32 num_relocs;
++	__u32 num_waitchks;
++	__u32 timeout;
++	__u32 flags;
++	__u32 fence;		/* return value */
++	__u64 syncpt_incrs;
++	__u64 cmdbuf_exts;
++	__u32 checksum_methods;
++	__u32 checksum_falcon_methods;
++	__u64 pad[1];
++	__u64 reloc_types;
++	__u64 cmdbufs;
++	__u64 relocs;
++	__u64 reloc_shifts;
++	__u64 waitchks;
++	__u64 waitbases;
++	__u64 class_ids;
++	__u64 fences;
++};
++
++#define NVHOST_R32_SUBMIT_FLAG_SYNC_FENCE_FD	(1u << 0)
++#define NVHOST_R32_MAX_SYNCPT_INCRS		10
++#define NVHOST_R32_HOST1X_CLASS			0x01
++
++/* Bounds of this shim (R32 bounded only by memory). */
++#define NVHOST_SHIM_MAX_CMDBUFS		64
++#define NVHOST_SHIM_MAX_RELOCS		1024
++#define NVHOST_SHIM_MAX_WAITCHKS	64
++#define NVHOST_SHIM_FD_SYNCPTS		16
++
++/* Arrays already copied from user space (NULL when the count is 0). */
++struct nvhost_r32_submit_in {
++	const struct nvhost_r32_submit_args *args;
++	const struct nvhost_r32_cmdbuf *cmdbufs;
++	const struct nvhost_r32_cmdbuf_ext *cmdbuf_exts;	/* NULL: none / unreadable */
++	const u32 *class_ids;					/* NULL: all engine class */
++	const struct nvhost_r32_reloc *relocs;
++	const struct nvhost_r32_reloc_shift *reloc_shifts;	/* NULL: shift 0 */
++	const struct nvhost_r32_waitchk *waitchks;
++	const struct nvhost_r32_syncpt_incr *syncpt_incrs;
++};
++
++/* Per-fd state the translation depends on. */
++struct nvhost_r32_fd_state {
++	u32 engine_class;
++	u32 reserved_syncpts[NVHOST_SHIM_FD_SYNCPTS];	/* from GET_SYNCPOINT; 0 = none */
++	u32 fd_timeout_ms;				/* default 10000 */
++};
++
++struct nvhost_plan_gather {
++	u32 mem;	/* dma-buf fd */
++	u32 offset;	/* bytes */
++	u32 words;
++	u32 class_id;
++	s32 pre_fence;	/* -1: none */
++};
++
++struct nvhost_plan {
++	unsigned int num_gathers;
++	struct nvhost_plan_gather gathers[NVHOST_SHIM_MAX_CMDBUFS];
++	unsigned int num_relocs;	/* relocs/shifts used as given */
++	unsigned int num_waitchks;
++	u32 syncpt_id;
++	u32 syncpt_incrs;
++	u32 timeout_ms;
++	bool fence_fd;			/* return a sync_fence fd in args.fence */
++	bool fences_array;		/* write fences[] */
++	const char *refusal;		/* why a shim limit refused it, for logs */
++};
++
++/* 0 or a negative R32 error code; on 0 the plan is filled. */
++int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
++				const struct nvhost_r32_fd_state *fd,
++				struct nvhost_plan *plan);
++
++#endif
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -17,6 +17,7 @@
+ #include <soc/tegra/pmc.h>
+ 
+ #include "drm.h"
++#include "nvhost_channel.h"
+ #include "falcon.h"
+ #include "vic.h"
+ 
+@@ -38,6 +39,9 @@ struct vic {
+ 
+ 	bool can_use_context;
+ 
++	/* L4T R32 /dev/nvhost-vic (CONFIG_DRM_TEGRA_NVHOST_CHANNEL) */
++	struct nvhost_chan_dev *nvhost;
++
+ 	/* Platform configuration */
+ 	const struct vic_config *config;
+ };
+@@ -52,6 +56,11 @@ static void vic_writel(struct vic *vic, u32 value, unsigned int offset)
+ 	writel(value, vic->regs + offset);
+ }
+ 
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++/* NVA0B6_VIDEO_COMPOSITOR_SET_APPLICATION_ID (L4T R32 flcn.h) */
++#define VIC_SET_APPLICATION_ID			0x00000200
++#endif
++
+ static int vic_boot(struct vic *vic)
+ {
+ 	u32 fce_ucode_size, fce_bin_data_offset, stream_id;
+@@ -89,6 +98,15 @@ static int vic_boot(struct vic *vic)
+ 	if (err < 0)
+ 		return err;
+ 
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++	/*
++	 * L4T R32 T210 (nvhost_vic_finalize_poweron) selects the compositor
++	 * application on every power-on before the FCE setup; T210 has no
++	 * per-context init.
++	 */
++	falcon_execute_method(&vic->falcon, VIC_SET_APPLICATION_ID, 1);
++#endif
++
+ 	hdr = vic->falcon.firmware.virt;
+ 	fce_bin_data_offset = *(u32 *)(hdr + VIC_UCODE_FCE_DATA_OFFSET);
+ 
+@@ -112,6 +130,11 @@ static int vic_boot(struct vic *vic)
+ 		return err;
+ 	}
+ 
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++	dev_info_once(vic->dev, "falcon booted: firmware %zu bytes, FCE data offset %#x\n",
++		      vic->falcon.firmware.size, fce_bin_data_offset);
++#endif
++
+ 	return 0;
+ }
+ 
+@@ -145,6 +168,13 @@ static int vic_init(struct host1x_client *client)
+ 	if (err < 0)
+ 		goto free_syncpt;
+ 
++	vic->nvhost = tegra_nvhost_channel_register(client, vic->channel, vic->clk,
++						    HOST1X_CLASS_VIC, "vic");
++	if (IS_ERR(vic->nvhost)) {
++		dev_warn(vic->dev, "no /dev/nvhost-vic: %ld\n", PTR_ERR(vic->nvhost));
++		vic->nvhost = NULL;
++	}
++
+ 	/*
+ 	 * Inherit the DMA parameters (such as maximum segment size) from the
+ 	 * parent host1x device.
+@@ -171,6 +201,10 @@ static int vic_exit(struct host1x_client *client)
+ 	struct vic *vic = to_vic(drm);
+ 	int err;
+ 
++	/* Before the channel and syncpoint go: drain R32 channel users. */
++	tegra_nvhost_channel_unregister(vic->nvhost);
++	vic->nvhost = NULL;
++
+ 	/* avoid a dangling pointer just in case this disappears */
+ 	client->dev->dma_parms = NULL;
+ 
+@@ -480,6 +514,9 @@ static int vic_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	err = clk_set_rate(vic->clk, ULONG_MAX);
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
++	dev_info(dev, "clock %lu Hz\n", clk_get_rate(vic->clk));
++#endif
+ 	if (err < 0) {
+ 		dev_err(&pdev->dev, "failed to set clock rate\n");
+ 		return err;

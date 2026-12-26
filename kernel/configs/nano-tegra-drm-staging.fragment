@@ -1,0 +1,3 @@
+# For R36.4.4 programs on the DRM UAPI: tegra-drm syncpoint/channel UAPI (SYNCPOINT_ALLOCATE/FREE/WAIT,
+# CHANNEL_OPEN/CLOSE/MAP/UNMAP, legacy SYNCPT_INCR) used with /dev/host1x-fence (BSP 0026).
+CONFIG_DRM_TEGRA_STAGING=y

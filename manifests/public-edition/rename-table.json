@@ -1,0 +1,62 @@
+{
+  "schema": "nano-reborn-rename-table-v1",
+  "note": "Names of paths, units and identifiers that an earlier form of the image used, and their present names. The path entries are prefixes; the longest one that matches is applied. Only paths inside the image are listed.",
+  "paths": [
+    ["/opt/jetpack-sdk", "/opt/nano-reborn/sdk-kit"],
+    ["/etc/jetpack-sdk", "/etc/nano-reborn/sdk-kit"],
+    ["/var/lib/jetpack-sdk", "/var/lib/nano-reborn/sdk-kit"],
+    ["/etc/jetpack-nano", "/etc/nano-reborn"],
+    ["/var/lib/jetpack-nano", "/var/lib/nano-reborn"],
+    ["/var/lib/jetpack-reborn", "/var/lib/nano-reborn/boot"],
+    ["/usr/local/lib/jetpack-nano", "/usr/lib/nano-reborn"],
+    ["/usr/local/lib/jetpack-reborn", "/usr/lib/nano-reborn/boot"],
+    ["/usr/local/share/jetpack-reborn", "/usr/share/nano-reborn"],
+    ["/usr/share/doc/jetpack-nano-reborn", "/usr/share/doc/nano-reborn"],
+    ["/usr/local/cuda-11.8/jetpack-nano", "/usr/local/cuda-11.8/nano-reborn"],
+    ["/boot/jetpack-reborn", "/boot/nano-reborn"],
+    ["/opt/jetpack-reborn", "/opt/nano-reborn/boot"],
+    ["/run/jetpack-nano", "/run/nano-reborn"],
+    ["/etc/cdi/jetpack-nano.json", "/etc/cdi/nano-reborn.json"],
+    ["/etc/apt/preferences.d/99-jetpack-nano-reborn.pref", "/etc/apt/preferences.d/99-nano-reborn.pref"],
+    ["/etc/initramfs-tools/conf.d/jetpack-stock", "/etc/initramfs-tools/conf.d/nano-reborn-stock"],
+    ["/etc/initramfs-tools/scripts/init-top/jetpack-marker", "/etc/initramfs-tools/scripts/init-top/nano-reborn-marker"],
+    ["/etc/initramfs-tools/scripts/local-bottom/jetpack-marker", "/etc/initramfs-tools/scripts/local-bottom/nano-reborn-marker"],
+    ["/etc/ld.so.conf.d/00-nvidia-jetpack-nano-cuda.conf", "/etc/ld.so.conf.d/00-nano-reborn-cuda.conf"],
+    ["/etc/ld.so.conf.d/nvidia-jetpack-nano-cuda.conf", "/etc/ld.so.conf.d/nano-reborn-cuda.conf"],
+    ["/etc/ld.so.conf.d/00-jetpack-sdk-modern-npp.conf", null],
+    ["/etc/ld.so.conf.d/01-nvidia-jetpack-nano-gfx-r36.conf", "/etc/ld.so.conf.d/00-nano-reborn-gfx-r36.conf"],
+    ["/etc/ld.so.conf.d/nvidia-jetpack-nano-gfx-r36.conf", "/etc/ld.so.conf.d/nano-reborn-gfx-r36.conf"],
+    ["/etc/ld.so.conf.d/zz-jetpack-sdk-r36.conf", "/etc/ld.so.conf.d/zz-nano-reborn-sdk-kit-r36.conf"],
+    ["/etc/modprobe.d/jetpack-nvgpu-blacklist-nouveau.conf", "/etc/modprobe.d/nano-reborn-nvgpu-blacklist-nouveau.conf"],
+    ["/etc/modules-load.d/jetpack-reborn.conf", "/etc/modules-load.d/nano-reborn.conf"],
+    ["/etc/profile.d/jetpack-nano-cuda.sh", "/etc/profile.d/nano-reborn-sdk.sh"],
+    ["/etc/systemd/system.conf.d/60-jetpack-nano-env.conf", "/etc/systemd/system.conf.d/60-nano-reborn-env.conf"],
+    ["/etc/systemd/user.conf.d/60-jetpack-nano-env.conf", "/etc/systemd/user.conf.d/60-nano-reborn-env.conf"],
+    ["/etc/systemd/system.conf.d/90-jetpack-watchdog.conf", "/etc/systemd/system.conf.d/90-nano-reborn-watchdog.conf"],
+    ["/etc/udev/rules.d/90-jetpack-nvgpu-igpu0.rules", "/etc/udev/rules.d/90-nano-reborn-nvgpu-igpu0.rules"],
+    ["/etc/udev/rules.d/99-jetpack-tegra-permissions.rules", "/etc/udev/rules.d/99-nano-reborn-tegra-permissions.rules"],
+    ["/usr/lib/sysusers.d/jetpack-device-groups.conf", "/usr/lib/sysusers.d/nano-reborn-device-groups.conf"],
+    ["/usr/lib/sysusers.d/jetpack-image-groups.conf", "/usr/lib/sysusers.d/nano-reborn-image-groups.conf"],
+    ["/usr/share/glib-2.0/schemas/90_jetpack-nano-reborn-gnome-software.gschema.override", "/usr/share/glib-2.0/schemas/90_nano-reborn-gnome-software.gschema.override"],
+    ["/usr/share/glib-2.0/schemas/90_jetpack-nano-reborn-jetson-desktop.gschema.override", "/usr/share/glib-2.0/schemas/90_nano-reborn-jetson-desktop.gschema.override"],
+    ["/usr/share/polkit-1/actions/com.jetpack-nano-reborn.nvpmodel.policy", "/usr/share/polkit-1/actions/org.nanoreborn.nvpmodel.policy"],
+    ["/usr/local/include/jetson-utils/jnrJetPackVersion.h", "/usr/local/include/jetson-utils/jnrVersion.h"]
+  ],
+  "units": [
+    ["jetpack-nano-boot-report.service", "nano-reborn-boot-report.service"],
+    ["jetpack-nano-firstboot.service", "nano-reborn-firstboot.service"],
+    ["jetpack-ssh-host-keys.service", "nano-reborn-ssh-host-keys.service"]
+  ],
+  "identifiers": [
+    ["com.jetpack-nano-reborn.", "org.nanoreborn."],
+    ["jetpack-nano-<edition>", "nano-reborn-<edition>"],
+    ["JetPack Nano Reborn", "Nano Reborn"], ["the JetPack SDK kit", "the Nano Reborn SDK kit"],
+    ["jetpack-reborn-", "nano-reborn-"]
+  ],
+  "removed_note": "null: the file is not in the image. nano-reborn-sdk writes its library folders into 01-nano-reborn-sdk.conf. The name of the R36 graphics conf begins with 00- on images with a desktop, so that the linker reads it before the folders of Ubuntu.",
+  "waivers": [
+    {"pattern": "nvidia-l4t-*", "reason": "names of NVIDIA's packages"},
+    {"pattern": "JetPack (as a fact in the trademark notice and in NOTICE/third-party texts)", "reason": "the notice has to name the product"},
+    {"pattern": "JetPack (as a fact naming NVIDIA's product in documentation text only: \"stock JetPack 4.6\", \"the original JetPack desktop tools\", README and doc/preseed/rule comments)", "reason": "nominative reference; never in unit names, Description= lines, journal tags, console lines, control files, package names, paths or hostnames"}
+  ]
+}

@@ -1,0 +1,774 @@
+gpu: host1x: a sync queue that is always serviced; bounded channel stop and submit waits
+
+BSP 0184.
+
+A job could stay at the head of a channel's sync queue for ever.
+
+Cause 1: host1x_cdma_update_sync_queue() compared the timed-out syncpoint's
+value with the end value of every single-syncpoint job in the queue, also a
+job on another syncpoint (R32 camera channels queue jobs of two syncpoints).
+When the timed-out head completed between the timeout work's check and the
+walk (the engine still held its increment), the next job was taken for the
+timed-out one: its timeout was cleared, the difference of the two unrelated
+numbers was incremented on the timed-out syncpoint, and the restart skipped
+it. Its own syncpoint never completed and it had no timeout.
+
+Cause 2: a job's completion fences are reaped 30 s after the submit (fence.c).
+A job that is recovered or completes later is popped only by another event on
+the channel; the timeout arming that recovered it stayed in place without a
+queued work, so the next pending head had no timeout either.
+
+Both are in every kernel since BSP 0118; the walk's comparison and the fence
+reaper are upstream.
+
+Fix:
+- The walk checks every job against its own syncpoints. A first pending job
+  that is not the queue head did not time out: no CPU increments, no engine
+  reset, its timeout stays; the channel DMA restarts after the pending jobs
+  it had fetched completely (DMAGET sampled at the freeze) and at the first
+  one it had not (replay rules of BSP 0170, without CPU completion). Logged,
+  counted (head_done).
+- The CPU increments always go to the recovered job's own syncpoint.
+- A recovery clears its arming; the timeout work schedules the queue update
+  after a recovery and when it finds the watched syncpoint completed; an
+  arming without a queued work is queued again; a submit to a busy queue
+  without an arming schedules the update.
+- cdma stop no longer waits on the completion: host1x_cdma_drain_locked()
+  polls, reads the queued jobs' syncpoints and pops completed jobs itself.
+  At a channel release (not at an engine suspend) a head still pending after
+  host1x.release_grace_ms (0644, default 2000; 0: jobs keep their own
+  timeouts) and seen for 500 ms has its timeout brought forward, so the
+  normal timeout recovery completes it. A line every 10 s while the queue is
+  not empty, a WARN once after 60 s.
+- The submit's wait for push-buffer space polls and pops in the same way;
+  after 15 s (or the head's timeout plus 5 s) without a change the head's
+  timeout is brought forward. Not interruptible: the caller is in the middle
+  of writing a job into the push buffer.
+- host1x_cdma_deinit(): timeout work, then update work, then push buffer.
+- host1x.release_stats (0444): waited, popped, expedited, reports, head_done.
+
+Limits: a recovery that itself hangs still blocks the stop (seen by the
+hung-task detector and host1x.timeout_console); the polling waits are not
+seen by the detector (report lines and the WARN instead). Syncpoints that
+earlier bogus increments carried past their maximum are not repaired.
+
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -7,6 +7,7 @@
+ 
+ 
+ #include <asm/cacheflush.h>
++#include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/host1x.h>
+@@ -177,13 +178,32 @@ static u32 host1x_pushbuffer_space(struct push_buffer *pb)
+ 	return (fence - pb->pos) / 8;
+ }
+ 
++static unsigned int cdma_reap_locked(struct host1x_cdma *cdma);
++static bool cdma_expedite_locked(struct host1x_cdma *cdma, struct host1x_job *head,
++				 s64 waited_ms, const char *what);
++/* BSP 0184: host1x.release_stats (the drain, below) */
++enum {
++	HOST1X_RELEASE_STAT_WAITED,
++	HOST1X_RELEASE_STAT_POPPED,
++	HOST1X_RELEASE_STAT_EXPEDITED,
++	HOST1X_RELEASE_STAT_REPORTS,
++	HOST1X_RELEASE_STAT_HEAD_DONE,
++	HOST1X_RELEASE_STATS,
++};
++
++static atomic_t host1x_release_stats[HOST1X_RELEASE_STATS];
++
+ /*
+  * Sleep (if necessary) until the requested event happens
+- *   - CDMA_EVENT_SYNC_QUEUE_EMPTY : sync queue is completely empty.
++ *   - CDMA_EVENT_SYNC_QUEUE_EMPTY: sync queue is completely empty.
+  *     - Returns 1
+- *   - CDMA_EVENT_PUSH_BUFFER_SPACE : there is space in the push buffer
++ *   - CDMA_EVENT_PUSH_BUFFER_SPACE: there is space in the push buffer
+  *     - Return the amount of space (> 0)
+  * Must be called with the cdma lock held.
++ *
++ * BSP 0184: not used any more (kept for the event protocol in
++ * update_cdma_locked()): cdma stop uses host1x_cdma_drain_locked(), the
++ * submit path cdma_wait_space_locked().
+  */
+ unsigned int host1x_cdma_wait_locked(struct host1x_cdma *cdma,
+ 				     enum cdma_event event)
+@@ -231,41 +251,59 @@ unsigned int host1x_cdma_wait_locked(struct host1x_cdma *cdma,
+ }
+ 
+ /*
+- * Sleep (if necessary) until the push buffer has enough free space.
++ * BSP 0184: sleep (if necessary) until the push buffer has @needed free
++ * slots; returns the free slots. Must be called with the cdma lock held.
+  *
+- * Must be called with the cdma lock held.
++ * Upstream slept on cdma->complete until a job was popped. Space only comes
++ * from update_cdma_locked(); with the queue not serviced (see the drain below)
++ * a submit waited for ever. The wait polls and pops completed jobs itself. The
++ * jobs ahead keep their own timeouts; only when the free space did not change
++ * for host1x_push_stall_ms() (15 s, or the head's own timeout plus 5 s: the
++ * head has no timeout, or lost it) the head's timeout is brought forward, so
++ * the wait is bounded for any head, also one submitted with timeout 0 (R32
++ * SET_TIMEOUT 0), which then is recovered. It is not interruptible: the caller
++ * is in the middle of writing a job into the push buffer and has no path to
++ * take the written slots back.
+  */
+-static int host1x_cdma_wait_pushbuffer_space(struct host1x *host1x,
+-					     struct host1x_cdma *cdma,
+-					     unsigned int needed)
++static unsigned int cdma_wait_space_locked(struct host1x_cdma *cdma, unsigned int needed)
+ {
+-	while (true) {
+-		struct push_buffer *pb = &cdma->push_buffer;
+-		unsigned int space;
++	struct host1x *host1x = cdma_to_host1x(cdma);
++	struct host1x_channel *ch = cdma_to_channel(cdma);
++	struct push_buffer *pb = &cdma->push_buffer;
++	s64 waited = 0, moved = 0, last = -1, report = HOST1X_DRAIN_REPORT_MS;
++	unsigned int space, us, last_space = UINT_MAX;
++	ktime_t start = ktime_get();
++	struct host1x_job *head;
+ 
++	for (;;) {
+ 		space = host1x_pushbuffer_space(pb);
+ 		if (space >= needed)
+-			break;
+-
+-		trace_host1x_wait_cdma(dev_name(cdma_to_channel(cdma)->dev),
+-				       CDMA_EVENT_PUSH_BUFFER_SPACE);
+-
+-		/* If somebody has managed to already start waiting, yield */
+-		if (cdma->event != CDMA_EVENT_NONE) {
+-			mutex_unlock(&cdma->lock);
+-			schedule();
+-			mutex_lock(&cdma->lock);
++			return space;
++		if (cdma_reap_locked(cdma))
+ 			continue;
++		trace_host1x_wait_cdma(dev_name(ch->dev), CDMA_EVENT_PUSH_BUFFER_SPACE);
++		waited = max_t(s64, ktime_ms_delta(ktime_get(), start), 1);
++		if (space != last_space) {	/* popped by the update or timeout work */
++			last_space = space;
++			moved = waited;
+ 		}
+-
+-		cdma->event = CDMA_EVENT_PUSH_BUFFER_SPACE;
+-
++		head = list_first_entry_or_null(&cdma->sync_queue, struct host1x_job, list);
++		if (head && waited - moved >= host1x_push_stall_ms(head->timeout) &&
++		    (last < moved || waited - last >= HOST1X_DRAIN_RETRY_MS) &&
++		    cdma_expedite_locked(cdma, head, waited, "submit waiting for push-buffer space"))
++			last = waited;
++		if (waited >= report) {
++			report += HOST1X_DRAIN_REPORT_MS;
++			atomic_inc(&host1x_release_stats[HOST1X_RELEASE_STAT_REPORTS]);
++			dev_err(host1x->dev,
++				"channel %u (%s) submit: waiting %lld ms for %u push-buffer slots (%u free), no job popped for %lld ms (BSP 0184)\n",
++				ch->id, dev_name(ch->dev), waited, needed, space, waited - moved);
++		}
++		us = host1x_drain_poll_us(waited);
+ 		mutex_unlock(&cdma->lock);
+-		wait_for_completion(&cdma->complete);
++		usleep_range(us, us + us / 4);
+ 		mutex_lock(&cdma->lock);
+ 	}
+-
+-	return 0;
+ }
+ /*
+  * Start timer that tracks the time spent by the job.
+@@ -741,10 +779,12 @@ static void job_cpu_complete_extras(struct host1x_job *job)
+  * each job's progress (host1x.timeout_dump >= 1) and, with
+  * host1x.timeout_replay, moves the restart past jobs that must not run again.
+  */
+-static u32 timeout_replay(struct host1x_cdma *cdma, struct host1x_job *next, u32 restart)
++static u32 timeout_replay(struct host1x_cdma *cdma, struct host1x_job *next, u32 restart,
++			  unsigned int max_mode)
+ {
+ 	static const char * const st[] = { "pending", "partial", "done" };
+-	unsigned int mode = READ_ONCE(host1x_timeout_replay);
++	/* BSP 0184: @max_mode 1 where no engine reset preceded (no CPU completion) */
++	unsigned int mode = min(READ_ONCE(host1x_timeout_replay), max_mode);
+ 	struct host1x *host1x = cdma_to_host1x(cdma);
+ 	struct host1x_job *j = next;
+ 	unsigned int n = 0, skip_done = 0, skip_partial = 0;
+@@ -1228,21 +1268,29 @@ static void cdma_start_timer_locked(struct host1x_cdma *cdma,
+ 		 * watched syncpoint has ended, watch the next pending one
+ 		 * for the rest of the timeout.
+ 		 */
+-		if (job->num_extra_syncpts && cdma->timeout.client == job->client) {
+-			s64 left;
++		s64 left;
+ 
++		if (job->num_extra_syncpts && cdma->timeout.client == job->client) {
+ 			job_timeout_target(job, &sp, &val);
+-			if (sp == cdma->timeout.syncpt && val == cdma->timeout.syncpt_val)
+-				return;
+-			cdma->timeout.syncpt = sp;
+-			cdma->timeout.syncpt_val = val;
+-			if (!delayed_work_pending(&cdma->timeout.wq)) {
+-				/* BSP 0174: against the active phase's deadline */
+-				left = host1x_cdma_timeout_left(&cdma->timeout, ktime_get());
+-				schedule_delayed_work(&cdma->timeout.wq,
+-						      msecs_to_jiffies(max_t(s64, left, 0)));
++			if (sp != cdma->timeout.syncpt || val != cdma->timeout.syncpt_val) {
++				cdma->timeout.syncpt = sp;
++				cdma->timeout.syncpt_val = val;
+ 			}
+ 		}
++		/*
++		 * BSP 0184: an arming whose work is not queued any more (it
++		 * ran and left the arming in place: the watched syncpoint had
++		 * completed, or the recovery left the head pending) would
++		 * leave the pending head without any timeout. Queue it again
++		 * against the active phase's deadline (BSP 0174); a work that
++		 * is running right now finds either a new arming or nothing
++		 * to do.
++		 */
++		if (!delayed_work_pending(&cdma->timeout.wq)) {
++			left = host1x_cdma_timeout_left(&cdma->timeout, ktime_get());
++			schedule_delayed_work(&cdma->timeout.wq,
++					      msecs_to_jiffies(max_t(s64, left, 0)));
++		}
+ 		return;
+ 	}
+ 
+@@ -1355,6 +1403,192 @@ static void update_cdma_locked(struct host1x_cdma *cdma)
+ 	}
+ }
+ 
++/*
++ * BSP 0184: the drain of the sync queue at cdma stop.
++ *
++ * Upstream waits here for CDMA_EVENT_SYNC_QUEUE_EMPTY without a bound. The
++ * queue is only emptied by update_cdma_locked(), and that only runs from a
++ * job's completion fence (job_complete_callback()) or from the cancel path of
++ * the timeout work. A completion fence is reaped 30 s after the submit (fence.c
++ * do_fence_timeout()): a job that is still queued then (a channel that took
++ * several 10 s timeouts in a row) has no completion callback any more. When it
++ * completes later, by the engine, by the recovery's CPU increments or by the
++ * replay, nothing pops it, the arming of the timeout that recovered it stays in
++ * place without a queued work, and the next release of the channel waited for
++ * ever.
++ *
++ * The second way a queue stopped being serviced: the timed-out head completed
++ * between the timeout work's check and host1x_cdma_update_sync_queue(), whose
++ * walk then compared the timed-out syncpoint's value with the end value of the
++ * next job, a job on another syncpoint; that job got its timeout cleared and
++ * was skipped, and the difference of the two unrelated numbers was incremented
++ * on the timed-out syncpoint. The skipped job stayed pending for ever without a
++ * timeout (fixed in host1x_cdma_update_sync_queue()).
++ *
++ * The drain polls: it reads the syncpoints of the queued jobs and pops the
++ * completed ones itself. Jobs that are really pending keep their own
++ * timeout. At a channel release only (cdma->releasing; not at an engine's
++ * runtime or system suspend, whose jobs belong to live users), after
++ * host1x.release_grace_ms (default 2000, 0: never) the timeout of a head
++ * that the drain has seen pending for HOST1X_DRAIN_RETRY_MS is brought
++ * forward to now, so the timeout work recovers it as it would have later
++ * (engine reset, CPU increments or cancel, replay, mlock release): one job
++ * after the other until the queue is empty. A job without a timeout is
++ * armed for this. Every HOST1X_DRAIN_REPORT_MS that the queue is still not
++ * empty, one line says so, and once after HOST1X_DRAIN_WARN_MS a WARN with
++ * the stack: the drain sleeps in short steps, so the hung-task detector
++ * does not see it (a recovery that itself hangs shows in
++ * host1x.timeout_console and is seen by the detector).
++ *
++ * host1x.release_stats (0444): drains that had to wait, jobs popped by a
++ * drain or a submit's wait, timeouts brought forward, report lines.
++ */
++
++static int host1x_release_stats_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "waited %d popped %d expedited %d reports %d head_done %d\n",
++			  atomic_read(&host1x_release_stats[HOST1X_RELEASE_STAT_WAITED]),
++			  atomic_read(&host1x_release_stats[HOST1X_RELEASE_STAT_POPPED]),
++			  atomic_read(&host1x_release_stats[HOST1X_RELEASE_STAT_EXPEDITED]),
++			  atomic_read(&host1x_release_stats[HOST1X_RELEASE_STAT_REPORTS]),
++			  atomic_read(&host1x_release_stats[HOST1X_RELEASE_STAT_HEAD_DONE]));
++}
++
++static const struct kernel_param_ops host1x_release_stats_ops = {
++	.get = host1x_release_stats_get,
++};
++module_param_cb(release_stats, &host1x_release_stats_ops, NULL, 0444);
++MODULE_PARM_DESC(release_stats,
++		 "Channel stop drains and submit waits: waited, jobs popped, timeouts brought forward, report lines; timed-out heads found completed (BSP 0184)");
++
++static unsigned int host1x_release_grace_ms = 2000;
++module_param_named(release_grace_ms, host1x_release_grace_ms, uint, 0644);
++MODULE_PARM_DESC(release_grace_ms,
++		 "At channel stop, bring the timeout of a still pending head job forward after this many ms (BSP 0184, default 2000; 0: jobs keep their own timeouts)");
++
++static unsigned int cdma_queue_len(struct host1x_cdma *cdma)
++{
++	struct host1x_job *job;
++	unsigned int n = 0;
++
++	list_for_each_entry(job, &cdma->sync_queue, list)
++		n++;
++	return n;
++}
++
++/* Read the queued jobs' syncpoints and pop the completed jobs. */
++static unsigned int cdma_reap_locked(struct host1x_cdma *cdma)
++{
++	unsigned int before = cdma_queue_len(cdma);
++	struct host1x_job *job;
++
++	list_for_each_entry(job, &cdma->sync_queue, list)
++		if (!job_syncpts_expired(job, true) && !job->cancelled)
++			break;
++	update_cdma_locked(cdma);
++	before -= cdma_queue_len(cdma);
++	atomic_add(before, &host1x_release_stats[HOST1X_RELEASE_STAT_POPPED]);
++	return before;
++}
++
++/*
++ * Make the timeout of @head (the first queued job) due now. False when the
++ * timeout work is running (it is retried) or @head cannot be armed.
++ */
++static bool cdma_expedite_locked(struct host1x_cdma *cdma, struct host1x_job *head,
++				 s64 waited_ms, const char *what)
++{
++	struct host1x *host1x = cdma_to_host1x(cdma);
++	struct buffer_timeout *t = &cdma->timeout;
++	bool armed = t->client != NULL;
++	s64 elapsed;
++
++	if (!t->initialized && host1x_hw_cdma_timeout_init(host1x, cdma))
++		return false;
++	if (work_busy(&t->wq.work) & WORK_BUSY_RUNNING)
++		return false;
++	if (!armed) {
++		/* no timeout of its own (or one a recovery cleared) */
++		if (!head->client)
++			return false;
++		cdma_start_timer_locked(cdma, head, 1, false);
++	} else {
++		elapsed = ktime_ms_delta(ktime_get(), t->start_ktime);
++		t->phase = HOST1X_TIMEOUT_PHASE_FULL;
++		if (elapsed < t->timeout_ms)
++			t->timeout_ms = max_t(s64, elapsed, 0);
++		/* the workqueue of every other queueing of this work */
++		cancel_delayed_work(&t->wq);
++		schedule_delayed_work(&t->wq, 0);
++	}
++	atomic_inc(&host1x_release_stats[HOST1X_RELEASE_STAT_EXPEDITED]);
++	dev_warn(host1x->dev,
++		 "channel %u (%s) %s: %u jobs still queued after %lld ms, head syncpt %u value %u end %u: its timeout is brought forward (%s, BSP 0184)\n",
++		 cdma_to_channel(cdma)->id, dev_name(cdma_to_channel(cdma)->dev), what,
++		 cdma_queue_len(cdma), waited_ms, head->syncpt->id,
++		 host1x_syncpt_read_min(head->syncpt), head->syncpt_end,
++		 armed ? "armed" : "was not armed");
++	return true;
++}
++
++/* Must be called with the cdma lock held; returns with the queue empty. */
++void host1x_cdma_drain_locked(struct host1x_cdma *cdma)
++{
++	struct host1x *host1x = cdma_to_host1x(cdma);
++	struct host1x_channel *ch = cdma_to_channel(cdma);
++	s64 waited = 0, head_since = 0, last_ms = -1, report = HOST1X_DRAIN_REPORT_MS;
++	unsigned int popped = 0, expedited = 0, head_id = 0, us;
++	ktime_t start = ktime_get();
++	struct host1x_job *head;
++	bool have_head = false;
++	u32 head_end = 0;
++
++	for (;;) {
++		popped += cdma_reap_locked(cdma);
++		if (list_empty(&cdma->sync_queue))
++			break;
++		if (!waited)
++			atomic_inc(&host1x_release_stats[HOST1X_RELEASE_STAT_WAITED]);
++		waited = max_t(s64, ktime_ms_delta(ktime_get(), start), 1);
++		head = list_first_entry(&cdma->sync_queue, struct host1x_job, list);
++		if (!have_head || head_id != head->syncpt->id || head_end != head->syncpt_end) {
++			have_head = true;
++			head_id = head->syncpt->id;
++			head_end = head->syncpt_end;
++			head_since = waited;
++		}
++		if (cdma->releasing &&
++		    host1x_drain_expedite(waited, READ_ONCE(host1x_release_grace_ms),
++					  head_since, last_ms) &&
++		    cdma_expedite_locked(cdma, head, waited, "release")) {
++			last_ms = waited;
++			expedited++;
++		}
++		if (waited >= report) {
++			report += HOST1X_DRAIN_REPORT_MS;
++			atomic_inc(&host1x_release_stats[HOST1X_RELEASE_STAT_REPORTS]);
++			dev_err(host1x->dev,
++				"channel %u (%s) stop: still %u jobs queued after %lld ms (head syncpt %u value %u end %u timeout %u, %u popped, %u timeouts brought forward, releasing %d, BSP 0184)\n",
++				ch->id, dev_name(ch->dev), cdma_queue_len(cdma), waited,
++				head->syncpt->id, host1x_syncpt_read_min(head->syncpt),
++				head->syncpt_end, head->timeout, popped, expedited,
++				cdma->releasing);
++			WARN_ONCE(waited >= HOST1X_DRAIN_WARN_MS,
++				  "host1x: channel %u (%s) stop: queue not drained after %lld ms (BSP 0184)\n",
++				  ch->id, dev_name(ch->dev), waited);
++		}
++		us = host1x_drain_poll_us(waited);
++		mutex_unlock(&cdma->lock);
++		usleep_range(us, us + us / 4);
++		mutex_lock(&cdma->lock);
++	}
++	if (expedited || waited >= 1000)
++		dev_info(host1x->dev,
++			 "channel %u (%s) stop: queue drained after %lld ms, %u jobs popped by the drain, %u timeouts brought forward (BSP 0184)\n",
++			 ch->id, dev_name(ch->dev), ktime_ms_delta(ktime_get(), start), popped,
++			 expedited);
++}
++
+ void host1x_cdma_update_sync_queue(struct host1x_cdma *cdma,
+ 				   struct device *dev)
+ {
+@@ -1362,6 +1596,7 @@ void host1x_cdma_update_sync_queue(struct host1x_cdma *cdma,
+ 	u32 restart_addr, syncpt_incrs, syncpt_val;
+ 	struct host1x_job *job, *next_job = NULL;
+ 	u32 camera_before = 0;
++	bool rearmed = false;
+ 
+ 	syncpt_val = host1x_syncpt_load(cdma->timeout.syncpt);
+ 
+@@ -1379,9 +1614,13 @@ void host1x_cdma_update_sync_queue(struct host1x_cdma *cdma,
+ 		__func__);
+ 
+ 	list_for_each_entry(job, &cdma->sync_queue, list) {
+-		/* The watched syncpoint may be another one of this job. */
+-		if (job->num_extra_syncpts ? !job_syncpts_expired(job, true) :
+-		    syncpt_val < job->syncpt_end) {
++		/*
++		 * BSP 0184: each job against its own syncpoints. Upstream
++		 * compared the timed-out syncpoint's value with the job's end
++		 * value, also for a job on another syncpoint (R32 camera
++		 * channels queue jobs of two syncpoints).
++		 */
++		if (!job_syncpts_expired(job, true)) {
+ 
+ 			if (!list_is_last(&job->list, &cdma->sync_queue))
+ 				next_job = list_next_entry(job, list);
+@@ -1397,6 +1636,42 @@ void host1x_cdma_update_sync_queue(struct host1x_cdma *cdma,
+ 
+ syncpt_incr:
+ 
++	/*
++	 * BSP 0184: the timeout is the head's. If the head completed since
++	 * the timeout work's check (an increment the engine still held, e.g.
++	 * VI on a frame event), the first pending job did not time out: no
++	 * CPU increments, no engine reset, and it keeps its timeout. The
++	 * channel was torn down, so its DMA restarts: after the pending jobs
++	 * it had fetched completely (they are not run twice; one whose last
++	 * words were still in the command FIFO stays pending and takes its
++	 * own timeout and recovery), at the first job it had not (BSP 0170
++	 * replay rules, without CPU completion). The update after the
++	 * recovery arms the first pending job afresh.
++	 */
++	if (job && job != list_first_entry(&cdma->sync_queue, struct host1x_job, list)) {
++		struct host1x_job *first = list_first_entry(&cdma->sync_queue,
++							    struct host1x_job, list);
++		struct host1x_job *j = job, *pending = job;
++		unsigned int fetched = 0;
++
++		while (j && cdma->freeze_get_valid &&
++		       host1x_cdma_job_fetched(first->first_get, cdma->freeze_get,
++					       j->first_get + j->num_slots * 8,
++					       cdma->push_buffer.size)) {
++			fetched++;
++			j = list_is_last(&j->list, &cdma->sync_queue) ? NULL :
++			    list_next_entry(j, list);
++		}
++		restart_addr = j ? timeout_replay(cdma, j, j->first_get, 1) : cdma->last_pos;
++		atomic_inc(&host1x_release_stats[HOST1X_RELEASE_STAT_HEAD_DONE]);
++		dev_warn(dev,
++			 "timeout: channel %u: the timed-out job (syncpt %u) completed during the recovery; the job on syncpt %u end %u (value %u) did not time out: no CPU increments, %u pending jobs already fetched are not restarted (DMAGET %#x%s), restart %#x (BSP 0184)\n",
++			 cdma_to_channel(cdma)->id, cdma->timeout.syncpt->id, pending->syncpt->id,
++			 pending->syncpt_end, host1x_syncpt_read_min(pending->syncpt), fetched,
++			 cdma->freeze_get, cdma->freeze_get_valid ? "" : " unknown", restart_addr);
++		goto resume;
++	}
++
+ 	/*
+ 	 * Increment with CPU the remaining syncpts of a partially executed job.
+ 	 *
+@@ -1459,11 +1734,16 @@ syncpt_incr:
+ 				}
+ 				host1x_syncpt_load(x->syncpt);
+ 			}
+-			cdma->timeout.syncpt = job->syncpt;
+-			syncpt_val = host1x_syncpt_load(job->syncpt);
+-			if ((s32)(job->syncpt_end - syncpt_val) < 0)
+-				syncpt_val = job->syncpt_end;
+ 		}
++		/*
++		 * BSP 0184: the CPU increments below go to the timeout state's
++		 * syncpoint: always the job's own, with its own end value.
++		 */
++		cdma->timeout.syncpt = job->syncpt;
++		cdma->timeout.syncpt_val = job->syncpt_end;
++		syncpt_val = host1x_syncpt_load(job->syncpt);
++		if ((s32)(job->syncpt_end - syncpt_val) < 0)
++			syncpt_val = job->syncpt_end;
+ 
+ 		syncpt_incrs = job->syncpt_end - syncpt_val;
+ 		dev_dbg(dev, "%s: CPU incr (%d)\n", __func__, syncpt_incrs);
+@@ -1483,7 +1763,7 @@ syncpt_incr:
+ 
+ 		/* BSP 0170: the following jobs, and host1x.timeout_replay */
+ 		if (next_job)
+-			restart_addr = timeout_replay(cdma, next_job, restart_addr);
++			restart_addr = timeout_replay(cdma, next_job, restart_addr, 2);
+ 		host1x_tstage_mark(cdma, HOST1X_TSTAGE_CPU_INCR);	/* BSP 0178 */
+ 
+ 		dev_dbg(dev, "%s: finished sync_queue modification\n",
+@@ -1560,13 +1840,22 @@ syncpt_incr:
+ 		 * which can free the following jobs.
+ 		 */
+ 		if (next_job)
+-			restart_addr = timeout_replay(cdma, next_job, restart_addr);
++			restart_addr = timeout_replay(cdma, next_job, restart_addr, 2);
+ 
+ 		update_cdma_locked(cdma);
+ 		host1x_tstage_mark(cdma, HOST1X_TSTAGE_CANCEL);	/* BSP 0178 */
++		rearmed = true;
+ 	}
+ 
+ resume:
++	/*
++	 * BSP 0184: this arming is used up. The update that the timeout work
++	 * schedules pops the recovered job and arms the next pending head
++	 * with its own timeout; left in place, the arming kept a pending head
++	 * without any timeout. The cancel path has updated already.
++	 */
++	if (!rearmed)
++		cdma->timeout.client = NULL;
+ 	/* roll back DMAGET and start up channel again */
+ 	host1x_tstage_enter(cdma, "resume");	/* BSP 0183 */
+ 	host1x_hw_cdma_resume(host1x, cdma, restart_addr);
+@@ -1599,6 +1888,7 @@ int host1x_cdma_init(struct host1x_cdma *cdma)
+ 	cdma->event = CDMA_EVENT_NONE;
+ 	cdma->running = false;
+ 	cdma->torndown = false;
++	cdma->releasing = false;
+ 
+ 	err = host1x_pushbuffer_init(&cdma->push_buffer);
+ 	if (err)
+@@ -1620,8 +1910,13 @@ int host1x_cdma_deinit(struct host1x_cdma *cdma)
+ 		return -EBUSY;
+ 	}
+ 
+-	host1x_pushbuffer_destroy(pb);
++	/*
++	 * BSP 0184: the timeout work first (it can schedule the update
++	 * work), then the update work, then the push buffer.
++	 */
+ 	host1x_hw_cdma_timeout_destroy(host1x, cdma);
++	cancel_work_sync(&cdma->update_work);
++	host1x_pushbuffer_destroy(pb);
+ 
+ 	return 0;
+ }
+@@ -1683,8 +1978,7 @@ void host1x_cdma_push(struct host1x_cdma *cdma, u32 op1, u32 op2)
+ 				       op1, op2);
+ 
+ 	if (slots_free == 0)
+-		slots_free = host1x_cdma_wait_locked(cdma,
+-						CDMA_EVENT_PUSH_BUFFER_SPACE);
++		slots_free = cdma_wait_space_locked(cdma, 1);	/* BSP 0184 */
+ 
+ 	cdma->slots_free = slots_free - 1;
+ 	cdma->slots_used++;
+@@ -1704,7 +1998,6 @@ void host1x_cdma_push_wide(struct host1x_cdma *cdma, u32 op1, u32 op2,
+ 			   u32 op3, u32 op4)
+ {
+ 	struct host1x_channel *channel = cdma_to_channel(cdma);
+-	struct host1x *host1x = cdma_to_host1x(cdma);
+ 	struct push_buffer *pb = &cdma->push_buffer;
+ 	unsigned int space, needed = 2, extra = 0;
+ 
+@@ -1718,8 +2011,7 @@ void host1x_cdma_push_wide(struct host1x_cdma *cdma, u32 op1, u32 op2,
+ 		needed += extra;
+ 	}
+ 
+-	host1x_cdma_wait_pushbuffer_space(host1x, cdma, needed);
+-	space = host1x_pushbuffer_space(pb);
++	space = cdma_wait_space_locked(cdma, needed);	/* BSP 0184 */
+ 
+ 	cdma->slots_free = space - needed;
+ 	cdma->slots_used += needed;
+@@ -1771,6 +2063,14 @@ void host1x_cdma_end(struct host1x_cdma *cdma,
+ 			cdma_start_timer_locked(cdma, head, t, lent);
+ 	}
+ 
++	/*
++	 * BSP 0184: a queue that is not idle and has no arming (a completed
++	 * head that lost its completion fence, a head without a timeout):
++	 * let the update pop what completed and arm the first pending job.
++	 */
++	if (!idle && job->timeout && !cdma->timeout.client)
++		host1x_cdma_update(cdma);
++
+ 	trace_host1x_cdma_end(dev_name(job->channel->dev));
+ 	mutex_unlock(&cdma->lock);
+ }
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -270,6 +270,63 @@ static inline unsigned int host1x_cdma_timeout_phase_ms(const struct buffer_time
+ 	}
+ }
+ 
++/*
++ * BSP 0184: the drain of a channel's sync queue at cdma stop (channel release,
++ * engine runtime suspend).
++ *
++ * host1x_drain_poll_us(): the pause before the queue is looked at again.
++ * host1x_drain_expedite(): whether the head job's timeout is brought forward
++ * now: only with a grace period (host1x.release_grace_ms, 0: never), once it
++ * is over, only for a job the wait has seen at the head for
++ * HOST1X_DRAIN_RETRY_MS (a job the previous recovery just restarted gets
++ * that long to run), and not more often than that for one head.
++ */
++#define HOST1X_DRAIN_RETRY_MS	500
++#define HOST1X_DRAIN_REPORT_MS	10000
++#define HOST1X_DRAIN_WARN_MS	60000
++/* a submit waiting for push-buffer space behind a head that does not move */
++#define HOST1X_PUSH_STALL_MS	15000
++
++/*
++ * BSP 0184: whether the channel DMA had fetched a job completely when it
++ * was stopped: the job's end (@end, push-buffer offset after its last slot)
++ * is not beyond the stopped DMAGET (@get), both taken from the queue head's
++ * first slot (@base) around the push buffer of @size bytes. Fetched is not
++ * executed (the command FIFO holds up to 64 words).
++ */
++static inline bool host1x_cdma_job_fetched(u32 base, u32 get, u32 end, u32 size)
++{
++	if (!size)
++		return false;
++	return (end + size - base % size) % size <= (get + size - base % size) % size &&
++	       end % size != base % size;
++}
++
++/* The longest a submit waits behind a head before that head's timeout is brought forward. */
++static inline s64 host1x_push_stall_ms(unsigned int head_timeout_ms)
++{
++	return max_t(s64, HOST1X_PUSH_STALL_MS, (s64)head_timeout_ms + 5000);
++}
++
++static inline unsigned int host1x_drain_poll_us(s64 waited_ms)
++{
++	if (waited_ms < 100)
++		return 1000;
++	if (waited_ms < 1000)
++		return 10000;
++	return 50000;
++}
++
++static inline bool host1x_drain_expedite(s64 waited_ms, unsigned int grace_ms,
++					 s64 head_since_ms, s64 last_ms)
++{
++	if (!grace_ms || waited_ms < grace_ms)
++		return false;
++	if (waited_ms - head_since_ms < HOST1X_DRAIN_RETRY_MS)
++		return false;
++	return last_ms < head_since_ms || waited_ms - last_ms >= HOST1X_DRAIN_RETRY_MS;
++}
++
+ enum cdma_event {
+ 	CDMA_EVENT_NONE,		/* not waiting for any event */
+ 	CDMA_EVENT_SYNC_QUEUE_EMPTY,	/* wait for empty sync queue */
+@@ -338,6 +395,9 @@ struct host1x_cdma {
+ 	struct buffer_timeout timeout;	/* channel's timeout state/wq */
+ 	bool running;
+ 	bool torndown;
++	bool releasing;			/* BSP 0184: release_channel(); under @lock */
++	u32 freeze_get;			/* BSP 0184: DMAGET at the timeout freeze */
++	bool freeze_get_valid;
+ 	struct work_struct update_work;
+ 	struct host1x_cdma_owed owed;	/* BSP 0170; under @lock */
+ 	unsigned int timeout_flags;	/* BSP 0171: HOST1X_TIMEOUT_*; under @lock */
+@@ -368,6 +428,7 @@ void host1x_cdma_push_wide(struct host1x_cdma *cdma, u32 op1, u32 op2,
+ 			   u32 op3, u32 op4);
+ void host1x_cdma_end(struct host1x_cdma *cdma, struct host1x_job *job);
+ void host1x_cdma_update(struct host1x_cdma *cdma);
++void host1x_cdma_drain_locked(struct host1x_cdma *cdma);	/* BSP 0184 */
+ void host1x_cdma_peek(struct host1x_cdma *cdma, u32 dmaget, int slot,
+ 		      u32 *out);
+ unsigned int host1x_cdma_wait_locked(struct host1x_cdma *cdma,
+--- a/drivers/gpu/host1x/channel.c
++++ b/drivers/gpu/host1x/channel.c
+@@ -113,6 +113,10 @@ static void release_channel(struct kref *kref)
+ 	struct host1x *host = dev_get_drvdata(channel->dev->parent);
+ 	struct host1x_channel_list *chlist = &host->channel_list;
+ 
++	/* BSP 0184: no user is left, pending jobs' timeouts may be brought forward */
++	mutex_lock(&channel->cdma.lock);
++	channel->cdma.releasing = true;
++	mutex_unlock(&channel->cdma.lock);
+ 	host1x_hw_cdma_stop(host, &channel->cdma);
+ 	host1x_cdma_deinit(&channel->cdma);
+ 
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -159,7 +159,8 @@ static void cdma_stop(struct host1x_cdma *cdma)
+ 	mutex_lock(&cdma->lock);
+ 
+ 	if (cdma->running) {
+-		host1x_cdma_wait_locked(cdma, CDMA_EVENT_SYNC_QUEUE_EMPTY);
++		/* BSP 0184: bounded; pops completed jobs itself */
++		host1x_cdma_drain_locked(cdma);
+ 		host1x_ch_writel(ch, HOST1X_CHANNEL_DMACTRL_DMASTOP,
+ 				 HOST1X_CHANNEL_DMACTRL);
+ 		cdma->running = false;
+@@ -232,6 +233,9 @@ static void cdma_freeze(struct host1x_cdma *cdma)
+ 
+ 	host1x_ch_writel(ch, HOST1X_CHANNEL_DMACTRL_DMASTOP,
+ 			 HOST1X_CHANNEL_DMACTRL);
++	/* BSP 0184: how far the channel DMA got (host1x_cdma_update_sync_queue()) */
++	cdma->freeze_get = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
++	cdma->freeze_get_valid = true;
+ 	host1x_cdma_owed_sample(cdma, &cdma->owed, "dmastop");	/* BSP 0170 */
+ 
+ 	cdma_hw_teardown(host, ch);
+@@ -668,7 +672,8 @@ take_lock:
+ 	if (left > jiffies_to_msecs(1)) {
+ 		bool queued = schedule_delayed_work(&cdma->timeout.wq, msecs_to_jiffies(left));
+ 
+-		dev_warn(host1x->dev,
++		/* BSP 0184: rate limited (the re-queue in cdma_start_timer_locked()) */
++		dev_warn_ratelimited(host1x->dev,
+ 			 "timeout work: channel %u: the armed %u ms timeout has %lld ms left (armed again meanwhile), %s (BSP 0171)\n",
+ 			 ch->id, host1x_cdma_timeout_phase_ms(&cdma->timeout), left,
+ 			 queued ? "work requeued" : "work already queued");
+@@ -694,6 +699,11 @@ take_lock:
+ 			"cdma_timeout: expired, but buffer had completed\n");
+ 		/* restore */
+ 		cdma_hw_cmdproc_stop(host1x, ch, false);
++		/*
++		 * BSP 0184: the job may have lost its completion fence
++		 * (reaped 30 s after the submit); pop it from here.
++		 */
++		host1x_cdma_update(cdma);
+ 		mutex_unlock(&cdma->lock);
+ 		return;
+ 	}
+@@ -761,6 +771,12 @@ take_lock:
+ 	host1x_tstage_enter(cdma, "sync_queue");
+ 
+ 	host1x_cdma_update_sync_queue(cdma, ch->dev);
++	cdma->freeze_get_valid = false;
++	/*
++	 * BSP 0184: the recovered job is complete now; without a live
++	 * completion fence nothing else would pop it (cdma.c, the drain).
++	 */
++	host1x_cdma_update(cdma);
+ 	cdma_timeout_restart_siblings(host1x, stopped);
+ 	tail->owed = cdma->owed;
+ 	cdma->owed.active = false;

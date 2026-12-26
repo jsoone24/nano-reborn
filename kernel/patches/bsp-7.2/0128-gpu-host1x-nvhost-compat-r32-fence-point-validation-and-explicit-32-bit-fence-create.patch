@@ -1,0 +1,337 @@
+gpu: host1x: nvhost-compat: R32 fence point validation and explicit 32-bit sync_fence_create translation
+
+The handler is stricter than R32 nvhost_ioctl_ctrl_sync_fence_create() /
+nvhost_sync_create_fence(), which accept every point with
+nvhost_syncpt_is_valid_hw_pt(): any hardware syncpoint id below the count,
+id 0 included, allocated or not. Only the waits refuse id 0. The handler
+here also refused:
+- id 0 (ctrl READ already accepts it, BSP 0017).
+- any syncpoint not allocated through this compat registry (host1x syncpoints
+   of tegra-video, tegra-drm or another fd's freed id), although the channel
+   submit path accepts any allocated host1x id.
+- more than 64 points (R32 has no limit of its own).
+
+Validate like R32. A point resolves to this registry's syncpoint (its own
+expiry mode), else to any allocated host1x syncpoint (referenced; id 0 is
+host1x's reserved-nop), else to the unallocated hardware syncpoint without
+a reference (the array lives as long as the host1x device; detach tears
+every fence down). Points outside the registry use the value-only
+(client-managed) expiry, which never completes a threshold above the
+current value. num_pts must be 1..192 (0 is EINVAL in R32 too, through
+the NULL merged fence). Ids at or above 192 stay EINVAL.
+
+The 32-bit request is translated explicitly by two helpers,
+nvc_fence_create32_in() (num_pts, pts and name copied field by field into
+the native layout, fence_fd preset to -1) and nvc_fence_create32_out()
+(fence_fd only, on success), with static_asserts on both layouts, both
+request numbers and the {id, thresh} point.
+
+Every refused request now logs one rate-limited line naming the ioctl nr,
+num_pts, the first four id:thresh points and the refused point index and
+id. nvhost_compat.sync_fence_trace=1 (module nvhost-compat; default off, 0644) logs every request and
+its fd.
+
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -250,6 +250,14 @@ static_assert(NVHOST32_IOCTL_CTRL_SYNC_FENCE_CREATE == 0xc020480a);
+ static_assert(offsetof(struct nvhost32_ctrl_sync_fence_create_args, pts) == 8);
+ static_assert(offsetof(struct nvhost32_ctrl_sync_fence_create_args, name) == 16);
+ static_assert(offsetof(struct nvhost32_ctrl_sync_fence_create_args, fence_fd) == 24);
++static_assert(sizeof(struct nvhost32_ctrl_sync_fence_create_args) == 32);
++static_assert(NVHOST_IOCTL_CTRL_SYNC_FENCE_CREATE == 0xc018480b);
++static_assert(offsetof(struct nvhost_ctrl_sync_fence_create_args, fence_fd) == 4);
++static_assert(offsetof(struct nvhost_ctrl_sync_fence_create_args, pts) == 8);
++static_assert(offsetof(struct nvhost_ctrl_sync_fence_create_args, name) == 16);
++/* R32 struct nvhost_ctrl_sync_fence_info {u32 id; u32 thresh;}, copied as is. */
++static_assert(sizeof(struct nvhost_compat_fence_pt) == 8);
++static_assert(offsetof(struct nvhost_compat_fence_pt, thresh) == 4);
+ static_assert(sizeof(struct nvhost_ctrl_sync_fence_name_args) == 16);
+ static_assert(sizeof(struct nvhost_characteristics) == 32);
+ static_assert(sizeof(struct sync_pt_info) == 80);
+@@ -262,7 +270,13 @@ static_assert(NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS == 0xc010480e);
+ static_assert(NVHOST_IOCTL_CTRL_SYNCPT_WAITMEX == 0xc0204809);
+ 
+ #define NVHOST_COMPAT_SYNCPTS	192	/* Tegra210 host1x */
+-#define NVHOST_COMPAT_MAX_PTS	64	/* fence points per R32 fence fd */
++/*
++ * Fence points per R32 fence fd. R32 nvhost_sync_create_fence() has no
++ * limit of its own (kmalloc_array of the user count); bound it by the
++ * hardware syncpoint count, which a merged fence cannot exceed without
++ * repeating a timeline.
++ */
++#define NVHOST_COMPAT_MAX_PTS	NVHOST_COMPAT_SYNCPTS
+ #define NVHOST_CLOCK_MONOTONIC	1
+ 
+ /* GET_CHARACTERISTICS reply as R32 host1x.c nvhost_probe() fills it from the
+@@ -872,6 +886,8 @@ struct nvc_fence_pt {
+ 	struct dma_fence_cb cb;
+ 	u32 id;
+ 	u32 thresh;
++	bool sp_ref;		/* sp holds a host1x reference */
++	bool client_managed;	/* nvc_expired() mode */
+ 	int status;		/* 0 active, 1 signalled, <0 error */
+ 	u64 timestamp_ns;
+ };
+@@ -938,7 +954,8 @@ static void nvc_fence_teardown(struct nvc_fence *fence, int error)
+ 		}
+ 		nvc_fence_pt_complete(pt, error);
+ 		if (pt->sp) {
+-			host1x_syncpt_put(pt->sp);
++			if (pt->sp_ref)
++				host1x_syncpt_put(pt->sp);
+ 			pt->sp = NULL;
+ 		}
+ 	}
+@@ -1069,12 +1086,60 @@ static const struct file_operations nvc_fence_fops = {
+ 	.compat_ioctl = nvc_fence_ioctl,
+ };
+ 
++/*
++ * R32 nvhost_syncpt_is_valid_hw_pt(): a fence point may name any hardware
++ * syncpoint below the count, id 0 included, allocated or not; only the
++ * waits (nvhost_syncpt_wait_timeout) refuse id 0. Resolve, in order: a
++ * syncpoint of this registry (its own expiry mode), any other allocated
++ * host1x syncpoint (referenced; id 0 is host1x's reserved-nop), or an
++ * unallocated one (no reference: the syncpoint array lives as long as the
++ * host1x device, and detach tears every fence down). Points outside the
++ * registry use the client-managed (value-only) expiry, which never
++ * declares a threshold above the current value complete. Caller holds
++ * nvc_lock.
++ */
++static int nvc_fence_pt_resolve(struct platform_device *host1x_pdev, u32 id,
++				struct nvc_fence_pt *pt)
++{
++	struct host1x *host = nvc_host(host1x_pdev);
++	struct host1x_syncpt *sp;
++
++	if (id >= NVHOST_COMPAT_SYNCPTS || !host)
++		return -EINVAL;
++	if (nvc_pts[id].sp) {
++		pt->sp = host1x_syncpt_get(nvc_pts[id].sp);
++		pt->sp_ref = true;
++		pt->client_managed = nvc_pts[id].client_managed;
++		return 0;
++	}
++	sp = host1x_syncpt_get_by_id(host, id);
++	pt->sp_ref = !!sp;
++	if (!sp)
++		sp = host1x_syncpt_get_by_id_noref(host, id);
++	if (!sp)
++		return -EINVAL;
++	pt->sp = sp;
++	pt->client_managed = true;
++	return 0;
++}
++
++static int nvc_fence_create(const struct nvhost_compat_fence_pt *pts, u32 num_pts,
++			    const char *name, int *fence_fd, u32 *bad_pt);
++
+ /*
+  * L4T nvhost_sync_create_fence_fd(): one fence fd over (id, thresh) points.
+  * Exported for the engine channel shims.
+  */
+ int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
+ 				  u32 num_pts, const char *name, int *fence_fd)
++{
++	return nvc_fence_create(pts, num_pts, name, fence_fd, NULL);
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_fence_create_fd);
++
++/* *bad_pt: index of the point that failed validation, else num_pts. */
++static int nvc_fence_create(const struct nvhost_compat_fence_pt *pts, u32 num_pts,
++			    const char *name, int *fence_fd, u32 *bad_pt)
+ {
+ 	struct platform_device *host1x_pdev;
+ 	struct nvc_fence *fence;
+@@ -1082,6 +1147,8 @@ int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
+ 	unsigned int i;
+ 	int fd, err;
+ 
++	if (bad_pt)
++		*bad_pt = num_pts;
+ 	if (!num_pts || num_pts > NVHOST_COMPAT_MAX_PTS)
+ 		return -EINVAL;
+ 	fence = kzalloc(struct_size(fence, pts, num_pts), GFP_KERNEL);
+@@ -1108,11 +1175,12 @@ int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
+ 		fence->pts[i].fence = fence;
+ 		fence->pts[i].id = id;
+ 		fence->pts[i].thresh = pts[i].thresh;
+-		if (!id || id >= NVHOST_COMPAT_SYNCPTS || !nvc_pts[id].sp) {
+-			err = -EINVAL;
++		err = nvc_fence_pt_resolve(host1x_pdev, id, &fence->pts[i]);
++		if (err) {
++			if (bad_pt)
++				*bad_pt = i;
+ 			goto unwind;
+ 		}
+-		fence->pts[i].sp = host1x_syncpt_get(nvc_pts[id].sp);
+ 	}
+ 	err = pm_runtime_resume_and_get(&host1x_pdev->dev);
+ 	if (err)
+@@ -1121,10 +1189,9 @@ int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
+ 	list_add(&fence->node, &nvc_fences);
+ 	for (i = 0; i < num_pts; i++) {
+ 		struct nvc_fence_pt *pt = &fence->pts[i];
+-		bool cm = nvc_pts[pt->id].client_managed;
+ 
+ 		host1x_syncpt_read(pt->sp);
+-		if (nvc_expired(pt->sp, cm, pt->thresh)) {
++		if (nvc_expired(pt->sp, pt->client_managed, pt->thresh)) {
+ 			nvc_fence_pt_complete(pt, 0);
+ 			continue;
+ 		}
+@@ -1174,12 +1241,12 @@ release:
+ 	return err;
+ unwind:
+ 	while (i--)
+-		host1x_syncpt_put(fence->pts[i].sp);
++		if (fence->pts[i].sp_ref)
++			host1x_syncpt_put(fence->pts[i].sp);
+ 	mutex_unlock(&nvc_lock);
+ 	kfree(fence);
+ 	return err;
+ }
+-EXPORT_SYMBOL_GPL(nvhost_compat_fence_create_fd);
+ 
+ int nvhost_compat_fence_set_name(int fence_fd, const char *name)
+ {
+@@ -1277,28 +1344,100 @@ static const struct file_operations nvc_event_fops = {
+ 	.poll = nvc_event_poll,
+ };
+ 
+-static int nvc_ctrl_fence_create(struct nvhost_ctrl_sync_fence_create_args *args)
++static bool nvc_fence_trace;
++module_param_named(sync_fence_trace, nvc_fence_trace, bool, 0644);
++MODULE_PARM_DESC(sync_fence_trace, "log every nvhost-ctrl sync_fence_create request and result");
++
++/*
++ * One line per request (with sync_fence_trace) or per failed request
++ * (rate limited): ioctl nr, count, the first points and the result, so a
++ * refused userspace fence names its field.
++ */
++static void nvc_ctrl_fence_log(unsigned int nr, u32 num_pts,
++			       const struct nvhost_compat_fence_pt *pts, u32 copied,
++			       u32 bad_pt, int err, int fd)
+ {
+-	struct nvhost_compat_fence_pt *pts;
++	char buf[160];
++	int len = 0;
++	u32 i;
++
++	for (i = 0; i < copied && i < 4; i++)
++		len += scnprintf(buf + len, sizeof(buf) - len, " %u:%u",
++				 pts[i].id, pts[i].thresh);
++	if (copied > 4)
++		len += scnprintf(buf + len, sizeof(buf) - len, " ...");
++	buf[len] = '\0';
++	if (!err)
++		pr_info("nvhost-ctrl: sync_fence_create nr %u num_pts %u pts%s -> fd %d\n",
++			nr, num_pts, buf, fd);
++	else if (bad_pt < copied)
++		pr_warn_ratelimited("nvhost-ctrl: sync_fence_create nr %u num_pts %u pts%s: point %u (id %u) refused %d\n",
++				    nr, num_pts, buf, bad_pt, pts[bad_pt].id, err);
++	else
++		pr_warn_ratelimited("nvhost-ctrl: sync_fence_create nr %u num_pts %u pts%s: %d\n",
++				    nr, num_pts, buf, err);
++}
++
++/* R32 nvhost_ioctl_ctrl_sync_fence_create() on the native argument layout. */
++static int nvc_ctrl_fence_create(unsigned int nr,
++				 struct nvhost_ctrl_sync_fence_create_args *args)
++{
++	struct nvhost_compat_fence_pt *pts = NULL;
++	u32 bad_pt = args->num_pts, copied = 0;
+ 	char name[32] = "";
+ 	int err;
+ 
+-	if (!args->num_pts || args->num_pts > NVHOST_COMPAT_MAX_PTS)
+-		return -EINVAL;
+-	if (args->name && strncpy_from_user(name, u64_to_user_ptr(args->name), sizeof(name)) < 0)
+-		return -EFAULT;
++	if (!args->num_pts || args->num_pts > NVHOST_COMPAT_MAX_PTS) {
++		err = -EINVAL;
++		goto out;
++	}
++	if (args->name && strncpy_from_user(name, u64_to_user_ptr(args->name), sizeof(name)) < 0) {
++		err = -EFAULT;
++		goto out;
++	}
+ 	name[sizeof(name) - 1] = '\0';
+ 	pts = kmalloc_array(args->num_pts, sizeof(*pts), GFP_KERNEL);
+-	if (!pts)
+-		return -ENOMEM;
+-	if (copy_from_user(pts, u64_to_user_ptr(args->pts), sizeof(*pts) * args->num_pts))
++	if (!pts) {
++		err = -ENOMEM;
++		goto out;
++	}
++	if (copy_from_user(pts, u64_to_user_ptr(args->pts), sizeof(*pts) * args->num_pts)) {
+ 		err = -EFAULT;
+-	else
+-		err = nvhost_compat_fence_create_fd(pts, args->num_pts, name, &args->fence_fd);
++		goto out;
++	}
++	copied = args->num_pts;
++	err = nvc_fence_create(pts, args->num_pts, name, &args->fence_fd, &bad_pt);
++out:
++	if (err || nvc_fence_trace)
++		nvc_ctrl_fence_log(nr, args->num_pts, pts, copied, bad_pt, err,
++				   err ? -1 : args->fence_fd);
+ 	kfree(pts);
+ 	return err;
+ }
+ 
++/*
++ * R32 host1x.c nvhost_ctrlctl(): the nr 10 layout {num_pts; pts; name;
++ * fence_fd} (pts at 8 after padding) is copied field by field into the
++ * native nr 11 layout {num_pts; fence_fd; pts; name}; only fence_fd goes
++ * back, and only on success (the ioctl wrapper copies out only then).
++ */
++static void nvc_fence_create32_in(const struct nvhost32_ctrl_sync_fence_create_args *a32,
++				  struct nvhost_ctrl_sync_fence_create_args *a)
++{
++	*a = (struct nvhost_ctrl_sync_fence_create_args){
++		.num_pts = a32->num_pts,
++		.fence_fd = -1,
++		.pts = a32->pts,
++		.name = a32->name,
++	};
++}
++
++static void nvc_fence_create32_out(const struct nvhost_ctrl_sync_fence_create_args *a,
++				   struct nvhost32_ctrl_sync_fence_create_args *a32)
++{
++	a32->fence_fd = a->fence_fd;
++}
++
+ static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_pdev,
+ 			      unsigned int cmd, void *buf)
+ {
+@@ -1407,21 +1546,18 @@ static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_
+ 		return err;
+ 	}
+ 	case NVHOST32_IOCTL_CTRL_SYNC_FENCE_CREATE: {
+-		/* R32 host1x.c: converted to the native request, fd copied back. */
+ 		struct nvhost32_ctrl_sync_fence_create_args *args32 = buf;
+-		struct nvhost_ctrl_sync_fence_create_args args = {
+-			.num_pts = args32->num_pts,
+-			.pts = args32->pts,
+-			.name = args32->name,
+-		};
+-		int err = nvc_ctrl_fence_create(&args);
++		struct nvhost_ctrl_sync_fence_create_args args;
++		int err;
+ 
++		nvc_fence_create32_in(args32, &args);
++		err = nvc_ctrl_fence_create(_IOC_NR(cmd), &args);
+ 		if (!err)
+-			args32->fence_fd = args.fence_fd;
++			nvc_fence_create32_out(&args, args32);
+ 		return err;
+ 	}
+ 	case NVHOST_IOCTL_CTRL_SYNC_FENCE_CREATE:
+-		return nvc_ctrl_fence_create(buf);
++		return nvc_ctrl_fence_create(_IOC_NR(cmd), buf);
+ 	case NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME: {
+ 		struct nvhost_ctrl_sync_fence_name_args *args = buf;
+ 		char name[32] = "";

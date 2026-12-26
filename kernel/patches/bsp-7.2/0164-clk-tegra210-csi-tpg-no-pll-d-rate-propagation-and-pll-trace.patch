@@ -1,0 +1,167 @@
+clk: tegra210: keep csi_tpg rate requests off PLL_D; trace PLL_D/D2/C4 rates
+
+PLL_D/2 (pll_d_out0) is the SOR0/DC0 parent clock (tegra210.dtsi sor0
+"parent"). csi_tpg passes its rate requests on to PLL_D, so a VI probe can
+change the clock of a running DP-1 output. PLL_D2 (SOR1/DC1) is not involved.
+
+- clk_tegra210.csi_tpg_rate_parent (bool, 0444, default N = fix): csi_tpg
+  is registered without CLK_SET_RATE_PARENT, so a rate request on it rounds
+  to the current PLL_D rate and returns 0 without touching PLL_D. Y restores
+  the upstream flag (off arm). The TPG then runs at the PLL_D rate the
+  display chose (or PLL_D's last rate when no DP-1 scanout is active); the
+  VI TPG path needs requalification.
+- clk_tegra210.pll_trace (bool, 0644, default Y): clk notifiers on PLL_D,
+  PLL_D2 and PLL_C4 log pre/post/abort, old/new rate, CLOCK_BOOTTIME and task.
+- clk_tegra210.pll_trace_stack (bool, 0644, default N): stack dump at each
+  PLL_D pre-change, to name the requester.
+
+The device tree and DTBs are unchanged.
+
+--- a/drivers/clk/tegra/clk-tegra210.c
++++ b/drivers/clk/tegra/clk-tegra210.c
+@@ -19,6 +19,8 @@
+ #include <dt-bindings/reset/tegra210-car.h>
+ #include <linux/sizes.h>
+ #include <linux/timekeeping.h>
++#include <linux/sched.h>
++#include <linux/notifier.h>
+ #include <soc/tegra/pmc.h>
+ 
+ #include "clk.h"
+@@ -639,6 +641,105 @@ static void tegra210_generic_mbist_war(struct tegra210_domain_mbist_war *mbist)
+ 	fence_udelay(1, clk_base);
+ }
+ 
++/*
++ * BSP 0164: the first CSI probe of a boot applies the CSI node's
++ * assigned-clock-rates (csi_tpg = 972 MHz, tegra210.dtsi). csi_tpg is a gate
++ * on PLL_D, and upstream registers it with CLK_SET_RATE_PARENT, so that
++ * request reprograms PLL_D (disable, new NMP, relock) while PLL_D/2
++ * (pll_d_out0) clocks SOR0 and DC0 (DP-1). DC0 then loses its pixel clock for
++ * the relock and runs at the new rate until the next DP-1 modeset. Later
++ * probes find PLL_D already at the rounded rate and change nothing.
++ *
++ * csi_tpg_rate_parent (0444, default N = fix): Y restores the upstream
++ * CLK_SET_RATE_PARENT flag (off arm). With N the TPG gate runs at whatever
++ * rate PLL_D has (set by the display); the rate request becomes a no-op.
++ *
++ * pll_trace (0644, default Y): logs every PLL_D, PLL_D2 and PLL_C4 rate
++ * change (pre/post/abort, old and new rate, CLOCK_BOOTTIME, task) from a clk
++ * notifier. pll_trace_stack (0644, default N) adds a stack dump at the
++ * PLL_D pre-change notification to name the requester.
++ */
++static bool tegra210_csi_tpg_rate_parent;
++module_param_named(csi_tpg_rate_parent, tegra210_csi_tpg_rate_parent, bool, 0444);
++MODULE_PARM_DESC(csi_tpg_rate_parent,
++		 "csi_tpg rate requests may reprogram PLL_D (upstream; BSP 0164, default N)");
++
++static bool tegra210_pll_trace = true;
++module_param_named(pll_trace, tegra210_pll_trace, bool, 0644);
++MODULE_PARM_DESC(pll_trace, "log PLL_D/PLL_D2/PLL_C4 rate changes (BSP 0164, default Y)");
++
++static bool tegra210_pll_trace_stack;
++module_param_named(pll_trace_stack, tegra210_pll_trace_stack, bool, 0644);
++MODULE_PARM_DESC(pll_trace_stack,
++		 "dump the stack at each PLL_D pre-rate-change (BSP 0164, default N)");
++
++struct tegra210_pll_trace_nb {
++	struct notifier_block nb;
++	const char *name;
++	bool stack;
++};
++
++static int tegra210_pll_trace_cb(struct notifier_block *nb,
++				 unsigned long event, void *data)
++{
++	struct tegra210_pll_trace_nb *t =
++		container_of(nb, struct tegra210_pll_trace_nb, nb);
++	struct clk_notifier_data *cnd = data;
++	const char *ev;
++
++	if (!READ_ONCE(tegra210_pll_trace))
++		return NOTIFY_DONE;
++
++	switch (event) {
++	case PRE_RATE_CHANGE:
++		ev = "pre";
++		break;
++	case POST_RATE_CHANGE:
++		ev = "post";
++		break;
++	case ABORT_RATE_CHANGE:
++		ev = "abort";
++		break;
++	default:
++		return NOTIFY_DONE;
++	}
++
++	pr_info("tegra210-clk: rate %s %s t_ns=%llu old=%lu new=%lu task=%s/%d (BSP 0164)\n",
++		t->name, ev, ktime_get_boottime_ns(), cnd->old_rate,
++		cnd->new_rate, current->comm, current->pid);
++
++	if (event == PRE_RATE_CHANGE && t->stack &&
++	    READ_ONCE(tegra210_pll_trace_stack))
++		dump_stack();
++
++	return NOTIFY_OK;
++}
++
++static struct tegra210_pll_trace_nb tegra210_pll_trace_nbs[] = {
++	{ .nb.notifier_call = tegra210_pll_trace_cb, .name = "pll_d", .stack = true },
++	{ .nb.notifier_call = tegra210_pll_trace_cb, .name = "pll_d2" },
++	{ .nb.notifier_call = tegra210_pll_trace_cb, .name = "pll_c4" },
++};
++
++static void __init tegra210_pll_trace_register(void)
++{
++	static const unsigned int ids[] = {
++		TEGRA210_CLK_PLL_D, TEGRA210_CLK_PLL_D2, TEGRA210_CLK_PLL_C4,
++	};
++	unsigned int i;
++	int err;
++
++	for (i = 0; i < ARRAY_SIZE(ids); i++) {
++		if (IS_ERR_OR_NULL(clks[ids[i]]))
++			continue;
++		err = clk_notifier_register(clks[ids[i]],
++					    &tegra210_pll_trace_nbs[i].nb);
++		if (err)
++			pr_warn("tegra210-clk: %s rate trace not registered: %d (BSP 0164)\n",
++				tegra210_pll_trace_nbs[i].name, err);
++	}
++}
++
+ /*
+  * BSP 0162: the VENC (VI/CSI partition) MBIST WAR runs at every pd_venc
+  * power-up, i.e. at the VI probe during boot and at each later VI runtime
+@@ -3167,10 +3268,19 @@ static __init void tegra210_periph_clk_init(struct device_node *np,
+ 					     periph_clk_enb_refcnt);
+ 	clks[TEGRA210_CLK_DSIB] = clk;
+ 
+-	/* csi_tpg */
++	/*
++	 * csi_tpg. BSP 0164: without CLK_SET_RATE_PARENT by default, so a rate
++	 * request on the TPG gate (the CSI node's assigned-clock-rates 972 MHz,
++	 * applied by of_clk_set_defaults() at the first CSI probe) cannot
++	 * reprogram PLL_D under a running SOR0/DC0 scanout (pll_d_out0).
++	 */
+ 	clk = clk_register_gate(NULL, "csi_tpg", "pll_d",
+-				CLK_SET_RATE_PARENT, clk_base + PLLD_BASE,
+-				23, 0, &pll_d_lock);
++				tegra210_csi_tpg_rate_parent ?
++					CLK_SET_RATE_PARENT : 0,
++				clk_base + PLLD_BASE, 23, 0, &pll_d_lock);
++	pr_info("tegra210-clk: csi_tpg rate requests %s PLL_D (clk_tegra210.csi_tpg_rate_parent=%d, BSP 0164)\n",
++		tegra210_csi_tpg_rate_parent ? "reprogram" : "do not reprogram",
++		tegra210_csi_tpg_rate_parent);
+ 	clk_register_clkdev(clk, "csi_tpg", NULL);
+ 	clks[TEGRA210_CLK_CSI_TPG] = clk;
+ 
+@@ -3909,6 +4019,7 @@ static struct tegra_clk_init_table init_table[] __initdata = {
+ static void __init tegra210_clock_apply_init_table(void)
+ {
+ 	tegra_init_from_table(init_table, clks, TEGRA210_CLK_CLK_MAX);
++	tegra210_pll_trace_register();
+ }
+ 
+ /**

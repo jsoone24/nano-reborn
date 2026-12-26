@@ -1,0 +1,17 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -60,3 +60,14 @@
+ &pd_nvdec {
+ 	power-domains = <&pd_nvjpg>;
+ };
++
++/*
++ * VIC03 is an integer divider behind a mux; upstream assigns no parent, so it
++ * stays on clk_m and vic_probe's clk_set_rate(ULONG_MAX) gives 19.2 MHz
++ * at best. Use pll_p like NVDEC/NVENC (408 MHz).
++ */
++&{/host1x@50000000/vic@54340000} {
++	assigned-clocks = <&tegra_car TEGRA210_CLK_VIC03>;
++	assigned-clock-parents = <&tegra_car TEGRA210_CLK_PLL_P>;
++	assigned-clock-rates = <408000000>;
++};

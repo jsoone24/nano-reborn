@@ -1,0 +1,76 @@
+drm/tegra: nvhost: R32 32-bit submit on every channel; log fence set_name refusals
+
+The shim handled NVHOST32_IOCTL_CHANNEL_SUBMIT (0xc044480f, nr 15, struct
+nvhost32_submit_args, 0x44 bytes) only on the camera channels; the other
+engines answered "nvhost: unsupported ioctl 0xc044480f" (ENOTTY). R32
+bus_client.c nvhost_channelctl() handles it on every channel.
+
+A 64-bit process whose pointers do not fit in 32 bits cannot use it, as on
+R32.
+
+nvhost-ctrl NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME (0xc010480d, nr 13)
+returns EINVAL for an fd that is no sync fence, as R32
+nvhost_sync_fence_set_name() does. No behaviour change; each refusal now
+logs one rate-limited line "nvhost-ctrl: fence set_name fd <fd>: <err>".
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -254,6 +254,17 @@ module_param(nvhost_host1x_waits, bool, 0644);
+ MODULE_PARM_DESC(nvhost_host1x_waits,
+ 		 "Accept R32 host1x-class gathers of syncpoint waits on every channel (BSP 0130)");
+ 
++/*
++ * BSP 0131: R32 bus_client.c nvhost_channelctl() handles
++ * NVHOST32_IOCTL_CHANNEL_SUBMIT on every channel, not only the camera
++ * ones, where it was refused with ENOTTY before.
++ * N: camera channels only.
++ */
++static bool nvhost_submit32_all = true;
++module_param(nvhost_submit32_all, bool, 0644);
++MODULE_PARM_DESC(nvhost_submit32_all,
++		 "Handle the R32 32-bit SUBMIT on every channel, not only VI/ISP (BSP 0131)");
++
+ /*
+  * CLK_RATE moduleid: bits 0..15 select a clock of the engine, 0 or an id
+  * absent from the engine's R32 clock table meaning the engine clock. The
+@@ -1478,6 +1489,14 @@ static long nvhost_chan_dispatch(struct nvhost_chan_fd *cfd, unsigned int cmd, v
+ 	switch (cmd) {
+ 	case NVHOST_IOCTL_CHANNEL_SUBMIT:
+ 		return nvhost_chan_submit(cfd, buf);
++	case NVHOST32_IOCTL_CHANNEL_SUBMIT:
++		/* Camera channels took it above. */
++		if (!READ_ONCE(nvhost_submit32_all)) {
++			dev_warn_ratelimited(cfd->dev->client->dev,
++					     "nvhost: 32-bit submit refused (nvhost_submit32_all=N)\n");
++			return -ENOTTY;
++		}
++		return nvhost_chan_submit32(cfd, buf);
+ 	case NVHOST_IOCTL_CHANNEL_GET_SYNCPOINT:
+ 		return nvhost_chan_get_syncpoint(cfd, buf);
+ 	case NVHOST_IOCTL_CHANNEL_SET_TIMEOUT_EX: {
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -1678,12 +1678,22 @@ static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_
+ 	case NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME: {
+ 		struct nvhost_ctrl_sync_fence_name_args *args = buf;
+ 		char name[32] = "";
++		int err;
+ 
+ 		if (args->name &&
+ 		    strncpy_from_user(name, u64_to_user_ptr(args->name), sizeof(name)) < 0)
+ 			return -EFAULT;
+ 		name[sizeof(name) - 1] = '\0';
+-		return nvhost_compat_fence_set_name(args->fence_fd, name);
++		err = nvhost_compat_fence_set_name(args->fence_fd, name);
++		/*
++		 * BSP 0131: R32 nvhost_sync_fence_set_name() also refuses an fd
++		 * that is no sync fence with EINVAL. The refusal is logged
++		 * together with the fd.
++		 */
++		if (err)
++			pr_warn_ratelimited("nvhost-ctrl: fence set_name fd %d: %d\n",
++					    args->fence_fd, err);
++		return err;
+ 	}
+ 	default:
+ 		pr_warn_ratelimited("nvhost-ctrl: unsupported ioctl 0x%x\n", cmd);

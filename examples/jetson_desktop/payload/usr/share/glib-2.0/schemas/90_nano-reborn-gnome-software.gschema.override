@@ -1,0 +1,9 @@
+# Nano Reborn: GNOME Software does not refresh package metadata or download updates by itself.
+# Stock Ubuntu 24.04 does not ship GNOME Software (App Center); its updates come from update-notifier /
+# update-manager and the apt-daily timers, which this image keeps unchanged.  With the GNOME Software default
+# (download-updates=true), GNOME Software starts a PackageKit metadata refresh and update download 60 s after every
+# login when the last check is older than a day (always at the first login), which kept the CPU and EMC busy for
+# minutes on the Nano (seen in our test: packagekitd and update-manager at 100 % CPU, EMC at 1600 MHz).
+# Users can still check and install updates in GNOME Software or Software Updater.
+[org.gnome.software]
+download-updates=false

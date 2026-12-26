@@ -1,0 +1,2 @@
+# L4T R32 /dev/nvhost-vic on the tegra-drm VIC client (BSP 0011).
+CONFIG_DRM_TEGRA_NVHOST_CHANNEL=y

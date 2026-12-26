@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Jetson Zoo
+Comment=Jetson Zoo (eLinux wiki)
+Icon=/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg
+Exec=xdg-open https://elinux.org/Jetson_Zoo
+Terminal=false
+StartupNotify=true
+Categories=Documentation;
+X-Nano-Reborn=jetson-desktop

@@ -1,0 +1,32 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -104,8 +104,11 @@
+  *   its 96.5 C board critical, so the passive trip sits below it at 90 C.
+  * - PMIC-Die zone on the MAX77620 thermal alarm (stock: active trip at
+  *   120 C, no cooling map). Needs CONFIG_MAX77620_THERMAL.
+- * - INA3221 rail monitor at 0x40 on the VI I2C bus (stock i2c@546c0000:
+- *   POM_5V_GPU, POM_5V_IN, POM_5V_CPU, 5 mOhm shunts), upstream binding.
++ * - INA3221 rail monitor at 0x40 on the VI I2C bus (stock i2c@546c0000, 5 mOhm
++ *   shunts), upstream binding. Channel order IN, GPU, CPU: the order the L4T
++ *   plugin manager sets for modules 3448-0000-100 and later
++ *   (tegra210-porg-plugin-manager.dtsi, fragment 0; BSP 0029 corrects 0028,
++ *   which had the order of the first module).
+  */
+ #include <dt-bindings/thermal/thermal.h>
+ 
+@@ -164,13 +167,13 @@
+ 
+ 		input@0 {
+ 			reg = <0x0>;
+-			label = "POM_5V_GPU";
++			label = "POM_5V_IN";
+ 			shunt-resistor-micro-ohms = <5000>;
+ 		};
+ 
+ 		input@1 {
+ 			reg = <0x1>;
+-			label = "POM_5V_IN";
++			label = "POM_5V_GPU";
+ 			shunt-resistor-micro-ohms = <5000>;
+ 		};
+ 

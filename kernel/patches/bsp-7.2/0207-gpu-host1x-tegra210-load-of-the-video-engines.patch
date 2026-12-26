@@ -1,0 +1,404 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: gpu: host1x: Tegra210: load of the video engines
+
+tegrastats shows the load of the VIC (VIC_FREQ X%@Y), but no interface of this
+kernel gives it. Host1x of Tegra210 has an activity monitor for each of NVENC,
+VIC, NVDEC and NVJPG. This patch starts the monitor while its engine is on and
+adds the file "load" (0444, 0 to 1000) to the engine device, for example
+/sys/bus/platform/devices/54340000.vic/load. The kernel 4.9 of Jetson Linux
+R32 has the same file with the same unit (nvhost_scale.c).
+
+Offsets, settings and arithmetic are those of the public R32.7.6 kernel source
+(GPL-2.0), nvidia/drivers/video/tegra/host: t210/t210.c, t210/t210_hardware.h,
+t124/hardware_t124.h, host1x/hw_host1x04_actmon.h, host1x/host1x_actmon_t124.c
+and nvhost_scale.c. The interrupts of the monitors, which R32 uses to change
+clock rates, are not used here.
+
+The value covers the last few milliseconds. Reading it does not wake an engine
+and does not keep it on. The monitors need the clock "actmon", so the device
+tree of the Nano names it in the host1x node. Without it nothing changes.
+
+---
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -751,3 +751,10 @@
+ 		nvidia,gpu-throt-level = <TEGRA_SOCTHERM_THROT_LEVEL_MED>;
+ 	};
+ };
++
++/* The activity monitors of the video engines in host1x run on this clock. */
++&{/host1x@50000000} {
++	clocks = <&tegra_car TEGRA210_CLK_HOST1X>,
++		 <&tegra_car TEGRA210_CLK_ACTMON>;
++	clock-names = "host1x", "actmon";
++};
+--- a/drivers/gpu/drm/tegra/nvdec.c
++++ b/drivers/gpu/drm/tegra/nvdec.c
+@@ -354,6 +354,8 @@
+ 		TEGRA_NVHOST_TRACE_STEP(dev, "resume: falcon booted\n");
+ 	}
+ 
++	host1x_engine_load_start(&nvdec->client.base, nvdec->regs);
++
+ 	return 0;
+ 
+ disable:
+@@ -367,6 +369,7 @@
+ 
+ 	host1x_channel_stop(nvdec->channel);
+ 
++	host1x_engine_load_stop(&nvdec->client.base, nvdec->regs);
+ 	clk_bulk_disable_unprepare(nvdec->num_clks, nvdec->clks);
+ 
+ 	return 0;
+@@ -558,6 +561,8 @@
+ 		goto exit_falcon;
+ 	}
+ 
++	host1x_engine_load_init(&nvdec->client.base);
++
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_use_autosuspend(dev);
+ 	pm_runtime_set_autosuspend_delay(dev, 500);
+--- a/drivers/gpu/drm/tegra/nvenc.c
++++ b/drivers/gpu/drm/tegra/nvenc.c
+@@ -225,6 +225,8 @@
+ 	if (err < 0)
+ 		goto disable_clk;
+ 
++	host1x_engine_load_start(&nvenc->client.base, nvenc->regs);
++
+ 	return 0;
+ 
+ disable_clk:
+@@ -238,6 +240,7 @@
+ 
+ 	if (nvenc->channel)
+ 		host1x_channel_stop(nvenc->channel);
++	host1x_engine_load_stop(&nvenc->client.base, nvenc->regs);
+ 	clk_disable_unprepare(nvenc->clk);
+ 
+ 	return 0;
+@@ -337,6 +340,8 @@
+ 		goto exit_falcon;
+ 	}
+ 
++	host1x_engine_load_init(&nvenc->client.base);
++
+ 	pm_runtime_use_autosuspend(dev);
+ 	pm_runtime_set_autosuspend_delay(dev, 500);
+ 	devm_pm_runtime_enable(dev);
+--- a/drivers/gpu/drm/tegra/nvjpg.c
++++ b/drivers/gpu/drm/tegra/nvjpg.c
+@@ -246,6 +246,8 @@
+ 	if (err < 0)
+ 		goto disable_clk;
+ 
++	host1x_engine_load_start(&nvjpg->client.base, nvjpg->regs);
++
+ 	return 0;
+ 
+ disable_clk:
+@@ -257,6 +259,7 @@
+ {
+ 	struct nvjpg *nvjpg = dev_get_drvdata(dev);
+ 
++	host1x_engine_load_stop(&nvjpg->client.base, nvjpg->regs);
+ 	clk_disable_unprepare(nvjpg->clk);
+ 
+ 	return 0;
+@@ -354,6 +357,8 @@
+ 		goto exit_falcon;
+ 	}
+ 
++	host1x_engine_load_init(&nvjpg->client.base);
++
+ 	pm_runtime_use_autosuspend(dev);
+ 	pm_runtime_set_autosuspend_delay(dev, 500);
+ 	devm_pm_runtime_enable(dev);
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -883,6 +883,8 @@
+ 	if (err < 0)
+ 		goto assert;
+ 
++	host1x_engine_load_start(&vic->client.base, vic->regs);
++
+ 	jnr_crumb(JNR_CRUMB_VIC_RPM | JNR_CRUMB_END, 1, 4, 0);
+ 	return 0;
+ 
+@@ -906,6 +908,7 @@
+ 	if (err < 0)
+ 		return err;
+ 
++	host1x_engine_load_stop(&vic->client.base, vic->regs);
+ 	jnr_crumb(JNR_CRUMB_VIC_RPM, 0, 2, 0);	/* reset asserted */
+ 	usleep_range(2000, 4000);
+ 
+@@ -1173,6 +1176,8 @@
+ 		goto exit_falcon;
+ 	}
+ 
++	host1x_engine_load_init(&vic->client.base);
++
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_use_autosuspend(dev);
+ 	pm_runtime_set_autosuspend_delay(dev, 500);
+--- a/drivers/gpu/host1x/Makefile
++++ b/drivers/gpu/host1x/Makefile
+@@ -8,6 +8,7 @@
+ 	channel.o \
+ 	job.o \
+ 	debug.o \
++	engine_load.o \
+ 	mipi.o \
+ 	tegra114-mipi.o \
+ 	fence.o \
+--- a/drivers/gpu/host1x/dev.c
++++ b/drivers/gpu/host1x/dev.c
+@@ -597,6 +597,12 @@
+ 	if (IS_ERR(host->clk))
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(host->clk), "failed to get clock\n");
+ 
++	/* only the device tree of Tegra210 names it */
++	host->actmon_clk = devm_clk_get_optional(&pdev->dev, "actmon");
++	if (IS_ERR(host->actmon_clk))
++		return dev_err_probe(&pdev->dev, PTR_ERR(host->actmon_clk),
++				     "failed to get actmon clock\n");
++
+ 	err = host1x_get_resets(host);
+ 	if (err)
+ 		return err;
+--- a/drivers/gpu/host1x/dev.h
++++ b/drivers/gpu/host1x/dev.h
+@@ -97,6 +97,8 @@
+ 	unsigned int limit;
+ };
+ 
++#define HOST1X_NUM_ENGINE_LOADS 4	/* engine_load.c */
++
+ struct host1x_table_desc {
+ 	unsigned int base;
+ 	unsigned int count;
+@@ -144,6 +146,11 @@
+ 	struct host1x_syncpt_base *bases;
+ 	struct device *dev;
+ 	struct clk *clk;
++	struct clk *actmon_clk; /* of the engine load monitors, optional */
++	struct {
++		struct device *dev;
++		u32 ticks; /* clocks in a sample, 0: off */
++	} engine_load[HOST1X_NUM_ENGINE_LOADS];
+ 	struct reset_control_bulk_data resets[2];
+ 	unsigned int nresets;
+ 
+--- /dev/null
++++ b/drivers/gpu/host1x/engine_load.c
+@@ -0,0 +1,194 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Load of the video engines of Tegra210
++ *
++ * Host1x of Tegra210 has one activity monitor for each of NVENC, VIC, NVDEC
++ * and NVJPG. The register layout, the settings and the arithmetic come from
++ * the kernel 4.9 of Jetson Linux R32.7.6 (GPL-2.0),
++ * nvidia/drivers/video/tegra/host: host1x/hw_host1x04_actmon.h,
++ * host1x/host1x_actmon_t124.c, nvhost_scale.c and t210/t210.c. That kernel
++ * also has the file "load" of each engine device, with the same unit.
++ *
++ * Copyright (c) 2013-2017, NVIDIA CORPORATION.  All rights reserved.
++ * Copyright (c) 2026 Nano Reborn contributors
++ */
++
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/host1x.h>
++#include <linux/io.h>
++#include <linux/math64.h>
++#include <linux/pm_runtime.h>
++#include <linux/sysfs.h>
++
++#include "dev.h"
++
++#define LOAD_CTRL		0x00
++#define  LOAD_CTRL_ENABLE	BIT(31)
++#define  LOAD_CTRL_PERIODIC	BIT(13)
++#define  LOAD_CTRL_K(x)		(((x) & 0x7) << 10)
++#define  LOAD_CTRL_PERIOD(x)	((x) & 0xff)
++#define LOAD_INIT_AVG		0x14
++#define LOAD_AVG_COUNT		0x1c
++#define LOAD_INTR_STATUS	0x20
++#define LOAD_SAMPLE_CTRL	0x28
++#define  LOAD_SAMPLE_TICK_65536	BIT(2)
++
++#define LOAD_SAMPLE_US		80
++#define LOAD_K			4
++
++struct engine_load_unit {
++	enum host1x_class class;
++	unsigned int monitor;	/* offset in host1x */
++	unsigned int mask;	/* offsets in the engine, 0: none */
++	unsigned int borps;
++};
++
++static const struct engine_load_unit units[] = {
++	{ HOST1X_CLASS_NVENC, 0x2000, 0x184c, 0x1850 },
++	{ HOST1X_CLASS_VIC, 0x2040 },
++	{ HOST1X_CLASS_NVDEC, 0x2080, 0x164c, 0x1650 },
++	{ HOST1X_CLASS_NVJPG, 0x20c0, 0x144c, 0x1450 },
++};
++
++static_assert(ARRAY_SIZE(units) == HOST1X_NUM_ENGINE_LOADS);
++
++static int engine_load_find(struct host1x *host, struct device *dev)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(units); i++)
++		if (host->engine_load[i].dev == dev)
++			return i;
++
++	return -ENODEV;
++}
++
++/* Average share of the time in which the engine worked, 0 to 1000. */
++static ssize_t load_show(struct device *dev, struct device_attribute *attr,
++			 char *buf)
++{
++	struct host1x *host = dev_get_drvdata(dev->parent);
++	int i = engine_load_find(host, dev);
++	u64 load = 0;
++
++	if (i < 0)
++		return i;
++
++	/* An engine that is off does nothing, and it is not woken up. */
++	if (pm_runtime_get_if_active(dev) > 0) {
++		if (host->engine_load[i].ticks)
++			load = div_u64((u64)readl(host->regs + units[i].monitor +
++						  LOAD_AVG_COUNT) * 1000,
++				       host->engine_load[i].ticks);
++		/* A reader must not keep the engine on. */
++		__pm_runtime_put_autosuspend(dev);
++	}
++
++	return sysfs_emit(buf, "%llu\n", min_t(u64, load, 1000));
++}
++static DEVICE_ATTR_RO(load);
++
++static struct attribute *engine_load_attrs[] = {
++	&dev_attr_load.attr,
++	NULL
++};
++
++static const struct attribute_group engine_load_group = {
++	.attrs = engine_load_attrs,
++};
++
++/**
++ * host1x_engine_load_init() - add the file "load" to an engine device
++ * @client: client of the engine, before runtime PM is enabled for it
++ *
++ * Does nothing on a chip without the monitors. The engine works without the
++ * file, so an error is only reported.
++ */
++void host1x_engine_load_init(struct host1x_client *client)
++{
++	struct host1x *host = dev_get_drvdata(client->dev->parent);
++	int i, err;
++
++	if (!host->actmon_clk)
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(units); i++) {
++		if (units[i].class != client->class)
++			continue;
++
++		host->engine_load[i].dev = client->dev;
++		err = devm_device_add_group(client->dev, &engine_load_group);
++		if (err)
++			dev_warn(client->dev, "no load in sysfs: %d\n", err);
++	}
++}
++EXPORT_SYMBOL(host1x_engine_load_init);
++
++/**
++ * host1x_engine_load_start() - start the monitor; end of a runtime resume
++ * @client: client of the engine
++ * @regs: registers of the engine
++ */
++void host1x_engine_load_start(struct host1x_client *client, void __iomem *regs)
++{
++	struct host1x *host = dev_get_drvdata(client->dev->parent);
++	int i = engine_load_find(host, client->dev);
++	void __iomem *monitor;
++	unsigned long period;
++	u32 value, tick = 256;
++
++	if (i < 0 || clk_prepare_enable(host->actmon_clk))
++		return;
++
++	monitor = host->regs + units[i].monitor;
++	writel(0, monitor + LOAD_INIT_AVG);
++	writel(0, monitor + LOAD_CTRL);
++
++	/* The period is a number of 256 or 65536 clocks, less one. */
++	period = clk_get_rate(host->actmon_clk) / 1000000 * LOAD_SAMPLE_US;
++	value = readl(monitor + LOAD_SAMPLE_CTRL) & ~LOAD_SAMPLE_TICK_65536;
++	if (period / tick > 255) {
++		value |= LOAD_SAMPLE_TICK_65536;
++		tick = 65536;
++	}
++	writel(value, monitor + LOAD_SAMPLE_CTRL);
++	period = min(period / tick, 255UL);
++	host->engine_load[i].ticks = (period + 1) * tick;
++
++	writel(0xffffffff, monitor + LOAD_INTR_STATUS);
++	writel(LOAD_CTRL_ENABLE | LOAD_CTRL_PERIODIC | LOAD_CTRL_K(LOAD_K) |
++	       LOAD_CTRL_PERIOD(period), monitor + LOAD_CTRL);
++
++	if (units[i].mask) {
++		writel(0x3d, regs + units[i].mask);
++		writel(0x2008, regs + units[i].borps);
++	}
++}
++EXPORT_SYMBOL(host1x_engine_load_start);
++
++/**
++ * host1x_engine_load_stop() - stop the monitor; start of a runtime suspend
++ * @client: client of the engine
++ * @regs: registers of the engine
++ */
++void host1x_engine_load_stop(struct host1x_client *client, void __iomem *regs)
++{
++	struct host1x *host = dev_get_drvdata(client->dev->parent);
++	int i = engine_load_find(host, client->dev);
++
++	/* ticks is 0 when the clock could not be started */
++	if (i < 0 || !host->engine_load[i].ticks)
++		return;
++
++	if (units[i].mask) {
++		writel(0, regs + units[i].mask);
++		writel(0, regs + units[i].borps);
++	}
++
++	writel(0, host->regs + units[i].monitor + LOAD_CTRL);
++	writel(0xffffffff, host->regs + units[i].monitor + LOAD_INTR_STATUS);
++	host->engine_load[i].ticks = 0;
++	clk_disable_unprepare(host->actmon_clk);
++}
++EXPORT_SYMBOL(host1x_engine_load_stop);
+--- a/include/linux/host1x.h
++++ b/include/linux/host1x.h
+@@ -611,6 +611,10 @@
+ int host1x_client_suspend(struct host1x_client *client);
+ int host1x_client_resume(struct host1x_client *client);
+ 
++void host1x_engine_load_init(struct host1x_client *client);
++void host1x_engine_load_start(struct host1x_client *client, void __iomem *regs);
++void host1x_engine_load_stop(struct host1x_client *client, void __iomem *regs);
++
+ /* host1x memory contexts */
+ 
+ struct host1x_memory_context {

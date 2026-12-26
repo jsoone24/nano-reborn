@@ -1,0 +1,159 @@
+--- a/libavcodec/nvmpi_dec.c
++++ b/libavcodec/nvmpi_dec.c
+@@ -27,6 +27,7 @@
+  * function pointers resolved at codec init time. */
+ #include "dynlink_nvmpi.h"
+ #include "avcodec.h"
++#include "bsf.h"
+ #include "decode.h"
+ #include "internal.h"
+ #include "libavutil/buffer.h"
+@@ -124,6 +125,9 @@
+ 	 * libnvmpi decoder with the parameters of the first create. */
+ 	nvDecParam param;      //what nvmpi_create_decoder got at init
+ 	int fed;               //packets put since the libnvmpi decoder was created
++	/* nvmpi-flush-v15b: avcC/hvcC input, the first data packet after a
++	 * create is checked for in-band parameter sets (nvmpi_dec_prime). */
++	int ps_check;
+ } nvmpiDecodeContext;
+ 
+ /* ------------------------------------------------------------------ */
+@@ -150,19 +154,79 @@
+ };
+ 
+ 
+-//Prime the decoder with Annex-B extradata (SPS/PPS, mpeg2/mpeg4 headers),
+-//if any; see the comment at its call in nvmpi_init_decoder. Used by init and
+-//by the flush re-create (nvmpi-flush-v15), so a re-created decoder gets
+-//exactly what the first one got. Not fatal: in-band parameter sets may follow.
++//Annex-B extradata: a 00 00 01 / 00 00 00 01 start code plus at least one
++//NAL byte, under the size cap explained in nvmpi_init_decoder.
++static int nvmpi_dec_annexb(const uint8_t *d, int size)
++{
++	return d && size >= 4 && size < (1 << 20) && d[0] == 0 && d[1] == 0 &&
++	       (d[2] == 1 || (size >= 5 && d[2] == 0 && d[3] == 1));
++}
++
++//nvmpi-flush-v15b: the Annex-B parameter sets h264_mp4toannexb /
++//hevc_mp4toannexb made from avcC/hvcC extradata at its init (par_out of the
++//decoder's own bsf, which libavcodec initialises before .init and never
++//copies back into avctx), or NULL.
++static uint8_t *nvmpi_dec_bsf_ps(AVCodecContext *avctx, int *size)
++{
++	const AVBSFContext *bsf = avctx->internal ? avctx->internal->bsf : NULL;
++
++	if ((avctx->codec_id != AV_CODEC_ID_H264 && avctx->codec_id != AV_CODEC_ID_HEVC) ||
++	    !bsf || !bsf->par_out ||
++	    !nvmpi_dec_annexb(bsf->par_out->extradata, bsf->par_out->extradata_size))
++		return NULL;
++	*size = bsf->par_out->extradata_size;
++	return bsf->par_out->extradata;
++}
++
++//1 when an Annex-B packet carries every parameter set its codec needs
++//(H.264 SPS + PPS, HEVC VPS + SPS + PPS). Start codes cannot occur inside a
++//NAL (emulation prevention), so a plain scan is exact.
++static int nvmpi_dec_has_ps(enum AVCodecID id, const uint8_t *p, int n)
++{
++	unsigned seen = 0, want = (id == AV_CODEC_ID_HEVC) ? 7 : 3;
++	int i, t;
++
++	for (i = 0; i + 3 < n; i++) {
++		if (p[i] || p[i + 1] || p[i + 2] != 1)
++			continue;
++		if (id == AV_CODEC_ID_HEVC) {
++			t = (p[i + 3] >> 1) & 0x3f;
++			if (t >= 32 && t <= 34)
++				seen |= 1u << (t - 32);
++		} else {
++			t = p[i + 3] & 0x1f;
++			if (t == 7 || t == 8)
++				seen |= 1u << (t - 7);
++		}
++		if ((seen & want) == want)
++			return 1;
++		i += 2;
++	}
++	return 0;
++}
++
++//Prime a newly created libnvmpi decoder (init, and the flush re-create of
++//nvmpi-flush-v15) with out-of-band parameter sets; see the comment at its
++//call in nvmpi_init_decoder. Annex-B extradata (SPS/PPS, mpeg2/mpeg4
++//headers) is put at once, as init always did. avcC/hvcC extradata (MP4/MKV)
++//cannot be fed, and the mp4toannexb bsf puts parameter sets in band only in
++//front of an IDR picture (H.264) or an IRAP (HEVC): a decoder whose first
++//picture is a non-IDR keyframe (an open-GOP / recovery-point entry after a
++//seek, or a stream that starts there) would get none until the next IDR,
++//and with v15 every flush after input is such a new decoder. So for avcC/
++//hvcC (nvmpi-flush-v15b) the first data packet after the create is checked
++//(nvmpi_dec_put_pkt): only if it carries no complete parameter set is the
++//bsf's Annex-B conversion (nvmpi_dec_bsf_ps) put in front of it. A stream
++//whose first packet carries them (every IDR / IRAP entry, so every
++//single-pass stream that starts with one) is fed exactly as before.
++//Not fatal: in-band parameter sets may still follow.
+ static void nvmpi_dec_prime(AVCodecContext *avctx, const char *fail_msg)
+ {
+ 	nvmpiDecodeContext *nvmpi_context = avctx->priv_data;
++	int ps_size;
+ 
+-	if(avctx->extradata && avctx->extradata_size >= 4 &&
+-	   avctx->extradata_size < (1 << 20) &&
+-	   avctx->extradata[0] == 0 && avctx->extradata[1] == 0 &&
+-	   (avctx->extradata[2] == 1 ||
+-	    (avctx->extradata_size >= 5 && avctx->extradata[2] == 0 && avctx->extradata[3] == 1)))
++	nvmpi_context->ps_check = 0;
++	if (nvmpi_dec_annexb(avctx->extradata, avctx->extradata_size))
+ 	{
+ 		nvPacket packet = {0};
+ 		packet.payload_size=avctx->extradata_size;
+@@ -171,7 +235,9 @@
+ 
+ 		if(nvmpi_decoder_put_packet(nvmpi_context->ctx, &packet) < 0)
+ 			av_log(avctx, AV_LOG_WARNING, "%s", fail_msg);
++		return;
+ 	}
++	nvmpi_context->ps_check = nvmpi_dec_bsf_ps(avctx, &ps_size) != NULL;
+ }
+ 
+ //AVCodec/FFCodec .init callback: validate options/pix_fmt, build the
+@@ -388,8 +454,9 @@
+ 	//such streams decode zero frames (upstream Keylost/jetson-ffmpeg#14).
+ 	//Only Annex-B extradata (00 00 01 / 00 00 00 01 start code, plus at
+ 	//least one NAL byte) may be fed: avcC/hvcC extradata (MP4/MKV) is not
+-	//parseable by the hardware and not needed — for those inputs the
+-	//mp4toannexb BSF inserts the parameter sets in-band at every IDR.
++	//parseable by the hardware — for those inputs the mp4toannexb BSF
++	//inserts the parameter sets in-band at every IDR (H.264) / IRAP (HEVC),
++	//and nvmpi_dec_prime covers a first picture that is none of them.
+ 	//mpeg2/mpeg4 sequence/VOS headers are start-code-prefixed too and
+ 	//intentionally primed (same out-of-band failure class). Other
+ 	//CodecPrivate shapes (e.g. Matroska VP9 feature triples, VFW
+@@ -518,6 +585,27 @@
+ 		return 0;
+ 	}
+ 
++	/* nvmpi-flush-v15b: the first data packet after a create (avcC/hvcC
++	 * input, see nvmpi_dec_prime) carries no parameter sets: put the bsf's
++	 * Annex-B conversion of the extradata in front of it. */
++	if (nvmpi_context->ps_check) {
++		int ps_size = 0;
++		uint8_t *ps = nvmpi_dec_bsf_ps(avctx, &ps_size);
++
++		nvmpi_context->ps_check = 0;
++		if (ps && !nvmpi_dec_has_ps(avctx->codec_id, pkt->data, size)) {
++			nvPacket pp = {0};
++			pp.payload_size = ps_size;
++			pp.payload = ps;
++			pp.pts = 0;
++			av_log(avctx, AV_LOG_VERBOSE, "nvmpi: first packet after the decoder create carries no "
++			       "parameter sets; primed with the bsf's Annex-B extradata (%d bytes)\n", ps_size);
++			if (nvmpi_decoder_put_packet(nvmpi_context->ctx, &pp) < 0)
++				av_log(avctx, AV_LOG_WARNING, "nvmpi: failed to prime the decoder with the bsf's "
++				       "parameter sets; decode may wait for the next IDR\n");
++		}
++	}
++
+ 	packet.payload_size=size;
+ 	packet.payload=pkt->data;
+ 	packet.pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : NVMPI_DEC_NOPTS_US;

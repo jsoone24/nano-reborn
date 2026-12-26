@@ -1,0 +1,74 @@
+--- a/nvmap_dmabuf.c
++++ b/nvmap_dmabuf.c
+@@ -36,6 +36,7 @@
+ 
+ #include "nvmap_priv.h"
+ #include "nvmap_ioctl.h"
++#include "nvmap-sg-map.h"
+ 
+ /**
+  * List node for maps of nvmap handles via the dma_buf API. These store the
+@@ -163,8 +164,7 @@
+ 	} else {
+ 		dma_set_attr(DMA_ATTR_SKIP_IOVA_GAP, __DMA_ATTR(attrs));
+ 		dma_set_attr(DMA_ATTR_SKIP_CPU_SYNC, __DMA_ATTR(attrs));
+-		dma_unmap_sg_attrs(nvmap_sgt->dev,
+-				   nvmap_sgt->sgt->sgl, nvmap_sgt->sgt->nents,
++		nvmap_dma_unmap_sg(nvmap_sgt->dev, nvmap_sgt->sgt,
+ 				   nvmap_sgt->dir, __DMA_ATTR(attrs));
+ 	}
+ 	__nvmap_free_sg_table(NULL, info->handle, nvmap_sgt->sgt);
+@@ -288,6 +288,7 @@
+ {
+ 	struct nvmap_handle_info *info = attach->dmabuf->priv;
+ 	int ents = 0;
++	bool dma_mapped = false;
+ 	struct sg_table *sgt;
+ 	DEFINE_DMA_ATTRS(attrs);
+ 
+@@ -320,10 +321,10 @@
+ 	} else {
+ 		dma_set_attr(DMA_ATTR_SKIP_IOVA_GAP, __DMA_ATTR(attrs));
+ 		dma_set_attr(DMA_ATTR_SKIP_CPU_SYNC, __DMA_ATTR(attrs));
+-		ents = dma_map_sg_attrs(attach->dev, sgt->sgl,
+-					sgt->nents, dir, __DMA_ATTR(attrs));
++		ents = nvmap_dma_map_sg(attach->dev, sgt, dir, __DMA_ATTR(attrs));
+ 		if (ents <= 0)
+ 			goto err_map;
++		dma_mapped = true;
+ 	}
+ 
+ 	if (__nvmap_dmabuf_prep_sgt_locked(attach, dir, sgt)) {
+@@ -337,7 +338,8 @@
+ 	return sgt;
+ 
+ err_prep:
+-	dma_unmap_sg_attrs(attach->dev, sgt->sgl, sgt->nents, dir, __DMA_ATTR(attrs));
++	if (dma_mapped)
++		nvmap_dma_unmap_sg(attach->dev, sgt, dir, __DMA_ATTR(attrs));
+ err_map:
+ 	__nvmap_free_sg_table(NULL, info->handle, sgt);
+ 	atomic_dec(&info->handle->pin);
+--- /dev/null
++++ b/nvmap-sg-map.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_SG_MAP_H
++#define NVMAP_SG_MAP_H
++#include <linux/dma-mapping.h>
++
++/* Caller must resolve legacy IOVA/cache policy before supplying modern attrs. */
++static inline int nvmap_dma_map_sg(struct device *dev, struct sg_table *sgt,
++                                 enum dma_data_direction dir, unsigned long attrs)
++{
++    int error = dma_map_sgtable(dev, sgt, dir, attrs);
++
++    return error ? error : sgt->nents;
++}
++
++static inline void nvmap_dma_unmap_sg(struct device *dev, struct sg_table *sgt,
++                                    enum dma_data_direction dir, unsigned long attrs)
++{
++    dma_unmap_sgtable(dev, sgt, dir, attrs);
++}
++#endif

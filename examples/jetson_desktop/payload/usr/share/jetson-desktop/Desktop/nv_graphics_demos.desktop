@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NVIDIA Graphics Demos
+Comment=L4T graphics samples (gears, gearscube, bubble, ctree, eglstreamcube) on the NVIDIA GPU
+Icon=/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg
+Exec=/usr/libexec/jetson-desktop/graphics-demos
+Terminal=false
+StartupNotify=true
+Categories=Graphics;
+X-Nano-Reborn=jetson-desktop

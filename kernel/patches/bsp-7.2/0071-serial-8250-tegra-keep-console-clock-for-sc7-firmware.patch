@@ -1,0 +1,54 @@
+--- a/drivers/tty/serial/8250/8250_tegra.c
++++ b/drivers/tty/serial/8250/8250_tegra.c
+@@ -21,8 +21,25 @@ struct tegra_uart {
+ 	struct clk *clk;
+ 	struct reset_control *rst;
+ 	int line;
++	bool clk_gated_for_sleep;
+ };
+ 
++/*
++ * TF-A uses the debug UART on the Tegra210 SC7 path: at SC7 entry
++ * plat/nvidia/tegra/common/tegra_pm.c flushes the console, and
++ * 16550_console.S polls LSR for an empty transmitter without a timeout. A
++ * UART whose clock is gated cannot be relied on to report that, so a console
++ * clock gated by the kernel (no no_console_suspend) can leave SC7 entry
++ * waiting with the board silent.
++ * 8250_tegra.keep_console_clock=1 keeps the console port's clock running
++ * through system sleep; the port itself is still quiesced. Default off
++ * (upstream behaviour).
++ */
++static bool keep_console_clock;
++module_param(keep_console_clock, bool, 0644);
++MODULE_PARM_DESC(keep_console_clock,
++		 "Keep the console UART clocked across system sleep for firmware output (default false)");
++
+ static void tegra_uart_handle_break(struct uart_port *p)
+ {
+ 	unsigned int status, tmout = 10000;
+@@ -138,7 +155,9 @@ static int tegra_uart_suspend(struct device *dev)
+ 
+ 	serial8250_suspend_port(uart->line);
+ 
+-	if (!uart_console(port) || console_suspend_enabled)
++	uart->clk_gated_for_sleep = !uart_console(port) ||
++				    (console_suspend_enabled && !keep_console_clock);
++	if (uart->clk_gated_for_sleep)
+ 		clk_disable_unprepare(uart->clk);
+ 
+ 	return 0;
+@@ -147,11 +166,11 @@ static int tegra_uart_suspend(struct device *dev)
+ static int tegra_uart_resume(struct device *dev)
+ {
+ 	struct tegra_uart *uart = dev_get_drvdata(dev);
+-	struct uart_8250_port *port8250 = serial8250_get_port(uart->line);
+-	struct uart_port *port = &port8250->port;
+ 
+-	if (!uart_console(port) || console_suspend_enabled)
++	if (uart->clk_gated_for_sleep) {
+ 		clk_prepare_enable(uart->clk);
++		uart->clk_gated_for_sleep = false;
++	}
+ 
+ 	serial8250_resume_port(uart->line);
+ 

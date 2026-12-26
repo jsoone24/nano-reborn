@@ -1,0 +1,24 @@
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -698,7 +698,7 @@
+ 	long user_pages = 0;
+ 	int ret = 0;
+ 
+-	down_read(&current->mm->mmap_sem);
++	mmap_read_lock(current->mm);
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+         user_pages = get_user_pages(current, current->mm,
+ 			      vaddr & PAGE_MASK, nr_page,
+@@ -721,10 +721,10 @@
+ 		pr_debug("vaddr %lu is_user_flags %d user_foll_flags %x foll_flags %x.\n",
+ 			vaddr, is_user_flags?1:0, user_foll_flags, foll_flags);
+ 		user_pages = get_user_pages(vaddr & PAGE_MASK, nr_page,
+-					    foll_flags, pages, NULL);
++					    foll_flags, pages);
+ 	}
+ #endif
+-	up_read(&current->mm->mmap_sem);
++	mmap_read_unlock(current->mm);
+ 	if (user_pages != nr_page) {
+ 		ret = user_pages < 0 ? user_pages : -ENOMEM;
+ 		pr_err("get_user_pages requested/got: %zu/%ld]\n", nr_page,

@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit: the stock JetPack 4.6 debugger, cuda-gdb 10.2.300, from the R32 island.
+#
+#   jsdk-cuda-gdb10 [cuda-gdb arguments...]       e.g. jsdk-cuda-gdb10 -batch -ex run ./jsdk_cudagdb10_dbg
+#
+# Why an island: with the editions' R36.4 driver the debugger stops with CUDBG_ERROR_INVALID_DEVICE on this board; with
+# the R32.7.6 libcuda of the R32 graphics bundle (/opt/nvidia-gfx-r32/current/lib) it works.  A program debugged here must load that
+# libcuda: build it with jsdk-cudagdb10-build (CUDA 10.2, sm_53, DT_RPATH = that directory, then the island's CUDA 10.2 lib64).
+# cuda-gdb itself runs with LD_LIBRARY_PATH = the island's compat directory only (libncurses.so.5 / libtinfo.so.5,
+# which Noble does not have).  The debuggee finds the R32 libcuda through its own DT_RPATH; a process it starts does
+# not inherit that and would get the edition's R36 libraries from ld.so.cache.  Observed on the Nano without the setting
+# below: "Could not find CUDA Debugger back-end".  So the environment of the program gets
+# the directory of the R32 graphics bundle first (LD_LIBRARY_PATH, ld.so(8)).
+# Kernel debugging needs access to /dev/nvhost-dbg-gpu (root, or group debug as on stock; the kit adds nobody to it).
+set -eu
+ISL=/opt/nano-reborn/sdk-kit/cudagdb10-r32
+[ -x "$ISL/cuda-10.2/bin/cuda-gdb" ] || { echo "jsdk-cuda-gdb10: no cuda-gdb 10.2 island at $ISL" >&2; exit 69; }
+[ -e "$ISL/compat/libncurses.so.5" ] || { echo "jsdk-cuda-gdb10: no ncurses 5 compat libraries in $ISL/compat" >&2; exit 69; }
+LD_LIBRARY_PATH=$ISL/compat
+export LD_LIBRARY_PATH
+G3=/opt/nvidia-gfx-r32/current/lib
+[ -e "$G3/libcuda.so.1" ] || { echo "jsdk-cuda-gdb10: no R32 libcuda.so.1 in $G3 (R32 graphics bundle)" >&2; exit 69; }
+exec "$ISL/cuda-10.2/bin/cuda-gdb" -iex "set environment LD_LIBRARY_PATH $G3:$ISL/compat" "$@"

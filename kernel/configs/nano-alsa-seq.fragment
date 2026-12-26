@@ -1,0 +1,5 @@
+# ALSA sequencer as in Ubuntu kernels. Ubuntu alsa-base.conf "install snd" also loads snd-seq and returns its status;
+# without CONFIG_SND_SEQUENCER the first sound module loaded by udev coldplug (HDA) fails to load every boot.
+CONFIG_SND_SEQUENCER=m
+CONFIG_SND_SEQ_DUMMY=m
+# CONFIG_SND_SEQ_UMP is not set

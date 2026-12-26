@@ -1,0 +1,48 @@
+watchdog: tegra: hw_reset test parameter to isolate the software expiry
+
+BSP 0102 adds a software expiry that fires soft_expiry_margin (1 s) after the
+hardware deadline. Where the hardware reset works, it pre-empts the software
+expiry, and a plain unpinged-watchdog test can never show the 0102 path.
+
+Add hw_reset (default true, 0644). With hw_reset=0 the next start or
+set_timeout writes WDT_CFG without PMC2CAR_RST_EN: WDT0 still counts, but
+only the software expiry can reset the board. One warning is printed when
+it is used. Default behaviour is unchanged.
+
+--- a/drivers/watchdog/tegra_wdt.c
++++ b/drivers/watchdog/tegra_wdt.c
+@@ -93,6 +93,20 @@ module_param(soft_expiry_margin, uint, 0644);
+ MODULE_PARM_DESC(soft_expiry_margin,
+ 		 "Seconds after the hardware deadline before the software expiry fires (default 1)");
+ 
++/*
++ * Test aid (BSP 0143, default true): with hw_reset=0 the next start leaves
++ * WDT_CFG_PMC2CAR_RST_EN clear, so WDT0 still counts but cannot reset the SoC
++ * and only the software expiry above can recover a missed ping. Where the
++ * PMC2CAR reset works it comes before the software expiry, which runs
++ * soft_expiry_margin seconds later. This parameter is the only way to exercise
++ * the software path on such a board. It takes effect when the watchdog is next
++ * started or its timeout set.
++ */
++static bool hw_reset = true;
++module_param(hw_reset, bool, 0644);
++MODULE_PARM_DESC(hw_reset,
++		 "Enable the WDT0 PMC2CAR SoC reset at the next watchdog start (default true; false is a test aid)");
++
+ static void tegra_wdt_soft_expiry_arm(struct tegra_wdt *wdt)
+ {
+ 	if (!READ_ONCE(soft_expiry)) {
+@@ -154,8 +168,11 @@ static int tegra_wdt_start(struct watchdog_device *wdd)
+ 	 * WDT to reset the counter before expiration, through ioctls.
+ 	 */
+ 	val = WDT_TIMER_ID |
+-	      (wdd->timeout << WDT_CFG_PERIOD_SHIFT) |
+-	      WDT_CFG_PMC2CAR_RST_EN;
++	      (wdd->timeout << WDT_CFG_PERIOD_SHIFT);
++	if (READ_ONCE(hw_reset))
++		val |= WDT_CFG_PMC2CAR_RST_EN;
++	else
++		pr_warn_once("tegra-wdt: hw_reset=0: WDT0 PMC2CAR reset disabled, software expiry only\n");
+ 	writel(val, wdt->wdt_regs + WDT_CFG);
+ 
+ 	writel(WDT_CMD_START_COUNTER, wdt->wdt_regs + WDT_CMD);

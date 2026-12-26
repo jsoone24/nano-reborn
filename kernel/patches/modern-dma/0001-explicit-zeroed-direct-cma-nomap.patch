@@ -1,0 +1,78 @@
+--- a/kernel/dma/direct.c
++++ b/kernel/dma/direct.c
+@@ -7,6 +7,7 @@
+ #include <linux/memblock.h> /* for max_pfn */
+ #include <linux/export.h>
+ #include <linux/mm.h>
++#include <linux/cma.h>
+ #include <linux/dma-map-ops.h>
+ #include <linux/scatterlist.h>
+ #include <linux/pfn.h>
+@@ -198,6 +199,56 @@
+ 	*dma_handle = phys_to_dma_direct(dev, page_to_phys(page));
+ 	return page;
+ }
++
++
++/* Explicit direct-CMA prototype: aligned zero + cache prep before publication.
++ * No protected-region programming or linear-map attribute conversion.
++ */
++int dma_direct_alloc_zeroed_cma_nomap(struct device *dev, size_t bytes,
++                                    gfp_t gfp, void **cookie,
++                                    dma_addr_t *dma_handle)
++{
++#if IS_ENABLED(CONFIG_DMA_CMA)
++    struct page *page;
++    void *token;
++    phys_addr_t base, physical;
++    unsigned long extent;
++    size_t aligned;
++    dma_addr_t handle;
++    int error;
++
++    if (!dev || !cookie || !dma_handle || !bytes ||
++        bytes > SIZE_MAX-(PAGE_SIZE-1) || !gfpflags_allow_blocking(gfp))
++        return -EINVAL;
++    if (!dev->cma_area || get_dma_ops(dev) ||
++        force_dma_unencrypted(dev) || is_swiotlb_for_alloc(dev))
++        return -EOPNOTSUPP;
++    error=cma_get_single_extent(dev->cma_area,&base,&extent);
++    if (error)
++        return error;
++    aligned=PAGE_ALIGN(bytes);
++    if (aligned>extent)
++        return -ENOSPC;
++    token=dma_direct_alloc_no_mapping(dev,aligned,&handle,gfp);
++    if (!token)
++        return -ENOMEM;
++    page=token;physical=page_to_phys(page);
++    /* Native direct allocator may fall back outside the specific CMA pool. */
++    if (physical<base || physical-base>extent-aligned ||
++        PageHighMem(page) || !page_address(page) ||
++        dma_to_phys(dev,handle)!=physical) {
++        __dma_direct_free_pages(dev,page,aligned);
++        return -EOPNOTSUPP;
++    }
++    memset(page_address(page),0,aligned);
++    arch_dma_prep_coherent(page,aligned);
++    *cookie=token;*dma_handle=handle;
++    return 0;
++#else
++    return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(dma_direct_alloc_zeroed_cma_nomap);
+ 
+ void *dma_direct_alloc(struct device *dev, size_t size,
+ 		dma_addr_t *dma_handle, gfp_t gfp, unsigned long attrs)
+--- a/include/linux/dma-direct.h
++++ b/include/linux/dma-direct.h
+@@ -150,4 +150,8 @@
+ 		enum dma_data_direction dir);
+ int dma_direct_supported(struct device *dev, u64 mask);
+ 
++int dma_direct_alloc_zeroed_cma_nomap(struct device *dev, size_t bytes,
++                                    gfp_t gfp, void **cookie,
++                                    dma_addr_t *dma_handle);
++
+ #endif /* _LINUX_DMA_DIRECT_H */

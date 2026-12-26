@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Nano Reborn: set the saved nvpmodel power mode (or the default mode) again at boot.  The GPU limits need the
+# nvgpu devfreq device, so the unit waits up to 30 s for it.  Without it --skip-missing still sets the CPU limits,
+# and the journal names each setting that was left out.
+[Unit]
+Description=nvpmodel: apply the Jetson power mode
+After=systemd-modules-load.service sys-kernel-debug.mount
+ConditionPathExists=/etc/nvpmodel.conf
+
+[Service]
+Type=oneshot
+ExecStartPre=-/bin/sh -c 'for i in $(seq 1 30); do [ -e /sys/class/devfreq/57000000.gpu/max_freq ] && exit 0; sleep 1; done; echo "nvgpu devfreq not present after 30 s" >&2'
+ExecStart=/usr/sbin/nvpmodel --restore --skip-missing
+# /var/lib/nano-reborn: nvpmodel saves the mode there and the indicator watches it
+StateDirectory=nano-reborn
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

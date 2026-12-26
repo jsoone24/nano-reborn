@@ -1,0 +1,79 @@
+--- a/nvmap_ioctl.c
++++ b/nvmap_ioctl.c
+@@ -41,2 +41,3 @@
+ #include "nvmap_heap.h"
++#include "nvmap-vpr-read-policy.h"
+ 
+@@ -367,10 +368,18 @@
+ 
+-	if (is_read && soc_is_tegra186_n_later() &&
+-		(h->heap_type &
++	if (is_read && (h->heap_type &
+ 		(NVMAP_HEAP_CARVEOUT_VPR | NVMAP_HEAP_CARVEOUT_IVM_VPR))) {
+-		/* VPR memory is not readable from CPU.
+-		 * Memset buffer to all 0xFF's for backward compatibility. */
+-		ret = set_vpr_fail_data((void *)addr, user_stride, elem_size, count);
+-		nvmap_handle_put(h);
+-		return ret ?: -EPERM;
++		bool forbidden;
++
++		err = nvmap_vpr_cpu_read_forbidden(&forbidden);
++		if (err) {
++			nvmap_handle_put(h);
++			return err;
++		}
++		if (forbidden) {
++			/* Preserve the original known-machine VPR read behavior. */
++			ret = set_vpr_fail_data((void *)addr, user_stride,
++					      elem_size, count);
++			nvmap_handle_put(h);
++			return ret ?: -EPERM;
++		}
+ 	}
+--- /dev/null
++++ b/nvmap-vpr-read-policy.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_VPR_READ_POLICY_H
++#define NVMAP_VPR_READ_POLICY_H
++#include <linux/errno.h>
++#include <linux/of.h>
++/* Exact L4T machine classes; do not compare non-monotonic raw chip IDs.
++ * Output is valid only on success. Caller keeps an explicit node alive.
++ */
++static const struct of_device_id nvmap_vpr_legacy_machine[] = {
++	{ .compatible = "nvidia,tegra20", },
++	{ .compatible = "nvidia,tegra30", },
++	{ .compatible = "nvidia,tegra114", },
++	{ .compatible = "nvidia,tegra124", },
++	{ .compatible = "nvidia,tegra132", },
++	{ .compatible = "nvidia,tegra210", },
++	{ .compatible = "nvidia,tegra210b01", },
++	{ }
++};
++
++static const struct of_device_id nvmap_vpr_forbidden_machine[] = {
++	{ .compatible = "nvidia,tegra186", },
++	{ .compatible = "nvidia,tegra194", },
++	{ }
++};
++static inline int nvmap_vpr_read_policy_for_node(const struct device_node *root,bool *forbidden)
++{
++    bool legacy,newer;
++    if(!forbidden)return -EINVAL;
++    if(!root)return -EPROBE_DEFER;
++    legacy=of_match_node(nvmap_vpr_legacy_machine,root)!=NULL;
++    newer=of_match_node(nvmap_vpr_forbidden_machine,root)!=NULL;
++    if(legacy&&newer)return -EINVAL;
++    if(!legacy&&!newer)return -ENODEV;
++    *forbidden=newer;return 0;
++}
++static inline int nvmap_vpr_cpu_read_forbidden(bool *forbidden)
++{
++    struct device_node *root;int result;
++    if(!forbidden)return -EINVAL;
++    root=of_find_node_by_path("/");
++    result=nvmap_vpr_read_policy_for_node(root,forbidden);
++    of_node_put(root);return result;
++}
++#endif

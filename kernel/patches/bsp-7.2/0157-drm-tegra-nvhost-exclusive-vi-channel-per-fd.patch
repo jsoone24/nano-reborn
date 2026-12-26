@@ -1,0 +1,284 @@
+drm/tegra: nvhost: own host1x channel per fd for exclusive engines (VI)
+
+R32 nvhost gives /dev/nvhost-vi (t21_vi_info .exclusive = true, num_channels
+6) a host1x channel per open. The 7.2.8 shim had one channel per engine, so
+with two Argus sensors both fds' VI jobs went through one push buffer.
+
+- tegra_nvhost_chan_desc.exclusive; tegra-video argus sets it for VI.
+- An fd of an exclusive engine binds a channel at its first SUBMIT: the
+  engine's channel when no live fd holds it, else host1x_channel_request(),
+  else (none free) the engine channel as before, latched until a channel
+  is returned so host1x does not log every submit.
+- The fd's own channel is put after dev->lock is dropped (cdma stop waits
+  for its queued jobs), at close or at unregister after the ioctl drain.
+- tegra_drm.nvhost_exclusive_channels (bool 0644, default Y): N gives every fd
+  the engine channel. Read at an fd's first submit.
+- Evidence: tegra_drm.nvhost_exclusive_own / nvhost_exclusive_fallback
+  (0444 counters) and one dev_info line per binding.
+- tegra_drm.nvhost_clk_trace (bool 0644, default N): log the R32
+  SET_CLK_RATE requests that the shim stores only, to see what Argus asks
+  for the VI/ISP clocks.
+
+Host1x04 (T210) has 12 channels; at boot vic/nvdec/nvenc/nvjpg hold two
+each, ISP A/B and VI one each, so about one more channel is free: enough
+for a second sensor. A third concurrent VI fd falls back to sharing.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -223,6 +223,8 @@ static_assert(NVHOST_IOCTL_CHANNEL_GET_SYNCPOINT == 0xc0084810);
+ static_assert(NVHOST_IOCTL_CHANNEL_SET_TIMEOUT_EX == 0xc0084812);
+ 
+ #define NVHOST_FD_TIMEOUT_MS	10000
++/* Own channels an unregister can return: host1x04 has 12 channels in all. */
++#define NVHOST_EXCLUSIVE_MAX_PUT	16
+ 
+ /*
+  * Lowest IOVA the shim hands out in the tegra-drm shared domain. Address 0 is
+@@ -235,6 +237,36 @@ static bool nvhost_trace;
+ module_param(nvhost_trace, bool, 0644);
+ MODULE_PARM_DESC(nvhost_trace, "Log every R32 channel submit's relocation and gather addresses");
+ 
++/*
++ * BSP 0157: R32 t21_vi_info is .exclusive with 6 channels, so every
++ * /dev/nvhost-vi open gets its own host1x channel. The upstream shim had one
++ * channel per engine: with two Argus sensors each fd's VI jobs (serialized on
++ * their own syncpoint, plus the host1x waits in the daemon's jobs) sat in one
++ * push buffer, so one sensor's waiting job held back the other. Each fd of an
++ * exclusive engine now binds a channel at its first submit: the engine's
++ * channel if no live fd holds it, else a new host1x channel, else (none free)
++ * the shared one as before. N: every fd uses the engine channel. Read at an
++ * fd's first submit; a bound fd keeps its channel until it closes.
++ */
++static bool nvhost_exclusive_channels = true;
++module_param(nvhost_exclusive_channels, bool, 0644);
++MODULE_PARM_DESC(nvhost_exclusive_channels,
++		 "Own host1x channel per fd for R32 exclusive engines (VI), BSP 0157 (default Y)");
++
++/* Evidence counters (0157): fds bound to an own channel / to the shared one. */
++static unsigned int nvhost_exclusive_own;
++module_param(nvhost_exclusive_own, uint, 0444);
++MODULE_PARM_DESC(nvhost_exclusive_own, "fds of exclusive engines given their own host1x channel");
++static unsigned int nvhost_exclusive_fallback;
++module_param(nvhost_exclusive_fallback, uint, 0444);
++MODULE_PARM_DESC(nvhost_exclusive_fallback,
++		 "fds of exclusive engines sharing the engine channel because none was free");
++
++/* 0157: log SET_CLK_RATE requests (R32 userspace clock/bandwidth asks). */
++static bool nvhost_clk_trace;
++module_param(nvhost_clk_trace, bool, 0644);
++MODULE_PARM_DESC(nvhost_clk_trace, "Log every R32 SET_CLK_RATE request (stored only), BSP 0157");
++
+ bool tegra_nvhost_trace(void)
+ {
+ 	return nvhost_trace;
+@@ -368,6 +400,10 @@ struct nvhost_chan_dev {
+ 	void *power_data;
+ 	void (*engine_reset)(void *data);	/* power_data; NULL: none */
+ 	struct nvhost_persist_cache persist;	/* camera channels */
++	/* BSP 0157 exclusive engines (VI); under lock. */
++	bool exclusive;
++	struct nvhost_chan_fd *shared_owner;	/* fd bound to @channel */
++	bool chan_exhausted;		/* last request failed; reset on a put */
+ };
+ 
+ struct nvhost_chan_fd {
+@@ -379,8 +415,13 @@ struct nvhost_chan_fd {
+ 	u32 clk_request;
+ 	u32 client_syncpt;		/* R32 ctx->client_managed_syncpt */
+ 	bool powered;			/* keepalive reference held */
++	/* BSP 0157: channel of this fd's jobs once bound (under dev->lock). */
++	struct host1x_channel *channel;
++	bool own_channel;		/* @channel is this fd's own request */
+ };
+ 
++static struct host1x_channel *nvhost_chan_fd_channel(struct nvhost_chan_fd *cfd);
++
+ /* ---- dma-buf as host1x_bo ------------------------------------------------ */
+ 
+ struct nvhost_dmabuf_bo {
+@@ -1061,7 +1102,7 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		if (!plan->gathers[i].host1x_wait)
+ 			num_cmds++;
+ 
+-	job = host1x_job_alloc(dev->channel, num_cmds, plan->num_relocs, true);
++	job = host1x_job_alloc(nvhost_chan_fd_channel(cfd), num_cmds, plan->num_relocs, true);
+ 	if (!job) {
+ 		err = -ENOMEM;
+ 		goto free_plan;
+@@ -1538,6 +1579,10 @@ static long nvhost_chan_dispatch(struct nvhost_chan_fd *cfd, unsigned int cmd, v
+ 
+ 		/* Stored only: upstream engines run at their maximum clock. */
+ 		cfd->clk_request = a->rate;
++		if (READ_ONCE(nvhost_clk_trace))
++			dev_info(cfd->dev->client->dev,
++				 "nvhost: %s SET_CLK_RATE moduleid %#x rate %u (stored only)\n",
++				 cfd->dev->name, a->moduleid, a->rate);
+ 		return 0;
+ 	}
+ 	case NVHOST_IOCTL_CHANNEL_GET_CLK_RATE: {
+@@ -1602,6 +1647,81 @@ static void nvhost_chan_dev_release(struct kref *ref)
+ 	kfree(dev);
+ }
+ 
++/*
++ * BSP 0157: the channel of @cfd's jobs. Called from SUBMIT (cfd->lock held,
++ * dev not dying, so dev->client and dev->channel are valid).
++ */
++static struct host1x_channel *nvhost_chan_fd_channel(struct nvhost_chan_fd *cfd)
++{
++	struct nvhost_chan_dev *dev = cfd->dev;
++	struct host1x_channel *ch, *shared;
++	bool try;
++
++	if (!dev->exclusive)
++		return dev->channel;
++	mutex_lock(&dev->lock);
++	if (cfd->channel) {
++		ch = cfd->channel;
++		mutex_unlock(&dev->lock);
++		return ch;
++	}
++	if (!READ_ONCE(nvhost_exclusive_channels)) {
++		mutex_unlock(&dev->lock);
++		return dev->channel;
++	}
++	shared = dev->channel;
++	if (!dev->shared_owner) {
++		dev->shared_owner = cfd;
++		cfd->channel = shared;
++		mutex_unlock(&dev->lock);
++		return shared;
++	}
++	try = !dev->chan_exhausted;
++	mutex_unlock(&dev->lock);
++
++	/* host1x_channel_request() may sleep (cdma init); dev->lock is dropped. */
++	ch = try ? host1x_channel_request(dev->client) : NULL;
++
++	mutex_lock(&dev->lock);
++	if (ch) {
++		cfd->channel = ch;
++		cfd->own_channel = true;
++		nvhost_exclusive_own++;
++		dev_info(dev->client->dev, "nvhost: %s fd bound to an own host1x channel (BSP 0157, %u own)\n",
++			 dev->name, nvhost_exclusive_own);
++	} else {
++		if (try)
++			dev_info(dev->client->dev,
++				 "nvhost: %s no free host1x channel, fd shares the engine channel (BSP 0157)\n",
++				 dev->name);
++		dev->chan_exhausted = true;
++		cfd->channel = shared;
++		nvhost_exclusive_fallback++;
++	}
++	mutex_unlock(&dev->lock);
++	return cfd->channel;
++}
++
++/*
++ * BSP 0157: drop @cfd's channel binding; caller holds dev->lock. Returns the
++ * fd's own channel for the caller to put after unlocking, or NULL.
++ */
++static struct host1x_channel *nvhost_chan_fd_unbind(struct nvhost_chan_fd *cfd)
++{
++	struct nvhost_chan_dev *dev = cfd->dev;
++	struct host1x_channel *own = NULL;
++
++	if (dev->shared_owner == cfd)
++		dev->shared_owner = NULL;
++	if (cfd->own_channel) {
++		own = cfd->channel;
++		dev->chan_exhausted = false;
++	}
++	cfd->channel = NULL;
++	cfd->own_channel = false;
++	return own;
++}
++
+ /* Return the fd's syncpoints; caller holds dev->lock. */
+ static void nvhost_chan_fd_put_syncpts(struct nvhost_chan_fd *cfd)
+ {
+@@ -1668,9 +1788,11 @@ static int nvhost_chan_open(struct inode *inode, struct file *file)
+ static void nvhost_chan_fd_free(struct nvhost_chan_fd *cfd)
+ {
+ 	struct nvhost_chan_dev *dev = cfd->dev;
++	struct host1x_channel *own;
+ 
+ 	mutex_lock(&dev->lock);
+ 	list_del(&cfd->node);
++	own = nvhost_chan_fd_unbind(cfd);
+ 	nvhost_chan_fd_put_syncpts(cfd);
+ 	/* After unregister the keepalive reference was already returned. */
+ 	if (cfd->powered)
+@@ -1683,6 +1805,9 @@ static void nvhost_chan_fd_free(struct nvhost_chan_fd *cfd)
+ 	if (list_empty(&dev->fds))
+ 		nvhost_persist_drop(&dev->persist, true);
+ 	mutex_unlock(&dev->lock);
++	/* Waits for the channel's queued jobs (cdma stop), so not under lock. */
++	if (own)
++		host1x_channel_put(own);
+ 	kfree(cfd);
+ 	kref_put(&dev->ref, nvhost_chan_dev_release);
+ }
+@@ -1778,6 +1903,7 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ 	dev->power_put = desc->power_put;
+ 	dev->power_data = desc->power_data;
+ 	dev->engine_reset = desc->engine_reset;
++	dev->exclusive = desc->exclusive;
+ 	mutex_init(&dev->lock);
+ 	INIT_LIST_HEAD(&dev->fds);
+ 	init_waitqueue_head(&dev->drain_wq);
+@@ -1827,6 +1953,8 @@ EXPORT_SYMBOL_GPL(tegra_nvhost_channel_register_ext);
+  */
+ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev)
+ {
++	struct host1x_channel *own[NVHOST_EXCLUSIVE_MAX_PUT];
++	unsigned int num_own = 0, i;
+ 	struct nvhost_chan_fd *cfd;
+ 	struct clk *emc_clk;
+ 
+@@ -1844,6 +1972,14 @@ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev)
+ 	nvhost_persist_drop(&dev->persist, true);
+ 	mutex_lock(&dev->lock);
+ 	list_for_each_entry(cfd, &dev->fds, node) {
++		struct host1x_channel *ch = nvhost_chan_fd_unbind(cfd);
++
++		/* 0157: the client goes, so do the fds' own channels. */
++		if (ch && num_own < ARRAY_SIZE(own))
++			own[num_own++] = ch;
++		else if (ch)
++			WARN_ONCE(1, "nvhost: %s more than %zu own channels\n",
++				  dev->name, ARRAY_SIZE(own));
+ 		nvhost_chan_fd_put_syncpts(cfd);
+ 		/* Keepalive power is the client's; return it before it goes. */
+ 		if (cfd->powered)
+@@ -1857,6 +1993,8 @@ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev)
+ 	emc_clk = dev->emc_clk;
+ 	dev->emc_clk = NULL;
+ 	mutex_unlock(&dev->lock);
++	for (i = 0; i < num_own; i++)
++		host1x_channel_put(own[i]);
+ 	clk_put(emc_clk);
+ 	nvhost_compat_detach(dev->host1x_pdev);
+ 	kref_put(&dev->ref, nvhost_chan_dev_release);
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -43,6 +43,7 @@ struct tegra_nvhost_chan_desc {
+ 	u32 modmutexes[TEGRA_NVHOST_CHAN_MODMUTEXES];
+ 	unsigned int num_modmutexes;
+ 	bool keepalive;
++	bool exclusive;			/* R32 .exclusive: channel per fd (0157) */
+ 	int (*power_get)(void *data);
+ 	void (*power_put)(void *data);
+ 	void *power_data;
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -298,6 +298,8 @@ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+ 		.modmutexes = { R32_VI_MODMUTEX },
+ 		.num_modmutexes = 1,
+ 		.keepalive = true,
++		/* R32 t21_vi_info .exclusive: a host1x channel per open (BSP 0157). */
++		.exclusive = true,
+ 		.power_get = tegra_argus_power_get,
+ 		.power_put = tegra_argus_power_put,
+ 		.power_data = va,

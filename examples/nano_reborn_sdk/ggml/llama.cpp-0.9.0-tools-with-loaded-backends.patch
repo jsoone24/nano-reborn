@@ -1,0 +1,194 @@
+llama-cvector-generator and llama-export-lora with backends that are loaded at start
+
+Upstream leaves these two tools out of a build with GGML_BACKEND_DL=ON, because they call functions of the CPU and CUDA
+backends by name, and such a build has nothing to link them to. With this patch they ask the backend registry of ggml, as
+the other tools do: export-lora takes the CPU, cvector-generator the first GPU, or the CPU if there is none. The get and set
+functions for one tensor element are in the CPU backend as well; cvector-generator gets its own.
+
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -35,8 +35,7 @@
+     if (LLAMA_CONNECT)
+         add_subdirectory(connect)
+     endif()
+-    if (NOT GGML_BACKEND_DL AND GGML_CPU)
+-        # these tools use backends directly (no dynamic loading) and depend on CPU backend symbols
++    if (GGML_CPU)
+         add_subdirectory(cvector-generator)
+         add_subdirectory(export-lora)
+     endif()
+--- a/tools/cvector-generator/cvector-generator.cpp
++++ b/tools/cvector-generator/cvector-generator.cpp
+@@ -10,10 +10,6 @@
+ 
+ #include <clocale>
+ 
+-#ifdef GGML_USE_CUDA
+-#include "ggml-cuda.h"
+-#endif
+-
+ #ifdef GGML_USE_METAL
+ #include "ggml-metal.h"
+ #endif
+@@ -121,7 +117,7 @@
+             // check if given row containing all zero elements
+             int n_cols = t->ne[0]; // hint: should be equal to n_embd
+             for (int col = 0; col < n_cols; ++col) {
+-                if (ggml_get_f32_nd(t, col, row, 0, 0) > eps) {
++                if (f32_at(t, col, row) > eps) {
+                     return false;
+                 }
+             }
+@@ -150,8 +146,8 @@
+         for (int dest_row = 0; dest_row < n_nonzero_rows; dest_row++) {
+             int src_row = rows_to_copy[dest_row];
+             for (int i = 0; i < n_embd; i++) {
+-                float src_elem = ggml_get_f32_nd(a, i, src_row, 0, 0);
+-                ggml_set_f32_nd(diff_filtered, i, dest_row, 0, 0, src_elem);
++                float src_elem = f32_at(a, i, src_row);
++                f32_at(diff_filtered, i, dest_row) = src_elem;
+             }
+         }
+ 
+@@ -248,7 +244,7 @@
+                 for (int ir = 0; ir < n_rows; ++ir) {
+                     for (int ic = 0; ic < n_embd; ++ic) {
+                         float f = arr[ir*n_embd + ic];
+-                        ggml_set_f32_nd(diff, ir, ic, 0, 0, f);
++                        f32_at(diff, ir, ic) = f;
+                     }
+                 }
+             } else {
+--- a/tools/cvector-generator/mean.hpp
++++ b/tools/cvector-generator/mean.hpp
+@@ -23,22 +23,21 @@
+         for (int ic = 0; ic < t_layer->ne[0]; ic++) {
+             float f = 0.0;
+             for (int ir = 0; ir < t_layer->ne[1]; ir++) {
+-                f += ggml_get_f32_nd(t_layer, ic, ir, 0, 0);
++                f += f32_at(t_layer, ic, ir);
+             }
+             f /= t_layer->ne[1];
+-            ggml_set_f32_1d(ctrl_out, ic, f);
++            f32_at(ctrl_out, ic) = f;
+         }
+ 
+         // normalize output vector
+         float norm = 0.0;
+         for (int i = 0; i < ggml_nelements(ctrl_out); i++) {
+-            float f = ggml_get_f32_1d(ctrl_out, i);
++            float f = f32_at(ctrl_out, i);
+             norm += f*f;
+         }
+         norm = sqrt(norm);
+         for (int i = 0; i < ggml_nelements(ctrl_out); i++) {
+-            float f = ggml_get_f32_1d(ctrl_out, i);
+-            ggml_set_f32_1d(ctrl_out, i, f / norm);
++            f32_at(ctrl_out, i) /= norm;
+         }
+ 
+         printf("%s: Done layer %d / %d\n", __func__, (int) il+1, (int) v_input.size());
+--- a/tools/cvector-generator/pca.hpp
++++ b/tools/cvector-generator/pca.hpp
+@@ -2,10 +2,6 @@
+ #include "llama.h"
+ #include "ggml.h"
+ 
+-#ifdef GGML_USE_CUDA
+-#include "ggml-cuda.h"
+-#endif
+-
+ #ifdef GGML_USE_METAL
+ #include "ggml-metal.h"
+ #endif
+@@ -18,12 +14,18 @@
+ 
+ #define DEBUG_POS 5
+ 
++// an element of a float tensor in host memory (ggml_get_f32_nd and ggml_set_f32_nd are in the CPU backend)
++static float & f32_at(const struct ggml_tensor * t, int64_t i0, int64_t i1 = 0) {
++    GGML_ASSERT(t->type == GGML_TYPE_F32);
++    return *(float *) ((char *) t->data + i0*t->nb[0] + i1*t->nb[1]);
++}
++
+ static void print_debug_tensor(struct ggml_tensor * t, bool with_data = true) {
+     printf("%s: %s (%s): [%d, %d]\n", __func__, t->name, ggml_type_name(t->type), (int) t->ne[0], (int) t->ne[1]);
+     if (!with_data) return;
+     printf("%s: %s[0] = [", __func__, t->name);
+     for (size_t i = 0; i <= DEBUG_POS; i++) {
+-        printf(" %f,", ggml_get_f32_nd(t, i, 0, 0, 0));
++        printf(" %f,", f32_at(t, i));
+     }
+     printf(" ... ]\n");
+ }
+@@ -61,14 +63,6 @@
+     struct ggml_tensor * dev_eigenvector;
+ 
+     pca_model(struct ggml_tensor * t_input) {
+-#ifdef GGML_USE_CUDA
+-        fprintf(stderr, "%s: using CUDA backend\n", __func__);
+-        backend = ggml_backend_cuda_init(0); // init device 0
+-        if (!backend) {
+-            fprintf(stderr, "%s: ggml_backend_cuda_init() failed\n", __func__);
+-        }
+-#endif
+-
+ // TODO: enable Metal support when support for GGML_OP_SQRT is added
+ // #ifdef GGML_USE_METAL
+ //         fprintf(stderr, "%s: using Metal backend\n", __func__);
+@@ -78,10 +72,10 @@
+ //         }
+ // #endif
+ 
+-        // if there aren't GPU Backends fallback to CPU backend
+-        if (!backend) {
+-            backend = ggml_backend_cpu_init();
+-        }
++        // the first GPU of the loaded backends, or the CPU
++        backend = ggml_backend_init_best();
++        GGML_ASSERT(backend && "no backend is loaded");
++        fprintf(stderr, "%s: using %s\n", __func__, ggml_backend_name(backend));
+ 
+         const int num_tensors = 4;
+         struct ggml_init_params params {
+@@ -200,8 +194,10 @@
+     // allocate tensors
+     ggml_gallocr_alloc_graph(allocr, gf);
+ 
+-    if (ggml_backend_is_cpu(model.backend)) {
+-        ggml_backend_cpu_set_n_threads(model.backend, params.n_threads);
++    auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(model.backend));
++    auto set_n_threads = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
++    if (set_n_threads) { // only the CPU backend has it
++        set_n_threads(model.backend, params.n_threads);
+     }
+ 
+     ggml_status res = ggml_backend_graph_compute(model.backend, gf);
+--- a/tools/export-lora/export-lora.cpp
++++ b/tools/export-lora/export-lora.cpp
+@@ -157,7 +157,13 @@
+             /*.no_alloc   =*/ true,
+         };
+         ctx_out_ggml = ggml_init(params);
+-        backend = ggml_backend_cpu_init();
++        if (!ggml_backend_reg_count()) {
++            ggml_backend_load_all();
++        }
++        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
++        if (!backend) {
++            throw std::runtime_error("the CPU backend is not loaded");
++        }
+         allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+     }
+ 
+@@ -381,7 +387,9 @@
+         // compute
+         {
+             ggml_gallocr_alloc_graph(allocr, gf);
+-            ggml_backend_cpu_set_n_threads(backend, n_threads);
++            auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
++            auto set_n_threads = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
++            set_n_threads(backend, n_threads);
+             ggml_backend_graph_compute(backend, gf);
+         }
+ 

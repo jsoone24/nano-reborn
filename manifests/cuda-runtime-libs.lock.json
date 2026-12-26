@@ -1,0 +1,722 @@
+{
+ "schema": 1,
+ "description": "CUDA runtime libraries of each edition as NVIDIA publishes them: file name to SHA-256, and link name to target.",
+ "full": {
+  "members": [
+   {
+    "path": "full/lib/libcheckpoint.so",
+    "type": "file",
+    "sha256": "edbe20146423a7ed9038a2844fb51acbb241692c7632f0a534c4be0b43cb1d63"
+   },
+   {
+    "path": "full/lib/libcublas.so",
+    "type": "symlink",
+    "target": "libcublas.so.11"
+   },
+   {
+    "path": "full/lib/libcublas.so.11",
+    "type": "symlink",
+    "target": "libcublas.so.11.6.6.84"
+   },
+   {
+    "path": "full/lib/libcublas.so.11.6.6.84",
+    "type": "file",
+    "sha256": "6c7e2685e3ca8bf66b776e7c5eabe4dc762b4ee50c5912ccf4d9736d024dc09f"
+   },
+   {
+    "path": "full/lib/libcublasLt.so",
+    "type": "symlink",
+    "target": "libcublasLt.so.11"
+   },
+   {
+    "path": "full/lib/libcublasLt.so.11",
+    "type": "symlink",
+    "target": "libcublasLt.so.11.6.6.84"
+   },
+   {
+    "path": "full/lib/libcublasLt.so.11.6.6.84",
+    "type": "file",
+    "sha256": "1d59a97569a4b727a2a1969e451107716ebe4b11d4868780d04cf20d9b73b69c"
+   },
+   {
+    "path": "full/lib/libcudart.so",
+    "type": "symlink",
+    "target": "libcudart.so.11.0"
+   },
+   {
+    "path": "full/lib/libcudart.so.11.0",
+    "type": "symlink",
+    "target": "libcudart.so.11.8.89"
+   },
+   {
+    "path": "full/lib/libcudart.so.11.8.89",
+    "type": "file",
+    "sha256": "9f04715c3616dfbe053666188810474b6756ab4ab4f11e85fdfd9eda55269621"
+   },
+   {
+    "path": "full/lib/libcudla.so.1",
+    "type": "symlink",
+    "target": "libcudla.so.1.0.0"
+   },
+   {
+    "path": "full/lib/libcudla.so.1.0.0",
+    "type": "file",
+    "sha256": "8cf4b7f9b2ca2227337d4fbd6c7253d689c57c25ba92a3c774ad41ace89cecc8"
+   },
+   {
+    "path": "full/lib/libcudnn.so",
+    "type": "symlink",
+    "target": "libcudnn.so.8"
+   },
+   {
+    "path": "full/lib/libcudnn.so.8",
+    "type": "symlink",
+    "target": "libcudnn.so.8.6.0"
+   },
+   {
+    "path": "full/lib/libcudnn.so.8.6.0",
+    "type": "file",
+    "sha256": "08005c522aa4718df558bb625f0214cb5c0dfd92b6b93dcc3b44c3f5c7732f53"
+   },
+   {
+    "path": "full/lib/libcudnn_adv_infer.so",
+    "type": "symlink",
+    "target": "libcudnn_adv_infer.so.8"
+   },
+   {
+    "path": "full/lib/libcudnn_adv_infer.so.8",
+    "type": "symlink",
+    "target": "libcudnn_adv_infer.so.8.6.0"
+   },
+   {
+    "path": "full/lib/libcudnn_adv_infer.so.8.6.0",
+    "type": "file",
+    "sha256": "cc4a86a58da53f4b13a8d91fdccc34aeac57d16df6c189e9e9b90e9291055748"
+   },
+   {
+    "path": "full/lib/libcudnn_adv_train.so",
+    "type": "symlink",
+    "target": "libcudnn_adv_train.so.8"
+   },
+   {
+    "path": "full/lib/libcudnn_adv_train.so.8",
+    "type": "symlink",
+    "target": "libcudnn_adv_train.so.8.6.0"
+   },
+   {
+    "path": "full/lib/libcudnn_adv_train.so.8.6.0",
+    "type": "file",
+    "sha256": "387050e18c4084edebbcfa2f69be100008359be15dfeaef62edde583eaf5408d"
+   },
+   {
+    "path": "full/lib/libcudnn_cnn_infer.so",
+    "type": "symlink",
+    "target": "libcudnn_cnn_infer.so.8"
+   },
+   {
+    "path": "full/lib/libcudnn_cnn_infer.so.8",
+    "type": "symlink",
+    "target": "libcudnn_cnn_infer.so.8.6.0"
+   },
+   {
+    "path": "full/lib/libcudnn_cnn_infer.so.8.6.0",
+    "type": "file",
+    "sha256": "fca05bc93c35efe6a14cae6eee3c095c62d454813d6b622825a8a0932411e302"
+   },
+   {
+    "path": "full/lib/libcudnn_cnn_train.so",
+    "type": "symlink",
+    "target": "libcudnn_cnn_train.so.8"
+   },
+   {
+    "path": "full/lib/libcudnn_cnn_train.so.8",
+    "type": "symlink",
+    "target": "libcudnn_cnn_train.so.8.6.0"
+   },
+   {
+    "path": "full/lib/libcudnn_cnn_train.so.8.6.0",
+    "type": "file",
+    "sha256": "6d9b784b8aeb4b196b2f9cc467707840e2cef54e3bff60dd285ef0fe89ffab6d"
+   },
+   {
+    "path": "full/lib/libcudnn_ops_infer.so",
+    "type": "symlink",
+    "target": "libcudnn_ops_infer.so.8"
+   },
+   {
+    "path": "full/lib/libcudnn_ops_infer.so.8",
+    "type": "symlink",
+    "target": "libcudnn_ops_infer.so.8.6.0"
+   },
+   {
+    "path": "full/lib/libcudnn_ops_infer.so.8.6.0",
+    "type": "file",
+    "sha256": "becc60ae2500e901fce52735bb1f9e71348247421dd739cb450a9a6793223e4e"
+   },
+   {
+    "path": "full/lib/libcudnn_ops_train.so",
+    "type": "symlink",
+    "target": "libcudnn_ops_train.so.8"
+   },
+   {
+    "path": "full/lib/libcudnn_ops_train.so.8",
+    "type": "symlink",
+    "target": "libcudnn_ops_train.so.8.6.0"
+   },
+   {
+    "path": "full/lib/libcudnn_ops_train.so.8.6.0",
+    "type": "file",
+    "sha256": "9e032d22e0a9a597dfae016225a7e9887e7266b194ef871820cdc5b7ec2da8dc"
+   },
+   {
+    "path": "full/lib/libcufft.so",
+    "type": "symlink",
+    "target": "libcufft.so.10"
+   },
+   {
+    "path": "full/lib/libcufft.so.10",
+    "type": "symlink",
+    "target": "libcufft.so.10.6.0.202"
+   },
+   {
+    "path": "full/lib/libcufft.so.10.6.0.202",
+    "type": "file",
+    "sha256": "45aecf75f37f5b94b462c7cdc09ff33fea6b5d824935f8981bf6d548ee8eb731"
+   },
+   {
+    "path": "full/lib/libcufftw.so",
+    "type": "symlink",
+    "target": "libcufftw.so.10"
+   },
+   {
+    "path": "full/lib/libcufftw.so.10",
+    "type": "symlink",
+    "target": "libcufftw.so.10.6.0.202"
+   },
+   {
+    "path": "full/lib/libcufftw.so.10.6.0.202",
+    "type": "file",
+    "sha256": "2bc7649bcdc4b860ad9f086657e346c4b110dc9532aab007db3b3d394b34f713"
+   },
+   {
+    "path": "full/lib/libcupti.so",
+    "type": "symlink",
+    "target": "libcupti.so.11.8"
+   },
+   {
+    "path": "full/lib/libcupti.so.11.8",
+    "type": "symlink",
+    "target": "libcupti.so.2022.3.0"
+   },
+   {
+    "path": "full/lib/libcupti.so.2022.3.0",
+    "type": "file",
+    "sha256": "743ec9b67776487acb1e97616e0f2f4680310b140e54faf9f2c74e14441fdce1"
+   },
+   {
+    "path": "full/lib/libcurand.so",
+    "type": "symlink",
+    "target": "libcurand.so.10"
+   },
+   {
+    "path": "full/lib/libcurand.so.10",
+    "type": "symlink",
+    "target": "libcurand.so.10.2.5.297"
+   },
+   {
+    "path": "full/lib/libcurand.so.10.2.5.297",
+    "type": "file",
+    "sha256": "5181cc053097d27a237f5757e8b417454f26083b63577b7c015031187ed9c3bd"
+   },
+   {
+    "path": "full/lib/libcusolver.so",
+    "type": "symlink",
+    "target": "libcusolver.so.11"
+   },
+   {
+    "path": "full/lib/libcusolver.so.11",
+    "type": "symlink",
+    "target": "libcusolver.so.11.2.0.297"
+   },
+   {
+    "path": "full/lib/libcusolver.so.11.2.0.297",
+    "type": "file",
+    "sha256": "8ee14d5cca87e4daab4460de09f1c19e696f83e4fbcc323d4314564a960a68b0"
+   },
+   {
+    "path": "full/lib/libcusparse.so",
+    "type": "symlink",
+    "target": "libcusparse.so.11"
+   },
+   {
+    "path": "full/lib/libcusparse.so.11",
+    "type": "symlink",
+    "target": "libcusparse.so.11.6.0.299"
+   },
+   {
+    "path": "full/lib/libcusparse.so.11.6.0.299",
+    "type": "file",
+    "sha256": "bfd0610712d2fcfd5ce5d55ce686e88c4e0c587a82500d5b5442b295f4941f9a"
+   },
+   {
+    "path": "full/lib/libnvblas.so",
+    "type": "symlink",
+    "target": "libnvblas.so.11"
+   },
+   {
+    "path": "full/lib/libnvblas.so.11",
+    "type": "symlink",
+    "target": "libnvblas.so.11.6.6.84"
+   },
+   {
+    "path": "full/lib/libnvblas.so.11.6.6.84",
+    "type": "file",
+    "sha256": "60b2ebd983165b93cfa9cc44340fd2271a4639c6a4918cc30b992e67deda2532"
+   },
+   {
+    "path": "full/lib/libnvcaffe_parser.so.8",
+    "type": "symlink",
+    "target": "libnvparsers.so.8.5.2"
+   },
+   {
+    "path": "full/lib/libnvcaffe_parser.so.8.5.2",
+    "type": "symlink",
+    "target": "libnvparsers.so.8.5.2"
+   },
+   {
+    "path": "full/lib/libnvdla_compiler.so",
+    "type": "file",
+    "sha256": "c21986bed8d48a5ef11928aa54a500cd14a997d1d0bed99edf4d161d1c778bec"
+   },
+   {
+    "path": "full/lib/libnvinfer.so.8",
+    "type": "symlink",
+    "target": "libnvinfer.so.8.5.2"
+   },
+   {
+    "path": "full/lib/libnvinfer.so.8.5.2",
+    "type": "file",
+    "sha256": "4536788450d9a11f98701aa05021116ef13efd99f9318a03c01a2bc014d1c6ca"
+   },
+   {
+    "path": "full/lib/libnvinfer_builder_resource.so.8.5.2",
+    "type": "file",
+    "sha256": "d2b5f327256cea80c6a99267c086b4a921a41d45dafcd19fceb07b90a2abb21c"
+   },
+   {
+    "path": "full/lib/libnvinfer_plugin.so.8",
+    "type": "symlink",
+    "target": "libnvinfer_plugin.so.8.5.2"
+   },
+   {
+    "path": "full/lib/libnvinfer_plugin.so.8.5.2",
+    "type": "file",
+    "sha256": "5a30c8e46ba47c3a93eb825ad0a27cbe969fb6f174ea963e4d22dfe33630097a"
+   },
+   {
+    "path": "full/lib/libnvonnxparser.so.8",
+    "type": "symlink",
+    "target": "libnvonnxparser.so.8.5.2"
+   },
+   {
+    "path": "full/lib/libnvonnxparser.so.8.5.2",
+    "type": "file",
+    "sha256": "18b30940d7bdf3dc01c25f512512198a4649f5c51872c2d54e1d7e9b7efc7266"
+   },
+   {
+    "path": "full/lib/libnvparsers.so.8",
+    "type": "symlink",
+    "target": "libnvparsers.so.8.5.2"
+   },
+   {
+    "path": "full/lib/libnvparsers.so.8.5.2",
+    "type": "file",
+    "sha256": "05ecab9ef155698ddaf6d1cd6573d32d3d3a69ddc4c31aaae2d26de3044fe8b5"
+   },
+   {
+    "path": "full/lib/libnvperf_host.so",
+    "type": "file",
+    "sha256": "77413ad2dc6cda82529c4dbd87a29fe695b1f386733e51878f1dc360aeb953c5"
+   },
+   {
+    "path": "full/lib/libnvperf_target.so",
+    "type": "file",
+    "sha256": "72af8272d489e1d84546715c547f1810d71c0a648feb15c61514b0987545ad48"
+   },
+   {
+    "path": "full/lib/libnvrtc-builtins.so",
+    "type": "symlink",
+    "target": "libnvrtc-builtins.so.11.8"
+   },
+   {
+    "path": "full/lib/libnvrtc-builtins.so.11.8",
+    "type": "symlink",
+    "target": "libnvrtc-builtins.so.11.8.89"
+   },
+   {
+    "path": "full/lib/libnvrtc-builtins.so.11.8.89",
+    "type": "file",
+    "sha256": "9fadf17e3c4020c46e8027c037542076acfc590be3c1460bdedb7ac9d05b1ba3"
+   },
+   {
+    "path": "full/lib/libnvrtc.so",
+    "type": "symlink",
+    "target": "libnvrtc.so.11.2"
+   },
+   {
+    "path": "full/lib/libnvrtc.so.11.2",
+    "type": "symlink",
+    "target": "libnvrtc.so.11.8.89"
+   },
+   {
+    "path": "full/lib/libnvrtc.so.11.8.89",
+    "type": "file",
+    "sha256": "cb86903b6396d1d830d9e89763441d8efe1cd73c40c1bc66fa0a66ba3ff28d42"
+   },
+   {
+    "path": "full/lib/libpcsamplingutil.so",
+    "type": "file",
+    "sha256": "803cf8d0ed7d164322c68968d9299ee4ed1eb0a18b92c87e1929ff72603f864c"
+   }
+  ]
+ },
+ "modern": {
+  "members": [
+   {
+    "path": "modern/lib/libcheckpoint.so",
+    "type": "file",
+    "sha256": "a78e0c4092b88b5998080724aad3817771fa3d869584e02f850347631f9f9f2f"
+   },
+   {
+    "path": "modern/lib/libcublas.so",
+    "type": "symlink",
+    "target": "libcublas.so.12"
+   },
+   {
+    "path": "modern/lib/libcublas.so.12",
+    "type": "symlink",
+    "target": "libcublas.so.12.2.5.6"
+   },
+   {
+    "path": "modern/lib/libcublas.so.12.2.5.6",
+    "type": "file",
+    "sha256": "8df13499afada01e4441c16b7c3678d22b1dc1ac2233d519cb057bc04c341acf"
+   },
+   {
+    "path": "modern/lib/libcublasLt.so",
+    "type": "symlink",
+    "target": "libcublasLt.so.12"
+   },
+   {
+    "path": "modern/lib/libcublasLt.so.12",
+    "type": "symlink",
+    "target": "libcublasLt.so.12.2.5.6"
+   },
+   {
+    "path": "modern/lib/libcublasLt.so.12.2.5.6",
+    "type": "file",
+    "sha256": "55488e6125230ed91e44a2108c80724e72e8a5ab7f59c5850885ba32a28f4a1d"
+   },
+   {
+    "path": "modern/lib/libcudart.so",
+    "type": "symlink",
+    "target": "libcudart.so.12"
+   },
+   {
+    "path": "modern/lib/libcudart.so.12",
+    "type": "symlink",
+    "target": "libcudart.so.12.9.79"
+   },
+   {
+    "path": "modern/lib/libcudart.so.12.9.79",
+    "type": "file",
+    "sha256": "ccbed6305eab9acf58f47dc56a636946cc7c1f97a26fb07080a9d368612a0056"
+   },
+   {
+    "path": "modern/lib/libcudnn.so",
+    "type": "symlink",
+    "target": "libcudnn.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn.so.9",
+    "type": "symlink",
+    "target": "libcudnn.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn.so.9.10.2",
+    "type": "file",
+    "sha256": "9d8fbfee3a7d36098d82609abc2dfdb2ae9fc999969083d651ba4d4758a118ec"
+   },
+   {
+    "path": "modern/lib/libcudnn_adv.so",
+    "type": "symlink",
+    "target": "libcudnn_adv.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn_adv.so.9",
+    "type": "symlink",
+    "target": "libcudnn_adv.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn_adv.so.9.10.2",
+    "type": "file",
+    "sha256": "0e442c417c264a42f040afba6b89307d1354e3fed32ea19c7efde1cb78f130e7"
+   },
+   {
+    "path": "modern/lib/libcudnn_cnn.so",
+    "type": "symlink",
+    "target": "libcudnn_cnn.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn_cnn.so.9",
+    "type": "symlink",
+    "target": "libcudnn_cnn.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn_cnn.so.9.10.2",
+    "type": "file",
+    "sha256": "68675165ab5cc689431d1c22ba752382f08be3ec6817c54cc142a5dbc5e7c36a"
+   },
+   {
+    "path": "modern/lib/libcudnn_engines_precompiled.so",
+    "type": "symlink",
+    "target": "libcudnn_engines_precompiled.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn_engines_precompiled.so.9",
+    "type": "symlink",
+    "target": "libcudnn_engines_precompiled.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn_engines_precompiled.so.9.10.2",
+    "type": "file",
+    "sha256": "bf0323fd76099eb2cb3d8aceb0da2d48f90a1d44530ef2ded9c243e0e81e0ee0"
+   },
+   {
+    "path": "modern/lib/libcudnn_engines_runtime_compiled.so",
+    "type": "symlink",
+    "target": "libcudnn_engines_runtime_compiled.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn_engines_runtime_compiled.so.9",
+    "type": "symlink",
+    "target": "libcudnn_engines_runtime_compiled.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn_engines_runtime_compiled.so.9.10.2",
+    "type": "file",
+    "sha256": "797d23e344d4de897ff4af43b1a9c6f5e83abc9db254bc8ce97aaafc6dc68a31"
+   },
+   {
+    "path": "modern/lib/libcudnn_graph.so",
+    "type": "symlink",
+    "target": "libcudnn_graph.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn_graph.so.9",
+    "type": "symlink",
+    "target": "libcudnn_graph.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn_graph.so.9.10.2",
+    "type": "file",
+    "sha256": "ce39fc28b2710dc0f07ca127e59ff09e58bac92d70c566602a7e520e69a7bda9"
+   },
+   {
+    "path": "modern/lib/libcudnn_heuristic.so",
+    "type": "symlink",
+    "target": "libcudnn_heuristic.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn_heuristic.so.9",
+    "type": "symlink",
+    "target": "libcudnn_heuristic.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn_heuristic.so.9.10.2",
+    "type": "file",
+    "sha256": "ab8944f1948d2dc636942b37a1c25c5ecd747500639b44c0efba2c1d1296f290"
+   },
+   {
+    "path": "modern/lib/libcudnn_ops.so",
+    "type": "symlink",
+    "target": "libcudnn_ops.so.9"
+   },
+   {
+    "path": "modern/lib/libcudnn_ops.so.9",
+    "type": "symlink",
+    "target": "libcudnn_ops.so.9.10.2"
+   },
+   {
+    "path": "modern/lib/libcudnn_ops.so.9.10.2",
+    "type": "file",
+    "sha256": "b8acf7eab3fe2dba409f86aa2e889174a8fcd1d8a3b78feb4051c0a1d3f9b184"
+   },
+   {
+    "path": "modern/lib/libcufft.so",
+    "type": "symlink",
+    "target": "libcufft.so.11"
+   },
+   {
+    "path": "modern/lib/libcufft.so.11",
+    "type": "symlink",
+    "target": "libcufft.so.11.0.8.103"
+   },
+   {
+    "path": "modern/lib/libcufft.so.11.0.8.103",
+    "type": "file",
+    "sha256": "d54296c0a1bfb4c3d5e205744ace118f646a4218bf94150fe7e62c6ca3ddc280"
+   },
+   {
+    "path": "modern/lib/libcufftw.so",
+    "type": "symlink",
+    "target": "libcufftw.so.11"
+   },
+   {
+    "path": "modern/lib/libcufftw.so.11",
+    "type": "symlink",
+    "target": "libcufftw.so.11.0.8.103"
+   },
+   {
+    "path": "modern/lib/libcufftw.so.11.0.8.103",
+    "type": "file",
+    "sha256": "5649ea5c9a59d9589b0a51db3f029a6cf79854cce954232dc044aa3781db4ad5"
+   },
+   {
+    "path": "modern/lib/libcupti.so",
+    "type": "symlink",
+    "target": "libcupti.so.12"
+   },
+   {
+    "path": "modern/lib/libcupti.so.12",
+    "type": "symlink",
+    "target": "libcupti.so.2025.2.1"
+   },
+   {
+    "path": "modern/lib/libcupti.so.2025.2.1",
+    "type": "file",
+    "sha256": "41837353e7628dcf05f602b9b26aa5e6b83ae1d9bd95d07e586cd59049814a7b"
+   },
+   {
+    "path": "modern/lib/libcurand.so",
+    "type": "symlink",
+    "target": "libcurand.so.10"
+   },
+   {
+    "path": "modern/lib/libcurand.so.10",
+    "type": "symlink",
+    "target": "libcurand.so.10.3.3.141"
+   },
+   {
+    "path": "modern/lib/libcurand.so.10.3.3.141",
+    "type": "file",
+    "sha256": "43975b92d4a9b91d52c72f338016de8cb51c44ecf8e2de5557b662d62b704740"
+   },
+   {
+    "path": "modern/lib/libcusolver.so",
+    "type": "symlink",
+    "target": "libcusolver.so.11"
+   },
+   {
+    "path": "modern/lib/libcusolver.so.11",
+    "type": "symlink",
+    "target": "libcusolver.so.11.5.2.141"
+   },
+   {
+    "path": "modern/lib/libcusolver.so.11.5.2.141",
+    "type": "file",
+    "sha256": "d0191f8fe7ebee3ce2b3ffac2fa73518e13b8d35cf5fa8ca53846aac8b9fd417"
+   },
+   {
+    "path": "modern/lib/libcusparse.so",
+    "type": "symlink",
+    "target": "libcusparse.so.12"
+   },
+   {
+    "path": "modern/lib/libcusparse.so.12",
+    "type": "symlink",
+    "target": "libcusparse.so.12.1.2.141"
+   },
+   {
+    "path": "modern/lib/libcusparse.so.12.1.2.141",
+    "type": "file",
+    "sha256": "6c4560bcd877addfd9fb5daa460e7cd7bb1ad75aba853abd7c59db50afd2051d"
+   },
+   {
+    "path": "modern/lib/libnvJitLink.so",
+    "type": "symlink",
+    "target": "libnvJitLink.so.12"
+   },
+   {
+    "path": "modern/lib/libnvJitLink.so.12",
+    "type": "symlink",
+    "target": "libnvJitLink.so.12.2.140"
+   },
+   {
+    "path": "modern/lib/libnvJitLink.so.12.2.140",
+    "type": "file",
+    "sha256": "d47a2d232d4a1aecbf8c1db15f3a80d9c40e74c418734141f8d8bf5ff3fc4eb7"
+   },
+   {
+    "path": "modern/lib/libnvblas.so",
+    "type": "symlink",
+    "target": "libnvblas.so.12"
+   },
+   {
+    "path": "modern/lib/libnvblas.so.12",
+    "type": "symlink",
+    "target": "libnvblas.so.12.2.5.6"
+   },
+   {
+    "path": "modern/lib/libnvblas.so.12.2.5.6",
+    "type": "file",
+    "sha256": "ce7218b4b57c71a51bd37109559676fe359e937e6428d1e02a0142e956a3dc88"
+   },
+   {
+    "path": "modern/lib/libnvperf_host.so",
+    "type": "file",
+    "sha256": "c1df0dcd3b585ac7c984d0df4a750b4a5b80cb5f00c479a0690545a32985306d"
+   },
+   {
+    "path": "modern/lib/libnvperf_target.so",
+    "type": "file",
+    "sha256": "20db05d77109f4541d3fc9fbc432bf549bc06bf16c4424550ec5ca730bb15d34"
+   },
+   {
+    "path": "modern/lib/libnvrtc-builtins.so",
+    "type": "symlink",
+    "target": "libnvrtc-builtins.so.12.9"
+   },
+   {
+    "path": "modern/lib/libnvrtc-builtins.so.12.9",
+    "type": "symlink",
+    "target": "libnvrtc-builtins.so.12.9.86"
+   },
+   {
+    "path": "modern/lib/libnvrtc-builtins.so.12.9.86",
+    "type": "file",
+    "sha256": "3a9b60ec065c0ebb08e09760e9a58def671e11de4bdff1c9c691f94abc2f38a5"
+   },
+   {
+    "path": "modern/lib/libnvrtc.so",
+    "type": "symlink",
+    "target": "libnvrtc.so.12"
+   },
+   {
+    "path": "modern/lib/libnvrtc.so.12",
+    "type": "symlink",
+    "target": "libnvrtc.so.12.9.86"
+   },
+   {
+    "path": "modern/lib/libnvrtc.so.12.9.86",
+    "type": "file",
+    "sha256": "3e72645c9e7824c3881d14462d4b40e63a6c85489d9b9993904f6e88969723f7"
+   },
+   {
+    "path": "modern/lib/libpcsamplingutil.so",
+    "type": "file",
+    "sha256": "d0d9e445ba8a9676d49d41c874e39624164feed70be8c9af73526e0f9c2399ab"
+   }
+  ]
+ }
+}

@@ -1,0 +1,2741 @@
+{
+ "schema": "nano-reborn-kernel-build-chain-v2",
+ "note": "The patches and configuration fragments of the two release kernels, in order. Each step applies its patches to the tree left by the step before (patch -p1 --fuzz=0) and then merges its fragments. A kernel uses the first \"steps\" steps, then the steps of its own list \"own_steps\". v97 is the first part of v116.9 plus the later camera fixes that need no other change; they change modules only. nvmap is built into both kernels, nvgpu is an external module.",
+ "base": "linux-7.2.8.tar.xz, defconfig",
+ "kernels": {
+  "v116.9": {
+   "release": "7.2.8-jnr116",
+   "steps": 96,
+   "patch_count": 205,
+   "nvgpu_patches": [
+    {
+     "path": "kernel/patches/nvgpu-7.2/0001-arm64-preserve-speculation-barrier.patch",
+     "sha256": "6932147218770bccd2cfbc91574ce69026be1e0965bfe407cb62378654d76304"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0002-channel-time-and-trace-map.patch",
+     "sha256": "77108e01c5cd2813e05c837e30a77fa5673cb9a3f905406590e4510a76dd80bd"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0003-channel-dmabuf-map-lifetimes.patch",
+     "sha256": "dc5f5af1718ed08ca3376048f000319bfce2f55f18ae56a73b6a12e0f3f33406"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0004-os-ops-declaration-headers.patch",
+     "sha256": "97361562c54a994903a327a8ae003a20bba3bae87db8697e552f2c3a70a54132"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0005-control-uaccess-and-vma-api.patch",
+     "sha256": "d8a334aef422e866a6370ae45ffce8189fd8c4760db169c50e5b19ff397b9bd7"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0006-fd-accessors-and-single-access.patch",
+     "sha256": "c963e20f4f6468a8f8adc35abd244c247df54f5607ca735457e8b731a6a35b0b"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0007-dma-attributes-and-iommu-domain.patch",
+     "sha256": "dc9110700e28e8f36b449b1dc511125cc7b887b8b3555ab835813900cb862cdd"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0008-driver-memory-size-accessor.patch",
+     "sha256": "4badb25b3b2b61909309ba631bd511f3c27607ac1aeef3e979e48cc8f8ef4821"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0009-thread-proxy-private.patch",
+     "sha256": "8fe81a1d52dff726a13bbaf4f43c9b013c2e4ec3f2ed591b8e4066abfd6e364f"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0010-interrupt-declaration-header.patch",
+     "sha256": "ef542694905a80a5633a3fe527981ed280f28bac2981e3b4de384ead3cc5e2b8"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0011-usermode-declaration-header.patch",
+     "sha256": "3e3c6caa2b04e97c9880d0577f265310e593b73262f1897ad957d6f0f7d486a4"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0012-nvlink-declaration-header.patch",
+     "sha256": "75d68cbaf4077b822f4f4a51b92eefee4208d74837a11485615d87585fb70ad9"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0013-tegra-platform-header-path.patch",
+     "sha256": "363b3ce40d77331c87c0fcb7b0a3913343db26b7c48a4b69122e9c387c1019a5"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0014-debugfs-void-helper-returns.patch",
+     "sha256": "124bebbc0237cd433eabbfe26d9d8da432c3f55cdee1b1f685ca6855c41709ab"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0015-pmu-debug-declarations-and-slice.patch",
+     "sha256": "57b6b50405cc9086f18ef3a76703baab8615dba3386502a70903fc8eafa0e2b2"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0016-gm20b-clock-debugfs-api.patch",
+     "sha256": "d24e5a9587e63c0ed3df6d03249e511f7327e5891e525437382fbe7e06c524d4"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0017-gp106-debug-declaration-headers.patch",
+     "sha256": "abd253b3a5efdaabcce9a401f580fef7f264e1db51a58ffca9e81159c785dc1f"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0018-ltc-boolean-parser.patch",
+     "sha256": "073bb181f336c30649f8d0ae81bde8d70a6ea5f8a724c7d599ed982db43e07ed"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0019-gv100-debug-and-tegra-binding-headers.patch",
+     "sha256": "25ddfdc766d248060d3381589767e99f97d35eb32f45ace62d9de1df0d84ecfb"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0020-platform-removal-and-usermode-headers.patch",
+     "sha256": "de65353e26243bbedc55ebf723537f65097b0d0ed2eac75e6ac72ed314391db6"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0021-preserve-string-padding-and-fallthrough.patch",
+     "sha256": "fb91139b792acb009fe67004d8679175b406b6e26badf06d2168c1cf4bae9c47"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0022-scope-existing-unavailable-bpmp-helper.patch",
+     "sha256": "d7f8d49abef4660af6fa7c35eefed4d736e3cc4e554e2f2fc779e78da1818650"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0023-release-fuse-hold-on-unrailgate-failure.patch",
+     "sha256": "b9463c7c4af822a6c16ceb8d13db62f95e3a6e732e00360129e628e7c80d8b00"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0024-preserve-legacy-hidrev-semantics.patch",
+     "sha256": "aab753518c08e89e654e896a83870d86c5ae1ab0aa529ddac6ba76a4b60d172d"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0025-gm20b-only-platform-selection-and-provider-gate.patch",
+     "sha256": "0b12037ad6bd4a8b5f23237361759114a31ab434487ffc290bf3f4cf926a4add"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0026-unsigned-long-dma-attrs-for-vpr-secure-buffer.patch",
+     "sha256": "b8fca838247dd5ea30ec9be7e1b86f2baf467cea72223385f87bc0510cb88146"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0027-checked-fuse-shadow-writers-and-register-offsets.patch",
+     "sha256": "1b2124418dbba06eb034c21f874899779d05eadd77cc61d672a79b19461384cb"
+    },
+    {
+     "path": "kernel/patches/public-7.2/nvgpu-0028-t210-gpu-dvfs-provider-and-platform-glue.patch",
+     "sha256": "0e98ae40378b3a9bfde1f06721197cb8946b0435cc3ab123d0be1f7b39c13d3c"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0029-import-dma-buf-symbol-namespace.patch",
+     "sha256": "8b699bbb7b3a5e10e3efaf037af04e3e6799951647ccef38c03d094480aa193c"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0030-named-gpu-reset-with-error-propagation.patch",
+     "sha256": "a8daed392b75668e724538547c1099542cbefe28868e4ae401b4324dbf185ba1"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0031-nvhost-syncpoints-on-upstream-host1x.patch",
+     "sha256": "262b2f52f356e9506c0fca080f5362ace2760138e2c2f5e81e079f232461318b"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0032-l4t-nvhost-ctrl-subset-on-host1x.patch",
+     "sha256": "5dc42dc9d1d7369a2484697f71a76487b09ea6885b59ee2fe727187cce9bb5c5"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0033-gm20b-upstream-ref-clock-na-gpcpll-and-gpcclk-lifetime.patch",
+     "sha256": "47332684ab95c7ea9124f1081d0cbe8278372909f0b62c95060cff71fcec690e"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0034-no-vpr-supplier-skip-secure-buffer.patch",
+     "sha256": "a7ddafe1413e74c9f201eb672d1c923cb6e3bcdfc3061e3f51e992302be6a878"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0035-use-shared-nvhost-compat-core.patch",
+     "sha256": "91348667344f69233eef026d792612228ace4d11a0c053b9f137b2f8cdbe4aaa"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0036-workqueue-percpu-flag-and-alloc-check.patch",
+     "sha256": "5fb2ca327821a156944fa7de891422a8658e2a3613c1c02e8d94f21e40011201"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0037-dump-pmu-falcon-on-lsf-wait-timeout.patch",
+     "sha256": "8392565e168ed2352ed344273a64948030b20a9e4c61829f5c952dfda923417c"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0038-soctherm-gpu-sensor-invalidation-from-kernel.patch",
+     "sha256": "0f4534cca75291f928403220581e3dce8d54b2746ea7591bf9b2fa55b006f553"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0039-log-pmu-init-and-destroy-state.patch",
+     "sha256": "6c9fc2beacd66efa0cd7d70dfa1b5f3a7d3c541c11d2a32cd3faf6c80e8c7a59"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0040-devfreq-podgov-governor-and-opp-on-upstream-devfreq.patch",
+     "sha256": "05d14844ddf32047caef6eba4216727709f1f6b8eaf5893b608af77a7dfd3433"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0041-r36-characteristics-layout-and-gpu-ioctls-41-44.patch",
+     "sha256": "ac036e89f17745d110d0bd4944715dd5aaa189f585fbf61a70121d23bdf7ca75"
+    },
+    {
+     "path": "kernel/patches/public-7.2/nvgpu-0042-r36-launch-tier-argument-translation.patch",
+     "sha256": "9f0f2f26bd87617fb9e974da269e240c1cd1898c7e2d5669acdc5bd1ad4c97bc"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0043-r36-alloc-as-per-vm-aperture.patch",
+     "sha256": "55442739b25fbada6026334ddf09ec7a10cd9defd779e5fda327bf428dec82d7"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0044-r36-map-buffer-ex-flags-on-r36-address-spaces.patch",
+     "sha256": "0fe5f3f3b01938465253c440a3de854d26b05170cde37f8656e52e228ada300d"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0045-r36-characteristics-uapi-ceilings-and-dbg-timeslice.patch",
+     "sha256": "24b79f131465cbad55ad870451ce5a7a0734530eb5cb7b1795fba0672e9fa7a9"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0046-r36-legacy-single-subcontext-veid0.patch",
+     "sha256": "f4d4f0b5f52f395ce85e634640329a8270c315c3b1d61239a709ecae1b10f57e"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0048-gm20b-no-big-pages-without-iommu-translation.patch",
+     "sha256": "1bc578eb5aadfdc36888f58a99c5abf6d9577a80c36520fc9d52720aa4c5a141"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0049-r36-alloc-as-all-small-vm-when-big-pages-disabled.patch",
+     "sha256": "f38c84c1e70fadcc5fe7d0997b08c7f231eea19ea9aa260fb165a22524b04e38"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0050-log-gpu-latched-vpr-info.patch",
+     "sha256": "5b0aefc935836162d952b058a3b2626d1bda89d7857b6296fc1641ee6bb45b42"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0051-refuse-or-map-foreign-dmabuf-instead-of-err-ptr-deref.patch",
+     "sha256": "de9683f14ecbfd9daa6486d4d4e629f29f5ba1e49967e0da7b413bcb37facf90"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0052-secure-buffer-from-protected-vpr-lease.patch",
+     "sha256": "2de3e82d03a0892361c70559bd7f64be91e4aab475353ba74ee6a5f99c8bbe1d"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0053-r36-zbc-query-hardware-index.patch",
+     "sha256": "d69902aa83d26db2436e57f956ded2cfe62afee26c5c7e39ba2c9e26db1fd6c3"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0054-gm20b-skip-grce-mmu-fault-trigger.patch",
+     "sha256": "9b1aa2ac7707479051cc9fea38415cd3569d2e348ea4c495d308a545258a8315"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0055-foreign-dmabuf-map-by-default.patch",
+     "sha256": "78ecdb5c4276520d2c632d6bd7809d0159baab4f64ee66aab9647a305b7b0b7e"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0056-gm20b-devfreq-cooling-device.patch",
+     "sha256": "27a6f404bd4389e03d57e937dbe004db1546f2d407a577e61b173d9c0c5169ff"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0057-demote-bring-up-pmu-and-vpr-diagnostics.patch",
+     "sha256": "c81c2f0c2b35a534da31e4fb27acc91ec86bc75d2f21e77cfd1cffa1c0838c38"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0058-gm20b-emc-floor-via-interconnect.patch",
+     "sha256": "87fb297dc8e063a9e15a1c211f3695c0c12cc220a395cb410b9032548bf5f74a"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0059-gm20b-big-pages-under-smmu-translation-with-alignment-guard.patch",
+     "sha256": "8cf51c8dadcdaef87b569c1d8f16322680f8799984a9932b6ecc77c04412cf61"
+    },
+    {
+     "path": "kernel/patches/public-7.2/nvgpu-0062-release-defaults-emc-icc.patch",
+     "sha256": "1c135b0fd66249d2de9eb58a62d06d2a7a759007793c91a24adcdb5eb4b28d6f"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0064-mm-translation-debugfs-before-first-power-on.patch",
+     "sha256": "1f935314c7688a5fda36ba5ae5978aaf21278a9b0a9277f130532f6927037b76"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0065-channel-wdt-count-tsg-progress.patch",
+     "sha256": "31e0cb857d75d5c53e325f4c439b1216bc3dcfffa3ca09f7c391cbb880028838"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0066-channel-wdt-tsg-credit-owns-acquire-timeout.patch",
+     "sha256": "314a98c2195a7816a13b0fd4ed0c864fb3124a46eeb6ea804cb99cb587c54d15"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0067-r36-only-as-tsg-and-debugger-requests.patch",
+     "sha256": "ee4c6b6bb2831c3b4057a386b65170713e6ad0357eb1c8098bf47dff42c58377"
+    }
+   ]
+  },
+  "v97": {
+   "release": "7.2.8-jnr97",
+   "steps": 69,
+   "patch_count": 147,
+   "own_steps": [
+    {
+     "step": 0,
+     "patches": [
+      {
+       "path": "kernel/patches/bsp-7.2/0140-media-tegra-video-argus-control-ranges-over-all-sensor-modes.patch",
+       "sha256": "e5a9bbe59f497503bbe6a2b981a9dcd1e2e9b42f9b928868045087399b2ab9ed"
+      },
+      {
+       "path": "kernel/patches/bsp-7.2/0157-drm-tegra-nvhost-exclusive-vi-channel-per-fd.patch",
+       "sha256": "adca3d15707a58aa2b5b4e63ed7a3d99c1caee878de0ffc270bc73b3f21bc9af"
+      },
+      {
+       "path": "kernel/patches/public-7.2/0166-media-tegra-video-argus-one-exposure-control-name-for-r32.patch",
+       "sha256": "632957cca1157a1ad69fb25c3ce8b2852c53436601462fd5a8d07cf466aa5cff"
+      },
+      {
+       "path": "kernel/patches/bsp-7.2/0177-media-tegra-video-argus-sensor-wedge-detect-repair.patch",
+       "sha256": "cfd5dfc6444da1781548c744fc3924b48f1eb9e68b5a940f9bddcc2356850456"
+      },
+      {
+       "path": "kernel/patches/fallback-7.2/0001-media-tegra-video-sensor-stream-state-checks-for-v4l2-captures.patch",
+       "sha256": "b5f048959a20b88ab3116245ed45ec3b3a5e433089202f7b70bc37095556f593"
+      },
+      {
+       "path": "kernel/patches/bsp-7.2/0186-media-tegra-video-count-the-outcome-of-a-sensor-wedge-repair.patch",
+       "sha256": "edb4f595a0a3b61aae3fe3cf64d15b94891392d7885547e2e0e5173816e6d11f"
+      },
+      {
+       "path": "kernel/patches/fallback-7.2/0002-media-tegra-video-argus-repair-on-and-syncpoint-no-stall.patch",
+       "sha256": "e9b4da6ee61eba8da3e7974b4775e16989b9993a2b0b1dceef8cec7dd143570a"
+      }
+     ],
+     "fragments": []
+    }
+   ],
+   "nvgpu_patches": [
+    {
+     "path": "kernel/patches/nvgpu-7.2/0001-arm64-preserve-speculation-barrier.patch",
+     "sha256": "6932147218770bccd2cfbc91574ce69026be1e0965bfe407cb62378654d76304"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0002-channel-time-and-trace-map.patch",
+     "sha256": "77108e01c5cd2813e05c837e30a77fa5673cb9a3f905406590e4510a76dd80bd"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0003-channel-dmabuf-map-lifetimes.patch",
+     "sha256": "dc5f5af1718ed08ca3376048f000319bfce2f55f18ae56a73b6a12e0f3f33406"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0004-os-ops-declaration-headers.patch",
+     "sha256": "97361562c54a994903a327a8ae003a20bba3bae87db8697e552f2c3a70a54132"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0005-control-uaccess-and-vma-api.patch",
+     "sha256": "d8a334aef422e866a6370ae45ffce8189fd8c4760db169c50e5b19ff397b9bd7"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0006-fd-accessors-and-single-access.patch",
+     "sha256": "c963e20f4f6468a8f8adc35abd244c247df54f5607ca735457e8b731a6a35b0b"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0007-dma-attributes-and-iommu-domain.patch",
+     "sha256": "dc9110700e28e8f36b449b1dc511125cc7b887b8b3555ab835813900cb862cdd"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0008-driver-memory-size-accessor.patch",
+     "sha256": "4badb25b3b2b61909309ba631bd511f3c27607ac1aeef3e979e48cc8f8ef4821"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0009-thread-proxy-private.patch",
+     "sha256": "8fe81a1d52dff726a13bbaf4f43c9b013c2e4ec3f2ed591b8e4066abfd6e364f"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0010-interrupt-declaration-header.patch",
+     "sha256": "ef542694905a80a5633a3fe527981ed280f28bac2981e3b4de384ead3cc5e2b8"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0011-usermode-declaration-header.patch",
+     "sha256": "3e3c6caa2b04e97c9880d0577f265310e593b73262f1897ad957d6f0f7d486a4"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0012-nvlink-declaration-header.patch",
+     "sha256": "75d68cbaf4077b822f4f4a51b92eefee4208d74837a11485615d87585fb70ad9"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0013-tegra-platform-header-path.patch",
+     "sha256": "363b3ce40d77331c87c0fcb7b0a3913343db26b7c48a4b69122e9c387c1019a5"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0014-debugfs-void-helper-returns.patch",
+     "sha256": "124bebbc0237cd433eabbfe26d9d8da432c3f55cdee1b1f685ca6855c41709ab"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0015-pmu-debug-declarations-and-slice.patch",
+     "sha256": "57b6b50405cc9086f18ef3a76703baab8615dba3386502a70903fc8eafa0e2b2"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0016-gm20b-clock-debugfs-api.patch",
+     "sha256": "d24e5a9587e63c0ed3df6d03249e511f7327e5891e525437382fbe7e06c524d4"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0017-gp106-debug-declaration-headers.patch",
+     "sha256": "abd253b3a5efdaabcce9a401f580fef7f264e1db51a58ffca9e81159c785dc1f"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0018-ltc-boolean-parser.patch",
+     "sha256": "073bb181f336c30649f8d0ae81bde8d70a6ea5f8a724c7d599ed982db43e07ed"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0019-gv100-debug-and-tegra-binding-headers.patch",
+     "sha256": "25ddfdc766d248060d3381589767e99f97d35eb32f45ace62d9de1df0d84ecfb"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0020-platform-removal-and-usermode-headers.patch",
+     "sha256": "de65353e26243bbedc55ebf723537f65097b0d0ed2eac75e6ac72ed314391db6"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0021-preserve-string-padding-and-fallthrough.patch",
+     "sha256": "fb91139b792acb009fe67004d8679175b406b6e26badf06d2168c1cf4bae9c47"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0022-scope-existing-unavailable-bpmp-helper.patch",
+     "sha256": "d7f8d49abef4660af6fa7c35eefed4d736e3cc4e554e2f2fc779e78da1818650"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0023-release-fuse-hold-on-unrailgate-failure.patch",
+     "sha256": "b9463c7c4af822a6c16ceb8d13db62f95e3a6e732e00360129e628e7c80d8b00"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0024-preserve-legacy-hidrev-semantics.patch",
+     "sha256": "aab753518c08e89e654e896a83870d86c5ae1ab0aa529ddac6ba76a4b60d172d"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0025-gm20b-only-platform-selection-and-provider-gate.patch",
+     "sha256": "0b12037ad6bd4a8b5f23237361759114a31ab434487ffc290bf3f4cf926a4add"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0026-unsigned-long-dma-attrs-for-vpr-secure-buffer.patch",
+     "sha256": "b8fca838247dd5ea30ec9be7e1b86f2baf467cea72223385f87bc0510cb88146"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0027-checked-fuse-shadow-writers-and-register-offsets.patch",
+     "sha256": "1b2124418dbba06eb034c21f874899779d05eadd77cc61d672a79b19461384cb"
+    },
+    {
+     "path": "kernel/patches/public-7.2/nvgpu-0028-t210-gpu-dvfs-provider-and-platform-glue.patch",
+     "sha256": "0e98ae40378b3a9bfde1f06721197cb8946b0435cc3ab123d0be1f7b39c13d3c"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0029-import-dma-buf-symbol-namespace.patch",
+     "sha256": "8b699bbb7b3a5e10e3efaf037af04e3e6799951647ccef38c03d094480aa193c"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0030-named-gpu-reset-with-error-propagation.patch",
+     "sha256": "a8daed392b75668e724538547c1099542cbefe28868e4ae401b4324dbf185ba1"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0031-nvhost-syncpoints-on-upstream-host1x.patch",
+     "sha256": "262b2f52f356e9506c0fca080f5362ace2760138e2c2f5e81e079f232461318b"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0032-l4t-nvhost-ctrl-subset-on-host1x.patch",
+     "sha256": "5dc42dc9d1d7369a2484697f71a76487b09ea6885b59ee2fe727187cce9bb5c5"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0033-gm20b-upstream-ref-clock-na-gpcpll-and-gpcclk-lifetime.patch",
+     "sha256": "47332684ab95c7ea9124f1081d0cbe8278372909f0b62c95060cff71fcec690e"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0034-no-vpr-supplier-skip-secure-buffer.patch",
+     "sha256": "a7ddafe1413e74c9f201eb672d1c923cb6e3bcdfc3061e3f51e992302be6a878"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0035-use-shared-nvhost-compat-core.patch",
+     "sha256": "91348667344f69233eef026d792612228ace4d11a0c053b9f137b2f8cdbe4aaa"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0036-workqueue-percpu-flag-and-alloc-check.patch",
+     "sha256": "5fb2ca327821a156944fa7de891422a8658e2a3613c1c02e8d94f21e40011201"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0037-dump-pmu-falcon-on-lsf-wait-timeout.patch",
+     "sha256": "8392565e168ed2352ed344273a64948030b20a9e4c61829f5c952dfda923417c"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0038-soctherm-gpu-sensor-invalidation-from-kernel.patch",
+     "sha256": "0f4534cca75291f928403220581e3dce8d54b2746ea7591bf9b2fa55b006f553"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0039-log-pmu-init-and-destroy-state.patch",
+     "sha256": "6c9fc2beacd66efa0cd7d70dfa1b5f3a7d3c541c11d2a32cd3faf6c80e8c7a59"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0040-devfreq-podgov-governor-and-opp-on-upstream-devfreq.patch",
+     "sha256": "05d14844ddf32047caef6eba4216727709f1f6b8eaf5893b608af77a7dfd3433"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0041-r36-characteristics-layout-and-gpu-ioctls-41-44.patch",
+     "sha256": "ac036e89f17745d110d0bd4944715dd5aaa189f585fbf61a70121d23bdf7ca75"
+    },
+    {
+     "path": "kernel/patches/public-7.2/nvgpu-0042-r36-launch-tier-argument-translation.patch",
+     "sha256": "9f0f2f26bd87617fb9e974da269e240c1cd1898c7e2d5669acdc5bd1ad4c97bc"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0043-r36-alloc-as-per-vm-aperture.patch",
+     "sha256": "55442739b25fbada6026334ddf09ec7a10cd9defd779e5fda327bf428dec82d7"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0044-r36-map-buffer-ex-flags-on-r36-address-spaces.patch",
+     "sha256": "0fe5f3f3b01938465253c440a3de854d26b05170cde37f8656e52e228ada300d"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0045-r36-characteristics-uapi-ceilings-and-dbg-timeslice.patch",
+     "sha256": "24b79f131465cbad55ad870451ce5a7a0734530eb5cb7b1795fba0672e9fa7a9"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0046-r36-legacy-single-subcontext-veid0.patch",
+     "sha256": "f4d4f0b5f52f395ce85e634640329a8270c315c3b1d61239a709ecae1b10f57e"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0048-gm20b-no-big-pages-without-iommu-translation.patch",
+     "sha256": "1bc578eb5aadfdc36888f58a99c5abf6d9577a80c36520fc9d52720aa4c5a141"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0049-r36-alloc-as-all-small-vm-when-big-pages-disabled.patch",
+     "sha256": "f38c84c1e70fadcc5fe7d0997b08c7f231eea19ea9aa260fb165a22524b04e38"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0050-log-gpu-latched-vpr-info.patch",
+     "sha256": "5b0aefc935836162d952b058a3b2626d1bda89d7857b6296fc1641ee6bb45b42"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0051-refuse-or-map-foreign-dmabuf-instead-of-err-ptr-deref.patch",
+     "sha256": "de9683f14ecbfd9daa6486d4d4e629f29f5ba1e49967e0da7b413bcb37facf90"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0052-secure-buffer-from-protected-vpr-lease.patch",
+     "sha256": "2de3e82d03a0892361c70559bd7f64be91e4aab475353ba74ee6a5f99c8bbe1d"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0053-r36-zbc-query-hardware-index.patch",
+     "sha256": "d69902aa83d26db2436e57f956ded2cfe62afee26c5c7e39ba2c9e26db1fd6c3"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0054-gm20b-skip-grce-mmu-fault-trigger.patch",
+     "sha256": "9b1aa2ac7707479051cc9fea38415cd3569d2e348ea4c495d308a545258a8315"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0055-foreign-dmabuf-map-by-default.patch",
+     "sha256": "78ecdb5c4276520d2c632d6bd7809d0159baab4f64ee66aab9647a305b7b0b7e"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0056-gm20b-devfreq-cooling-device.patch",
+     "sha256": "27a6f404bd4389e03d57e937dbe004db1546f2d407a577e61b173d9c0c5169ff"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0057-demote-bring-up-pmu-and-vpr-diagnostics.patch",
+     "sha256": "c81c2f0c2b35a534da31e4fb27acc91ec86bc75d2f21e77cfd1cffa1c0838c38"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0058-gm20b-emc-floor-via-interconnect.patch",
+     "sha256": "87fb297dc8e063a9e15a1c211f3695c0c12cc220a395cb410b9032548bf5f74a"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0059-gm20b-big-pages-under-smmu-translation-with-alignment-guard.patch",
+     "sha256": "8cf51c8dadcdaef87b569c1d8f16322680f8799984a9932b6ecc77c04412cf61"
+    },
+    {
+     "path": "kernel/patches/public-7.2/nvgpu-0062-release-defaults-emc-icc.patch",
+     "sha256": "1c135b0fd66249d2de9eb58a62d06d2a7a759007793c91a24adcdb5eb4b28d6f"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0064-mm-translation-debugfs-before-first-power-on.patch",
+     "sha256": "1f935314c7688a5fda36ba5ae5978aaf21278a9b0a9277f130532f6927037b76"
+    },
+    {
+     "path": "kernel/patches/nvgpu-7.2/0067-r36-only-as-tsg-and-debugger-requests.patch",
+     "sha256": "ee4c6b6bb2831c3b4057a386b65170713e6ad0357eb1c8098bf47dff42c58377"
+    }
+   ]
+  }
+ },
+ "nvmap_patches": [
+  {
+   "path": "kernel/patches/nvmap-7.2/0001-modern-gup-lock-and-signature.patch",
+   "sha256": "ed170260bdd36a109e31d1ec9eed31011abb8d26917acd48973e470b30e64fa6"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0002-pair-retained-user-va-dma-pins.patch",
+   "sha256": "0c4cc048e12b68b3cd6fb01ac953a108f58c14c838753995db4a4f6c2198f267"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0003-use-checked-chip-identity.patch",
+   "sha256": "04d71dd20c867c15fa441667ce97a0ce9f05bf00858c7cf5461c2756dc2c2fe3"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0004-acquire-only-active-dmabuf-files.patch",
+   "sha256": "f88bc6ac4adfb55bbd4f99d098e8cf74ea37fa1f7941e487dc23425cd18b2153"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0005-modern-cpu-access-and-vmap-callbacks.patch",
+   "sha256": "8d420d9aafc2e02240e82203f759d97c60c66110dc7b3de9163697f7e0c0fa35"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0006-preserve-original-and-mapped-sg-counts.patch",
+   "sha256": "f211ce24ae6be1950a47217d99549aaeb73469a25d598fe3a6156f1e3f9a3cc3"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0007-explicit-eager-map-lifetime.patch",
+   "sha256": "0de0135baf5192bb731670a4409c98d67cdc0c2e1dc1bff70a0cdb419e303015"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0008-modern-dma-domain-and-attribute-policy.patch",
+   "sha256": "231334e3a1a51e864c2d1d5ccd13e6a7bfc7de86d0e987cfba7d25c4227b02ff"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0009-dynamic-page-pool-shrinker-lifetime.patch",
+   "sha256": "7d5cfaf1434484cdac92748092182743aadc3a9513bef17781a3611f43352c52"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0010-fault-aware-user-to-io-copy.patch",
+   "sha256": "c04d4280c8874046ca07a7f2b3fe7f35f6a87a131962f0be0e145302ed16d039"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0011-preserve-close-restart-error-semantics.patch",
+   "sha256": "e06852bfddbe97f9a881df6d0b90d556a29856042889e8ec77a51b631e063d80"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0012-modern-fault-types-and-final-vma-count.patch",
+   "sha256": "ea0f136277ec8a86aac09b0d9b0810b9ec7bab02fcc62562a112a509223f0c36"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0013-modern-mapping-protection-and-zap.patch",
+   "sha256": "13dff9bbc0e127ec8f0ca75b0e5739076bf88891e86cc4d0d196a365b74a81b2"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0014-cache-worker-error-propagation.patch",
+   "sha256": "d9eddc58098e5d2d3006f95ae9e4cd51c06d363eeabd7ba4cd78eaad9f14810f"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0015-cache-checked-chip-identity.patch",
+   "sha256": "24eaae8bd5556bee473d735aee1e80f307b0af1c8a70b32fb9f1a917c7e8f17e"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0016-modern-cache-ranges-and-mappings.patch",
+   "sha256": "c4ee91b3d0997d3e4bd50f1ccd58209ec67b6f1ae86a908067c57a52d3bc706d"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0017-owned-kernel-vmap-publication.patch",
+   "sha256": "4927ed55a11a618310029bc8e5bfb138f4b2313baa507386af69e9b2c4dc8e4f"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0018-pfn-page-traversal-and-sensitive-free.patch",
+   "sha256": "bb5d31b68bf5e5169f493a304faf55152c2a4891b93340334f5ec03386818f88"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0019-modern-debug-pss-page-walk.patch",
+   "sha256": "0adb3da59d5e84b91b34d97daabb4f561994c4c53eb7849a90cce54de6ebe670"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0020-allocation-controller-iommu-readiness.patch",
+   "sha256": "756d21a2249d58ea6dd64c81fdbddb32ecc925cb8c669e39dfdd800fc48d7f17"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0021-device-specific-single-cma-extent.patch",
+   "sha256": "bc5a4cfe1f25764c197ba7f901e51522760982fd0bf347d6a1a72fe7bd670577"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0022-heap-failed-allocation-pm-put.patch",
+   "sha256": "921c83fa63005efe2c86ff8f2bbe42cef69c51368ec70ac7516fa47c2a8b4cb3"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0023-checked-vpr-read-machine-policy.patch",
+   "sha256": "e23f4fadf1d8d7c1bf2bcfa3688953dec8d614057cb52e7da49d3c422b592bb1"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0024-vpr-fill-chunk-and-fault-contract.patch",
+   "sha256": "c203178d5086e2e1dd45076a81e2bb5f028cd6ded5353dc9376d55697b128883"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0025-typed-vpr-floor-supplier.patch",
+   "sha256": "447fb9a32166c959efa9e1086fc7bc1e5bce4cb9b01bf0a242a18ccca53d1417"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0026-checked-device-cma-reserved-binding.patch",
+   "sha256": "49ea34526c0d41baae082fa7be7aad35c3729f1f09f6ae53824d7b2fff000c51"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0027-modern-reserved-memory-node-ops.patch",
+   "sha256": "28731cbb4a9fcc6f56936c349404c00a483fa5f6b9e02783d60978563ae8df9c"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0028-checked-handle-reference-acquire.patch",
+   "sha256": "ef344a4f448bce200cee05d5201ab97458211d655bf80077e75b57fb2b187fe5"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0029-checked-carveout-physical-geometry.patch",
+   "sha256": "b6c4947a65f0fee4a61ce605f9f6ee6625753ee27d6c11597794523ea5010af7"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0030-retain-typed-heap-allocation-owner.patch",
+   "sha256": "33e3a06d5db13bf9a0d5036b5df74cd4bb4e822228eb3d431d17755cf26ba55c"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0031-bind-ordinary-heap-provider-and-empty-release.patch",
+   "sha256": "628b4d43f85f4dd50a3c2f40f74fa597be212ae4149843d981acffaecd278de1"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0032-bind-ordinary-reserved-memory-initialization.patch",
+   "sha256": "43d02295409fde954425114bd5cca6f4ffef303607c69ead314eb9135ed0f462"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0033-use-typed-vpr-floor-in-page-supplier-lookup.patch",
+   "sha256": "9bf175153937a2de8c7c475146e476c38a2a38893cf0ac137b01cc717250189c"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0034-hold-original-vpr-supplier-through-opaque-leases.patch",
+   "sha256": "df5218daf5ac99c64fbe92bcedec8527ad4bde695bef8fdc8c4f01a32e3b1683"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0035-reject-unbound-protected-pages-before-handle-teardown.patch",
+   "sha256": "1cb23c67c59e4cbc39081a538d9be381ac9f26407b6b83c07be2e7d48940b1a9"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0036-drain-original-vpr-consumers-before-provider-retirement.patch",
+   "sha256": "2f32d10a814c102d61b0a8daf40bfe389f9eb8ac041f7d7b6d8927548e34e566"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0037-track-client-construction-through-final-return.patch",
+   "sha256": "9bf4acafe2867e53af3d1483252542c92dd18f1c2c2fa13b01de225ec28c8eb7"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0038-retain-exporter-owner-through-original-callback-tail.patch",
+   "sha256": "63320362ffb84533affa5e91eeb5f8aee3e031a9548303d177f9f71b38d283bc"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0039-retain-original-handle-owner-through-factory-and-final-free.patch",
+   "sha256": "d9f59b3f8b1515ead8596ec9cde8654de8042d2563ac36bd0935d2c5a0526488"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0040-use-original-client-and-handle-device-for-registry-and-lru.patch",
+   "sha256": "7e49f8ab7a2abb939845a49477389b8905ce0dbcd1faca57deeb888515748702"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0041-retain-original-dma-map-tuple-and-device-through-sg-return.patch",
+   "sha256": "ca7d370f8c6de7d843fcc1eecd800ec9715b38158702fc728e21d72461ea12dd"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0042-join-misc-publication-before-original-consumer-drain.patch",
+   "sha256": "7883c3f955b03ff972e7a2b071adf6c5672a2b1fafd14316fcd333597199ac7f"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0043-retire-probe-publications-in-void-remove.patch",
+   "sha256": "d7ea824b720f4298a7126ada32636eb691e71cff254df9bc3f9a9c8cb6471107"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0044-reprobe-safe-probe-and-gated-pool-parameters.patch",
+   "sha256": "112a32e21227f99a70cf205e2f531fc491bb84baffaee8e1745fba9909218057"
+  },
+  {
+   "path": "kernel/patches/nvmap-7.2/0045-terminated-t210-cache-op-match-table.patch",
+   "sha256": "ed4c303aa0e9e41f1192a32068d03a865eb18e14f00cc58babbd626ad38997dc"
+  }
+ ],
+ "steps": [
+  {
+   "step": 0,
+   "patches": [
+    {
+     "path": "kernel/patches/dmabuf-7.2/0001-exporter-owned-private-state.patch",
+     "sha256": "7d20cfd21de271897c8a7eeb5059db761ce6d9ed12384e5742464db58fb00ab9"
+    },
+    {
+     "path": "kernel/patches/fuse-7.2/0001-runtime-pm-clock-provider.patch",
+     "sha256": "bf7390b20540860733347ba9516a11ed89347beb6c87442624a0c15dc98c00ec"
+    },
+    {
+     "path": "kernel/patches/identity-7.2/0001-checked-readonly-hidrev.patch",
+     "sha256": "50ce01c8cf769d9560c49b3b9cf70dd08e3e702d32208ecc018f32c2926bf868"
+    },
+    {
+     "path": "kernel/patches/vma-7.2/0001-opt-in-protected-pte-hook.patch",
+     "sha256": "cdc4af513caf30c8a11a49086ad60dbd1def29d78f1c6c7dcc62d3b04ba63a63"
+    },
+    {
+     "path": "kernel/patches/modern-cma/0001-export-checked-single-extent.patch",
+     "sha256": "c9b403e4d470a8a813ce2381322787c0337f37958ca03c809b1e80dc67c72e1f"
+    },
+    {
+     "path": "kernel/patches/modern-cma/0002-checked-exact-address-ownership.patch",
+     "sha256": "0ada715bcacc4ad0e13d42f21e5bd22f662e38ec8ce215bd890ab67ed1f12ff8"
+    },
+    {
+     "path": "kernel/patches/modern-dma/0001-explicit-zeroed-direct-cma-nomap.patch",
+     "sha256": "d40b5f9f0d78895f4ff908db4735311b6d9ae339b54abbd515bab26a038ce664"
+    },
+    {
+     "path": "kernel/patches/public-7.2/0001-l4t-cache-and-fd-range-providers.patch",
+     "sha256": "54eb0b2c9e80e61023aadb6729a7cdaa3c80f044f1d38f01190510c94b143fcb"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0001-in-tree-nvmap-kconfig-and-nano-dt.patch",
+     "sha256": "f9db56b4bdc078c56750822891a6d8a8847f98f60e334c57a08a338100d5b7e5"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-nvmap.fragment",
+     "sha256": "6f2015881ec3874e5e0b9d0f28a6618224aef9fd604c2600bcb1894ac803cf20"
+    },
+    {
+     "path": "kernel/configs/tegra210-extra.fragment",
+     "sha256": "9bdd4138e346354b154de608b952d475cbfe6857e21c7b94d1a0db0b25042290"
+    }
+   ]
+  },
+  {
+   "step": 1,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0002-tegra-fuse-shadow-and-control-writers.patch",
+     "sha256": "47b1f09a4fabd257375c0b1a6d79fbadbec5fe26e324294aed599b1ea235363c"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0003-tegra-pmc-gpu-clamp-apply.patch",
+     "sha256": "507f4b3eb008957bd7565e0814cd511a5d036a794a4828cadff9f0021c5f6d83"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0004-export-chip-id-and-vpr-idle-registry.patch",
+     "sha256": "b7e05cff558b345bccbbb9673f13ebed74388427d45ed0b557b460eef581b6a3"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0002-nano-gm20b-nvgpu-dt.patch",
+     "sha256": "7b0537dc31f3b92d7821b9e6c44f2190b4017d48c62f212eef70515ba3cf86ac"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-gpu.fragment",
+     "sha256": "3c5529fae3cffd41005306dbb968150cc152eb6d92f9511e459a0da33ae873d1"
+    }
+   ]
+  },
+  {
+   "step": 2,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0005-host1x-syncpt-value-setters.patch",
+     "sha256": "ac2a9151a77fdda2174fc6939d37b32e0cc55bb2dd478f2b7a05d7bd05db7fd2"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0003-nvgpu-host1x-phandle.patch",
+     "sha256": "51dfb07292f7eb43b25b22530264e8a3294460dde0ac618c7eece427cf598b3d"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 3,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0006-l4t-vpr-resize-parameter.patch",
+     "sha256": "83697a4efab35bc2231bc62963cd14de64504ed905272ad7ed8632cebfd14fc5"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0007-l4t-tegra-fuse-chipid-parameters.patch",
+     "sha256": "ccdba0fff2f9493df13e656a05f58dc7ecb619eb573128e5eb7387d3fa866eb2"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 4,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-hang-recovery.fragment",
+     "sha256": "a0a87cfda147971500030242d3a1ac8eaec4e863faabbd54aa8de604036f132b"
+    }
+   ]
+  },
+  {
+   "step": 5,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-watchdog.fragment",
+     "sha256": "3a09d56f9ef2d9b8ca46e010d766f6958d71259bfb430370ddf0aeba4858177d"
+    }
+   ]
+  },
+  {
+   "step": 6,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0008-l4t-nvhost-compat-core-on-host1x.patch",
+     "sha256": "23789b17cda2581b8cedde52a913b300fec518aab85a456069ad1c0ab1a5ed7d"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-nvhost-compat.fragment",
+     "sha256": "529be4d5ea1cfb9bed8b6a6d4d147535807c93b07d7c6611c98b31b2a0c44522"
+    }
+   ]
+  },
+  {
+   "step": 7,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0009-tegra210-emc-l4t-dt-tables.patch",
+     "sha256": "43955ba53aca274e72c2fbcb04ff6a449f59dca25dc50c49bded27faf1d9620f"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0004-pin-emc-and-car-phandles-for-uboot-emc-copy.patch",
+     "sha256": "37c17f50f1a88f3979230b544ad3d2b397d99310c64dba4db475ddcfb4115761"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 8,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0010-soctherm-gpu-sensor-invalidation.patch",
+     "sha256": "0fb22a2ac3fed195978842d5cf1190a6fbf9058a7377bf6b7b2b5db12455fd35"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 9,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0011-nvhost-channel-shim-translator.patch",
+     "sha256": "245fcf754a7ea76193d48c60db2d427e99697630f4d7be71115aef0d052de0ab"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0005-gpu-dvfs-rework-node-enables-gpu-scaling.patch",
+     "sha256": "c77c7ac2cbd8b228991c315c382b73324935b8cdcce443844784d4e2a26604d4"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0012-tegra-drm-imported-buffer-pin-in-shared-domain.patch",
+     "sha256": "dffe1ccbe231f0be49e09bd31b90c933f397984d4568899b758a426c6b9ca3ed"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0013-pmc-link-powergate-parents-after-registration.patch",
+     "sha256": "cff2ead2c69e6eb04f7d6c7f952848aaec2a8f47b231bc63a149ef2fbfa7c804"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0006-nvdec-power-domain-under-nvjpg.patch",
+     "sha256": "a5ae9b844b124f3d6e8c33bb15d1ad5399724ce51e1eca2b547394b7b3e424a3"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0007-vic-clock-on-pll-p.patch",
+     "sha256": "7b47b39993fa82db14e3865fba6fc982af6fb2b2627386f98c1e9e9075000509"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0014-nvhost-compat-reattach-after-detach.patch",
+     "sha256": "5c9ddbadb412dac123bb1460ff5f14812778c4bf0e190611a468530ccca8315f"
+    },
+    {
+     "path": "kernel/patches/public-7.2/0015-l4t-fuse-prod-mode-parameter.patch",
+     "sha256": "33db9e633293d8843404e52442196b55f35bfa6d7fb108fa84dd943b3405d6c7"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0016-tegra-video-tpg-trace.patch",
+     "sha256": "b3564dcf71139db4370d1f9f29f7b87d2052cef0ee42dd34c654a83f4e46a4de"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0017-nvhost-ctrl-syncpt-read-any-hw-syncpoint.patch",
+     "sha256": "e4d86959bd41369fca3ffa6ab06a6d8413a22cb6e8d2cd4d0fec8a4c1b1e8160"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0010-r36-nvmap-alloc-and-query-heap-params-translation.patch",
+     "sha256": "b482e5b9591a3f1ff0287933223aa3054c180dba60178b53b2b07d86de8488a9"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0024-tegra210-emc-boot-floor-parameter.patch",
+     "sha256": "816af1b6243c733579f7b0dc36445300f3aa473c82ac43194b678f7014c7b6d0"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0011-r36-alloc-strip-unavailable-heaps-instead-of-refusing.patch",
+     "sha256": "c5d6c7e752412b53d36e96a76b4a08b1894a91c1ee82258990bc615d6a7cdd00"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-nvhost-channel.fragment",
+     "sha256": "83512362857ad12a94fee2617e970c1d3ef65d760ff87ad4ca5304c43d12388e"
+    },
+    {
+     "path": "kernel/configs/nano-vi-tpg.fragment",
+     "sha256": "95474bd64e212e7e973cfee5d707e995c618873d90499da6f1b712d3cf5f79bb"
+    }
+   ]
+  },
+  {
+   "step": 10,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0025-host1x-fence-extract-export.patch",
+     "sha256": "682a67f690fc80f588b6cf82b52ff1dccceef2b2d8c503f9cda3be3c34d6aeb3"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0026-nvhost-compat-r36-host1x-fence-node.patch",
+     "sha256": "fe306f2bb1477be1e109169bfb6f23e108ae7efab540f53954b6f8d663e40430"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-tegra-drm-staging.fragment",
+     "sha256": "1730512872533305263d0c2135019afffd5c7c3350fda90b6f518f0e77b50510"
+    }
+   ]
+  },
+  {
+   "step": 11,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr38.fragment",
+     "sha256": "f9e5bf4a2bb6e9c6a411820362518b851c985aabede6645bada119c250e32e70"
+    }
+   ]
+  },
+  {
+   "step": 12,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0027-nano-pmc-io-pad-voltages-as-stock.patch",
+     "sha256": "82b74a3b9684a797b4bf751e502212adb800ba976ee3d9bfb24c367d5fd784be"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 13,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0028-nano-thermal-and-ina3221-parity.patch",
+     "sha256": "886fd6571fd24e978c89302cb57737d4b1dceff95b85bfa5b281a96fa1ecf05c"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-thermal-parity.fragment",
+     "sha256": "95fcd13c4fd10ed83f58b3cd53abf198b07b5046268620599012286521b0d516"
+    }
+   ]
+  },
+  {
+   "step": 14,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr39.fragment",
+     "sha256": "825efe82931404011327047491513137eb334f3ad5b9e44a0c501e023d86ca7a"
+    }
+   ]
+  },
+  {
+   "step": 15,
+   "patches": [
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0012-r36-nvmap-handle-parameters.patch",
+     "sha256": "36ec1abce0cf41c9bbf7c11a1d471c2bb597e8db041c5465f06cb99eb56618a8"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 16,
+   "patches": [
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0013-r36-nvmap-dup-handle.patch",
+     "sha256": "5489ffcd81240e5b3641b8df1afdfc45437734ae6e6bdbdf06bf19c9c56ee97f"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0029-nano-ina3221-channel-order.patch",
+     "sha256": "88f60936c5e82d87a62b81bb482b826f2dc493f17d3916d26360a3a04cfb9e3c"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr40.fragment",
+     "sha256": "1128317a80004d2e7e699089a35c4c0521dc4f3e89f4e9175c51710f3213fe7c"
+    }
+   ]
+  },
+  {
+   "step": 17,
+   "patches": [
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0014-r36-dup-handle-past-r32-maxnr.patch",
+     "sha256": "2f5ebef2db34c05a0317a114e7fd3d791bd56b8ba99164259aefee844ddc9765"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr41.fragment",
+     "sha256": "eb747b420cbf9c5eadbd305576a4d83ca9c6a448eaeb0b7bb86caac1030ade3b"
+    }
+   ]
+  },
+  {
+   "step": 18,
+   "patches": [
+    {
+     "path": "kernel/patches/public-7.2/0030-drm-tegra-tegra210-incr-syncpt-and-sector-layout.patch",
+     "sha256": "53e864d5982218d613f8a996c3d3c87f7026bcd18133e8f45b5d1e07ea85a227"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr42.fragment",
+     "sha256": "ddfce0f233ab8e181cf0c49dbb9ee776f0fe148de1de08726d47057f195acb20"
+    }
+   ]
+  },
+  {
+   "step": 19,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0031b-nano-hub-3v3-always-on.patch",
+     "sha256": "3cd74615ffb6421adabeb9211b00188a2669a67065fd9ae159579521c54b5c54"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 20,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr49.fragment",
+     "sha256": "4c518cf8607bf7cd574509be7a95b10094ec934c9ed6eb4702d53140aba9c128"
+    }
+   ]
+  },
+  {
+   "step": 21,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0032-l4t-chipid-params-non-tegra-enodev.patch",
+     "sha256": "6e14247c603ad9027c144f47cb26e9f1db7e5ac0ce88931a923e7ac7a8c9bca1"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr50.fragment",
+     "sha256": "b5cbc84c13f3a3b3f68398c4c33a50f85b097fd79d8439c0baded8764beff8b2"
+    }
+   ]
+  },
+  {
+   "step": 22,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0033-max77620-wdt-no-kernel-pings-during-restart.patch",
+     "sha256": "c0cbf2c8efd09f7f263dcb1053c835c756211dfe5d6d893cdc2085ad7d02fdff"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr51.fragment",
+     "sha256": "5702ec36679cefd22a26e6a68245cbfa425893a7c61bc554edce3271acc326e3"
+    }
+   ]
+  },
+  {
+   "step": 23,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0034-tegra-xusb-skip-shutdown-of-runtime-suspended-controller.patch",
+     "sha256": "ca60aac334a1cbc9290b46fdb2971545ef3c2df316aaddf80cf78d5b0e2e8045"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr52.fragment",
+     "sha256": "71465f09e28298b116ae15a0784cf59daf2169545e45b4b59950d1cf8c83444e"
+    }
+   ]
+  },
+  {
+   "step": 24,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0035-tegra-wdt-bind-t210-timer.patch",
+     "sha256": "3f96d7362c6660a47b04dcaf3a41bcdc602730d1ea213eb4fe00fe26dd239f3b"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-soc-watchdog.fragment",
+     "sha256": "91d34e0ea92629b24536345d2363a4eab1fc8347e7246e03452feb3672793b94"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr53.fragment",
+     "sha256": "c3e621621b3c40c1c7c5cdbeca852021d8032100c25ef56d4c5d25a5b0c7341e"
+    }
+   ]
+  },
+  {
+   "step": 25,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0036-tegra210-emc-suspend-parks-below-boot-floor.patch",
+     "sha256": "fe271b6cd97008daa7b7445f13b0741e014108143c63af4c508c71d9a698537e"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0037-tegra210-pmc-power-button-wake-event.patch",
+     "sha256": "e9329730f8ef31ab80ed89221ff36e94b428bb98625787132772acea13f83600"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0038-tegra210-pmc-sc7-parameters-runtime-toggle.patch",
+     "sha256": "93b89de113990505d459eceb0d47b1cc48ee831945e87ca18aca3493433deeef"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0039-tegra-smmu-restore-registers-across-system-sleep.patch",
+     "sha256": "93df3f1c805456d6457fc40f96315a7088e5989d0c8e0c51fe5aa33551c5f8b3"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0040-tegra-wdt-optional-s2idle-keepalive.patch",
+     "sha256": "44e6387b00e8b89b64722e9b4102c924d8a151a2ec682dd24090a4c3504c2b9a"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0041-tegra210-fixed-vpr-protector.patch",
+     "sha256": "667c59094ee18936b71585cf95b58e303d4ff82857bdee3e74a486d8371369e6"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0042-nano-vpr-fixed-reserved-memory.patch",
+     "sha256": "5e48235633fb0151eb5afa609607600719f1fb821864611ae8e63d4db1c2667b"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-suspend-debug.fragment",
+     "sha256": "6348fe20e5aa896cf66260e0155e2b7ba574180748ad2e821079daba3f4928e1"
+    },
+    {
+     "path": "kernel/configs/nano-vpr-fixed.fragment",
+     "sha256": "b69f049af3cb5b45944325de2a7e90bca8f6c57aabd1d309a1d201554ae1ca89"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr54.fragment",
+     "sha256": "a0944b53600f5bd8b3389a0ca05df82f2b092a2ce711a1dee9b6a63bd96aee23"
+    }
+   ]
+  },
+  {
+   "step": 26,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0043-tegra-drm-accept-nv-generic-kind-block-linear.patch",
+     "sha256": "77f796f17afdfddd70e6fce9bc1fca9128fca6a6040a88afd6d72156b208bc36"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr55.fragment",
+     "sha256": "65c3a8802988f2a68c54c330e47f1ca61a195d24d3a05d1a8488cac3cc5d0369"
+    }
+   ]
+  },
+  {
+   "step": 27,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0044-watchdog-core-no-kernel-keepalive-during-restart.patch",
+     "sha256": "dc835db1d88243132f8c68a007db49c1cbae55ae800053d0c9644d7b43df55ee"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0045-tegra210-usb2-phy-drop-only-own-vbus-enable.patch",
+     "sha256": "e7013b1e1ab92b6e5f3fd0907faf169eaf75edb20c5eee20a20e6cc0204a100b"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr56.fragment",
+     "sha256": "63258b30d6ecf23ad4cdbe1d854ff3871c283dd02df842a47be81642586f81bb"
+    }
+   ]
+  },
+  {
+   "step": 28,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0046-tegra210-vpr-protect-at-subsys-initcall.patch",
+     "sha256": "b7c7111668d6bd9ae09e432d90a88e2964811b740be26f59d9b6b86c620dd0c2"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0017-admit-protected-fixed-vpr-heap-and-lease.patch",
+     "sha256": "e2b3457a8ae27514548f10492bc8bd3955eeac4a09266b03c92bf424c36f6c11"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr57.fragment",
+     "sha256": "26b0e3ef6edc96325016cd78a0e11da60751299891a01483c472bed7e9ced047"
+    }
+   ]
+  },
+  {
+   "step": 29,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0047-i2c-tegra-vi-hold-controller-until-resume-complete.patch",
+     "sha256": "d02a5e86fd22facb1305c2e4dec7ca4373e852d3e3d761bfc626cb1b736f5942"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0048-tegra-wdt-restart-deadline.patch",
+     "sha256": "49453f46060335c0821dc4434bca8fdd57a017e8b3a96846ee2d15b6dbe4e274"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr58.fragment",
+     "sha256": "993aaa4538685178ecf7c84d6e6a90dafd10385c54d2ce5a64412b36a85c7984"
+    }
+   ]
+  },
+  {
+   "step": 30,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0049-pci-tegra-keep-links-across-s2idle.patch",
+     "sha256": "e45cec4600b54d4998fdee93cd20bd1e44afb94c359d64f2ffbb1407fd264d5e"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr59.fragment",
+     "sha256": "1d9dc2f6342f3a039dd5bd4a1d7f979dfa40b5687cff8af1e5806c20f366f3e1"
+    }
+   ]
+  },
+  {
+   "step": 31,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0050-pci-tegra-t210-keep-rp0-for-mbist-war.patch",
+     "sha256": "8bff001f3965458c189e18b6c55d2714dd3dc8b7441cb1c19ee6b81793602404"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0051-pci-tegra-config-access-fail-safe.patch",
+     "sha256": "4813e27c362cb58169d0c5f6567966bb46d3720520caf177dd1e3f4441e2bfaf"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0052-ina3221-bounded-resume-retry.patch",
+     "sha256": "b815f25d14bcdb644f69b573ff5dc3da97f93bd10157ec66c598be4e33a6bcf3"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr60.fragment",
+     "sha256": "2d7b3df0d1a5431e70c8a4b4a133fde72a60d03a2507d91a93406152db00c8b0"
+    }
+   ]
+  },
+  {
+   "step": 32,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-uinput.fragment",
+     "sha256": "c1c564e41606817de2cb57f3aa645362e83c28c8183ef6b3b161bf99129aa560"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr61.fragment",
+     "sha256": "7253e3f5c71c43b0ed189fb7cbf3dc74bf181bc9ac0d700c1ca05e8817f214fe"
+    }
+   ]
+  },
+  {
+   "step": 33,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-zram.fragment",
+     "sha256": "5b626ed8157850d41408a952bfebc8bc13b1ea18d865de5fdfd8380528202f08"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr62.fragment",
+     "sha256": "4f8f2b004367150609224e43e7519bae01d692e38db1393bfb92ba55e6f9ccf1"
+    }
+   ]
+  },
+  {
+   "step": 34,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-sockdiag.fragment",
+     "sha256": "9a7639cd5c499d3f370209aad23295d1261432ee42047235e5d66575d779c777"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr63.fragment",
+     "sha256": "3a53cc92bc43d65c7b03510ab047f2cea6c848fb9328589bf22ecd49b63e7fe9"
+    }
+   ]
+  },
+  {
+   "step": 35,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0053-nano-40pin-uart-spi-as-stock.patch",
+     "sha256": "31488708d02aa2e0a6f3e891a9a650faa1e26552823e886cb9bb843388387d21"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0054-spidev-jetson-nano-header-compatible.patch",
+     "sha256": "08d07b5daf0fc585c89a9d94de4f57d43985490e0eb3aa9109db93a3977990ef"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr64.fragment",
+     "sha256": "55b5334907261316a7f2ee990c27a8a4f84c45c1d5afd7387d993bc75d41c9f4"
+    }
+   ]
+  },
+  {
+   "step": 36,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0055-nano-hsuart-binding-reset-name.patch",
+     "sha256": "25bb773a599eb0d182e7e832aac470caa7e74bc577ea23fc41a7328b82a8365a"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-alsa-seq.fragment",
+     "sha256": "94bc35a7dc85218ce0dffec3d92c8e7e6f9d1a88f14b463d3b0aeaf52b295484"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr65.fragment",
+     "sha256": "53ce0ab6dc4e17eea7ec47ade95476df43b232cbd1227fa05f5b106b08465c26"
+    }
+   ]
+  },
+  {
+   "step": 37,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-gpio-uapi.fragment",
+     "sha256": "8f3aa14cae31065907f7f028155c9c61c2aefde820149be7e93b4aa939738fea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr66.fragment",
+     "sha256": "138b7c0b51da3f9cd01885599065a2347dd2f516452167e20e178dadbae9d387"
+    }
+   ]
+  },
+  {
+   "step": 38,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0056-nano-thermal-fan-trip-not-critical.patch",
+     "sha256": "750ef9d3262e9619ff10c99b6e74229931155d7ad22972a2dfb23878911d1a75"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0057-tegra210-pmc-sc7-params-default-on.patch",
+     "sha256": "18e792c7064f69ffc7592bc730a12c3abeb31ae8fd39436ba8fab5473a2f8f79"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0059-hda-tegra-codec-synchronous-system-suspend.patch",
+     "sha256": "c4dbaf634d9c5b127f858983983ca962f47df09ef5d8fa855d9415c6d9695e88"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-ubuntu-parity.fragment",
+     "sha256": "752530563330e88bfc4645b53f796da1c5c540eca918f00e338499701b74afc9"
+    },
+    {
+     "path": "kernel/configs/nano-no-module-compress.fragment",
+     "sha256": "4ce38ad1e6ce5c1931e09de4289fb3efc77f8f77bd2063782a883aeb1e1cc80e"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr68.fragment",
+     "sha256": "f1bbf409f430aeaf1402dbdbd526f9d36a91c40c04023023dc08dac1262fbf12"
+    }
+   ]
+  },
+  {
+   "step": 39,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0060-tegra-nvjpg-nvhost-channel.patch",
+     "sha256": "98d62ba3f7a7931853cb2f1e99d81ffcb1e1ebe23c958d5a52f339469aee832d"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-container.fragment",
+     "sha256": "5c47e23c95b300f66afff447009f48c030f7d6d204c4bd5f11b14dd7bfe4604d"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr69.fragment",
+     "sha256": "ee00d8612bb9b620a637806b69be2cd46e2bc43e3932acb3819aa48a8caca0b8"
+    }
+   ]
+  },
+  {
+   "step": 40,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0061-nano-gpu-passive-cooling.patch",
+     "sha256": "29c2afecaa17024a3d4753aa908dc3362a0dd9b969c0e83cb4dc6de80e57a0d6"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr70.fragment",
+     "sha256": "54a209f242776051bdfb73b5d03581f2d813a664c8f053963e283d2df17025c6"
+    }
+   ]
+  },
+  {
+   "step": 41,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0062-nano-thermal-throttle-floors.patch",
+     "sha256": "bf4cc895e90a9b2bd9e797494cc912111c540eec5a25af4bf0187db8e789589a"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr71.fragment",
+     "sha256": "89abbe64516189cbc2903cf0f9325344550265acf62a2344adde59a80ae972ee"
+    }
+   ]
+  },
+  {
+   "step": 42,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr72.fragment",
+     "sha256": "47be3d7172b6164824526f4a918c758ee7a12b8f7264c30aa847094ad867a9e1"
+    }
+   ]
+  },
+  {
+   "step": 43,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0064-tegra-drm-nvjpg-shared-domain-pin-correct-iova.patch",
+     "sha256": "cee8cde38cf196827a7ba4c46c9b1eb033ca32775f6dcb5ff1c0963a022f116d"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr73.fragment",
+     "sha256": "e3648eb95b76030941a7b16c84393b6ed2698f40859436da4cbaa8b7b7a44899"
+    }
+   ]
+  },
+  {
+   "step": 44,
+   "patches": [],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr74.fragment",
+     "sha256": "6d37662169482a2bf492a4260a5241defbdd4ce8622b4bd0b43f98e83bcd80c2"
+    }
+   ]
+  },
+  {
+   "step": 45,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0066-drm-tegra-dp-retrain-on-hpd-irq-and-link-loss.patch",
+     "sha256": "0413b635b1512a197153891d555007711dadfbd81474d67b30ff3973ba5bbf22"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-dp-aux-chardev.fragment",
+     "sha256": "fd1daafe23d97d52b35a1069c4a0c749026f4d8063f5e4fde4e44f964ef9b1e6"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr75.fragment",
+     "sha256": "932ce0dabd46505aa233bfdf6324413d9a5757a3217697f115440cf3f93a43cf"
+    }
+   ]
+  },
+  {
+   "step": 46,
+   "patches": [
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0015-zap-user-mappings-under-owning-mm-lock-and-within-vma.patch",
+     "sha256": "6aa75b4aa26d7e2a7bd3c6c5255d8d07c9c98a1870938243ec167fefc1dd492a"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-panic-policy.fragment",
+     "sha256": "a4d181a86f09e3cfbab40f4ade61e090717f2d64c9201b434ee9104e3cf892db"
+    },
+    {
+     "path": "kernel/configs/nano-apparmor.fragment",
+     "sha256": "2061851bfefbefc537abca59d355bd5280d92e04bc99c6ae71bd70bd12b893aa"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr77.fragment",
+     "sha256": "373fe79e3558335b2cf6d02158127645d1e36275db99ed59c8811b1bfe1a1d81"
+    }
+   ]
+  },
+  {
+   "step": 47,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0067-tegra210-emc-mc-interconnect-demand-rate.patch",
+     "sha256": "8d889b2582f46638dd43efab4b8cc8e714304afebe897be5bd033edd6c580899"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0068-nano-emc-interconnect-paths.patch",
+     "sha256": "32e39f08589ee6f4ffbfbe0cedbc234690bd4bcace577c253a85a860e5f7e18d"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-emc-dvfs.fragment",
+     "sha256": "6fdefa42bfd4fac4c45fadabff8097b0b5ca18cf6c906819b3603d86ddd43546"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr77emc.fragment",
+     "sha256": "09b2c12e3421d941c9343f5bbb6081a5d7461e4c9054f9b44410eb89929c5b74"
+    }
+   ]
+  },
+  {
+   "step": 48,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0069-tegra210-emc-iso-floor-bounds-caps-stock-margin.patch",
+     "sha256": "b9e0fc39607ef4b8977849c62dff95a0d835226fa14636378c11374e97be4020"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-localversion-jnr77emc2.fragment",
+     "sha256": "088308c72237c9dbd6c3e40b296621d385d78d1242ea09718c327a4c648e736c"
+    }
+   ]
+  },
+  {
+   "step": 49,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0070-tegra210-sc7-diagnostics-canary-crc.patch",
+     "sha256": "4bf33e846bb47322aaf7076e6ca7e227343968a4aa2e4054228cc48a9e9b905a"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0071-serial-8250-tegra-keep-console-clock-for-sc7-firmware.patch",
+     "sha256": "6103cc753172f44ec7f1a249e2113503ed46c8fb85bd4d83846fc4f22aa1c37b"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0075-tegra-smmu-opt-in-translated-dma-default-domain.patch",
+     "sha256": "87baa8f0faf303a6649a1b437fc6368641f578ff8a5f0e9f88f1d5b8bf954983"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0076-tegra-mc-count-error-interrupts-in-debugfs.patch",
+     "sha256": "3c771cf3cfd9bc70da8fed72066bd7938f0cee7981dc9e7d44e63155abd6eb8e"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0077-iova-optional-alignment-cap.patch",
+     "sha256": "b7ded521607ef0f8f7ddedb0484c408243c30dc6a4d7fddd167f70b139887aff"
+    },
+    {
+     "path": "kernel/patches/public-7.2/0080-nano-release-parameter-defaults-from-kconfig.patch",
+     "sha256": "35144cacd8f4e417f075326e951c11e385878dcb91787d06ea7367b350439675"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0081-drm-tegra-release-plane-bandwidth-when-crtc-goes-inactive.patch",
+     "sha256": "afedc571480bff7873209cecfb60c8945692885435ca00f06a7b8d286bfbeef4"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0020-imx219-rpi-camera-v2-on-csi-a-after-bsp-0068.patch",
+     "sha256": "b8c69e4b61fcdf6c9f91eba09aa3ee398a73942c6cb8f3051d328e4bfaf246f8"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-sc7-diag.fragment",
+     "sha256": "32b3ab42d6c0ea0548af5c6558d396bdcad1ad474f887fb3e8851cc2c7452efc"
+    },
+    {
+     "path": "kernel/configs/nano-vi-imx219.fragment",
+     "sha256": "ce55c0025d1fc7f05edfc9f6765d98f5096e58ab5fa3267e08cff64217bc20e3"
+    },
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr78.fragment",
+     "sha256": "78bb2e7d7579cd457681ef33ffaf495174a10e42c32d4afaec1897c0dcabff74"
+    }
+   ]
+  },
+  {
+   "step": 50,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0082-arm64-dts-tegra210-vi-behind-smmu-swgroup-vi.patch",
+     "sha256": "bcbc4ae2120610f8cee4e06fdf458304d88af7208073cee1ac5c424bdd8dd953"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0083-tegra-video-tegra210-quiet-syncpt-wait-interrupted-by-stop.patch",
+     "sha256": "38f1ddda866fe483617eca33b4409bd232f0d79167dc0e92e1582c9d60dc13ea"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr78.fragment",
+     "sha256": "78bb2e7d7579cd457681ef33ffaf495174a10e42c32d4afaec1897c0dcabff74"
+    }
+   ]
+  },
+  {
+   "step": 51,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0073-arm64-dts-tegra210-xusb-and-pcie-behind-smmu-as-stock.patch",
+     "sha256": "55b1b0bead1fe2714c7ab13bb6950e22fdaf3f83e5caa4f21b97d58866dbc99d"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0085-drm-tegra-nvhost-channel-r32-camera-ioctls.patch",
+     "sha256": "df790406a33e505c89cea23f47fa2c12a772cf0899e0754678c65de94857c33a"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0086-drm-tegra-t210-isp-nvhost-channel.patch",
+     "sha256": "fbef948ef7c1b380700ba3d5e732abfd7c93fb176216f0568b5f356d1f96e705"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0087-tegra-video-r32-argus-bypass-controls-and-nvhost-vi.patch",
+     "sha256": "642488ca2b008233b0ffc0c378dc9aed704c5d9360a87ae5c0d9b08940cefc73"
+    },
+    {
+     "path": "kernel/patches/public-7.2/0088-host1x-mipi-r32-tegra-mipi-cal-node.patch",
+     "sha256": "8048761131e6bf506a2771e9482c9ed2c546d637720228c8fa3912f4d95f8b10"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0089-tegra-video-active-subdev-state-for-sensor-pad-ops.patch",
+     "sha256": "ee26151bf8a442cb799dac9d639e9359d7e4a8ca569728ec584acbc48e85d2a9"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0091-asoc-tegra-pcm-wait-time-param-stock-parity.patch",
+     "sha256": "a6a6baa8772b20e9db1f331c0c3419ac4c41f264fd9563a92b0765e94e1df76d"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0100-soctherm-stock-thermal-trend.patch",
+     "sha256": "d9ce40ef273e558816679f50c321bdd1a12491048fdea6b206c652347780ff0e"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0101-nano-thermal-stock-passive-trip-without-floor-indices.patch",
+     "sha256": "678b5efe7f330a225505ce7274aeb17bb47471b4e368f9465f1511a7ead4c5f6"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0102-tegra-wdt-software-expiry-when-pmc2car-reset-is-absent.patch",
+     "sha256": "61f6923089e1700bb8ac6c7143b12e3064313f31ea19dcffeafbdf0ac429a07c"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0103-revert-0044-watchdog-core-restart-keepalive.patch",
+     "sha256": "16b611edafe183e25b420751d48c8f9d388e158882adc5a1328f4bdbdf3d3e54"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0104-revert-0033-max77620-wdt-restart-pings.patch",
+     "sha256": "082da67f1427279104eac135435eaf7241d38915910b5b5da2f03ad923906d23"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0105-pci-tegra-t210-mselect-as-soc-data-and-stock-wrap.patch",
+     "sha256": "cb79685eca0456c4d79b055c9548d55e5f389ec4d533ebef5714f6206dbb4ee5"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0107-drm-tegra-dp-boot-retrain-policy-and-sink-id.patch",
+     "sha256": "360b9f1d0bdbaa87c0d7c6c066e69bbd139b94ad1f2e2cedf5b1c775e7bd20a7"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0108-serial-8250-tegra-service-unreported-line-status-irq.patch",
+     "sha256": "f339af5e661ce06649f17203622b16c7eb4ffb48da528a4a14b93e81cf9598af"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0021-argus-dtb-imx219-cam0-tegra-camera-platform.patch",
+     "sha256": "5bb02a431ca0de5e515409c62d2017fe2cb0e2ff47f1ebef255facc111f63fca"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0084-tegra-video-vi-write-iso-bandwidth-and-smmu-emc-floor.patch",
+     "sha256": "ebb2b2b4779738c5ab9411c06ca82a3fbfaf0f8bb0debb6008338a554de5c01e"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr79.fragment",
+     "sha256": "040dd288bf72b29a1626ac56124ecf402d56d04078033dc36e694c1906c808b9"
+    }
+   ]
+  },
+  {
+   "step": 52,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0109-iommu-replay-bus-probe-for-devices-added-before-notifiers.patch",
+     "sha256": "f135fbe91711c5f4733753c3bd3df23182f403018f122f2051f2c3fb7f67abae"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0106-pci-tegra-s2idle-power-down-links-by-default.patch",
+     "sha256": "8b624056602fb456e8b5c517da283703d9d4e98538972562f179d1820e3f374b"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr80.fragment",
+     "sha256": "8ade8f9d962bafdbfe14c32150a2fba84878871f0f359e90c5c050e02491facf"
+    }
+   ]
+  },
+  {
+   "step": 53,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0110-usb-xhci-tegra-reset-controller-after-sc7-firmware-reload.patch",
+     "sha256": "07c26d9d75777d1ac238f54a54cd0d2358b1fcf5cb49097413e6cad14d6e01ce"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr81.fragment",
+     "sha256": "60a5602e1cbb5bc6e03b2615ec29ac644ae6e863768059f9ccaa7b590bc0984e"
+    }
+   ]
+  },
+  {
+   "step": 54,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0111-usb-xhci-tegra-sc7-cold-restart-scratchpad-and-aru-context.patch",
+     "sha256": "0f70469487ad9f3a543252a6fadc3e875815ea4dfc47c5c9931ba9c161a712d6"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0112-memory-tegra210-emc-park-for-sc7-in-suspend-late-like-stock.patch",
+     "sha256": "968e4ff6f64bd7ce6b35f0316a7d4a52333682b6440af7e0b975031e657c00b0"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0113-usb-xhci-tegra-stop-controller-before-freeing-firmware-on-remove.patch",
+     "sha256": "1900e922d32e9d408d4b21f7d98a79c7376d975988ee74c5b915dcdff3fa58e5"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr82.fragment",
+     "sha256": "9fd4602c201c5c322637d4cdf6adb3d9c447465afedfa985ef6d8a4bdb94304f"
+    }
+   ]
+  },
+  {
+   "step": 55,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0114-memory-tegra210-emc-resync-with-hardware-after-sc7-like-stock.patch",
+     "sha256": "2e8f82ca3b9fd9a1f04c487e8c963e67d618f9fa561f306629cccb62b7eb05a5"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr83.fragment",
+     "sha256": "1f1d09109723a1bb7314ed29853fa07f437ec83434d604a550ead8b71fbb203c"
+    }
+   ]
+  },
+  {
+   "step": 56,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0115-drm-tegra-nvhost-pin-gathers-of-non-drm-channels-on-the-host1x-device.patch",
+     "sha256": "c8b0d359b85a3fedf117cbd6efd08fff15aa72820b8fa5e8ffcfabbdccfc60cf"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0116-drm-tegra-nvhost-r32-32-bit-submit-on-camera-channels.patch",
+     "sha256": "d476bcc184a108b3f8adae5fb3df4f2aac5267d71cb30502ce3bbf6060781b7c"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0117-media-tegra-video-argus-enable-the-cil-for-mipi-calibration.patch",
+     "sha256": "3104782640b6af1c028b903b2f9918e0e1477220a2fa315d0a93c57db23a5601"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0022-argus-dtb-isp-smmu-clients-and-vi-i2c-reset-with-i2c.patch",
+     "sha256": "5e42ab8cf3c2e685e1bd3fb98f930abd6ae2a0c8a2ef8605c6182f1519f2ebc3"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr84.fragment",
+     "sha256": "96ab078b291204752a33f83715d2b58f0f7da25a4e9d363cd0d5a046b8718000"
+    }
+   ]
+  },
+  {
+   "step": 57,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0118-gpu-host1x-jobs-with-further-syncpoint-increments-for-r32-camera-submits.patch",
+     "sha256": "436418234079bd5a2391df15960579dd3a6257db9350272233a70dfaa1382dc0"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0119-drm-tegra-nvhost-r32-multi-syncpoint-submits-on-camera-channels.patch",
+     "sha256": "5db310185ecf4ae02ae16225c1c5d96e4c92ff1b827762b8286ae79c682fa7eb"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr85.fragment",
+     "sha256": "8e50be56b08381fa6de09d3843ffc965fed4553544a09043a0e483a65c3f799c"
+    }
+   ]
+  },
+  {
+   "step": 58,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0120-gpu-host1x-per-gather-class-and-engine-reset-for-r32-camera-submits.patch",
+     "sha256": "c4c48901e43587879f679e8cf66e9990dcd979f6117b01e795e41df29ab5b743"
+    },
+    {
+     "path": "kernel/patches/public-7.2/0121-drm-tegra-nvhost-r32-host1x-class-gathers-and-isp-reset-on-camera-channels.patch",
+     "sha256": "e00955e19a083ea170801dc7fec3d2b439ac6b547427404a22df6d81196bca54"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr86.fragment",
+     "sha256": "79b22a2fa90f7bdae5cf548573060a48035a6bd2dbb4d0fc64af72fb00f4943a"
+    }
+   ]
+  },
+  {
+   "step": 59,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0123-gpu-host1x-nvhost-compat-r32-32-bit-sync-fence-create-on-nvhost-ctrl.patch",
+     "sha256": "32b716668c4b22bd7213250794132aa11dd646cfbb5360507455fe1057a942e0"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0124-drm-tegra-nvhost-keep-camera-channel-buffer-mappings-for-the-buffer-lifetime.patch",
+     "sha256": "a599016c75fc43638333b820f788c082e852e5fc26f44d9e0cd9fb7057850786"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr87.fragment",
+     "sha256": "e32220fa790e25ce311ba35ce76ac0b3739ab3eaa734bff3cee75c5d43fe70b3"
+    }
+   ]
+  },
+  {
+   "step": 60,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0125-clk-tegra210-restore-pllm-base-after-sc7-like-stock.patch",
+     "sha256": "da5b9aebb6d09c928aa563ae2be24a372db8686559d841939552203a12d48fed"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0127-clk-tegra210-stop-warm-boot-pllm-pllmb-the-ccf-does-not-hold-after-sc7.patch",
+     "sha256": "65ce28d25357a15b40d07b4fa8d49457dfe64d8e5dd0c392010d05f1521943bb"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr89.fragment",
+     "sha256": "89dc725e81a6c19474966b6ebd93b955dc3406108372af45d74ccc15f03c4082"
+    }
+   ]
+  },
+  {
+   "step": 61,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0128-gpu-host1x-nvhost-compat-r32-fence-point-validation-and-explicit-32-bit-fence-create.patch",
+     "sha256": "5fb9aa6b7d0740bd798eaa3df33be4838597ec388a0955aa80526e3f3c3d4150"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0129-gpu-host1x-nvhost-compat-r32-ctrl-point-rules.patch",
+     "sha256": "27ba3171356a1ef0e875934ff002f523a96415ca5e755912bda00af46e5e1db5"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr90.fragment",
+     "sha256": "5f4bcbfb7fc5f3d7e745d33db1cc70d96898ef9d4358673165120f1fd285535b"
+    }
+   ]
+  },
+  {
+   "step": 62,
+   "patches": [
+    {
+     "path": "kernel/patches/public-7.2/0130-drm-tegra-nvhost-r32-host1x-class-syncpoint-wait-gathers-on-every-channel.patch",
+     "sha256": "5dccb990275d0d35ed3524072a867064374f96ca10d564dbd1696457fc1b3d7a"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0131-drm-tegra-nvhost-r32-32-bit-submit-on-every-channel-and-fence-set-name-log.patch",
+     "sha256": "782be7a6fd4fb2ae11774c36afb3cfbd30ef055e759e81fed3322f3b3b1a073f"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr91.fragment",
+     "sha256": "1f10af3c463bd29f4a8871e827db059fde5b6a7e24186b6ea7fc06a9fe6e465d"
+    }
+   ]
+  },
+  {
+   "step": 63,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0132-nano-40pin-i2c-and-stock-bus-numbers.patch",
+     "sha256": "61d8dd57a6b6fd3d87a56240c836abdf2eded249590b13e0d93fb17c280d1c1c"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr92.fragment",
+     "sha256": "9fe72b28735c23284447846a14b2465790f602ac7bf97fcc2eefb8a0efb36aeb"
+    }
+   ]
+  },
+  {
+   "step": 64,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0133-nano-argus-isp-clock-pll-p-408mhz.patch",
+     "sha256": "aaf3443ebdb17462519ba905649ab6c85421d9f7d48da726c236a3612e9dfaea"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr93.fragment",
+     "sha256": "d72cf0ca65e21106bf8c2643111ea82eb2d5cea776509a8bb49c1ebf8762b6dd"
+    }
+   ]
+  },
+  {
+   "step": 65,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0134-gpu-host1x-nvhost-compat-r32-sync-ioc-merge.patch",
+     "sha256": "cd7dff3b1716f330f0ebbb26ec69dc4a6bec98791e0082107a4988011bcccc55"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0135-drm-tegra-nvhost-keep-engine-channel-buffer-mappings-opt-in.patch",
+     "sha256": "ad3c1a26554c6a0ae7565750daa4acc6bd71a38f350bb862b625184a3148680a"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr94.fragment",
+     "sha256": "a4bbb191f8b6b13095cd98c500ea7b989404f9f0b1634c97bb9e5b546899108b"
+    }
+   ]
+  },
+  {
+   "step": 66,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0136-tegra210-pmc-xusb-usb-wake-events-for-sc7.patch",
+     "sha256": "cf39d774adff869da78a8b6c3fd87f569ec978e0006a7aafef8cd1238685f429"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr95.fragment",
+     "sha256": "ec5a8480e9dab3ef18be31e9acfecc04bc6d519089815ae7b198cecab1c96af9"
+    }
+   ]
+  },
+  {
+   "step": 67,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0137-drm-tegra-nvhost-persist-engines-default-y.patch",
+     "sha256": "9485e478b6ca1d4e1c5fee3ec7c717877928c198cf7fefe89a9422e0654e2895"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr96.fragment",
+     "sha256": "c64843a83cd0539a72eeb3d46b34e1b0bb20f4585a073f70a566c24e26388c6e"
+    }
+   ]
+  },
+  {
+   "step": 68,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0138-nano-imx219-cam1-csi-e.patch",
+     "sha256": "ce5e5c46fdea5bfb7783ab143ff2ee581cc04ee2c9f73d73cbbd3b4a4aa400bd"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0197-gpu-host1x-drm-tegra-r32-nvhost-full-request-set.patch",
+     "sha256": "5d7599e677df3d56fbd68627164ea776f5102322f45d2b57afbda137d93a980e"
+    },
+    {
+     "path": "kernel/patches/nvmap-integration-7.2/0023-r36-ivm-heaps-and-sciipc-requests.patch",
+     "sha256": "7fda5374294c5e9a2a1cc910a5fa2d9f88bf13792c0374f81f061605ae0b2302"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr97.fragment",
+     "sha256": "e0779b1c74c1656139fbd7126f426feb4542e4df764be038a9a860b996500aad"
+    },
+    {
+     "path": "kernel/configs/nano-stock-drivers.fragment",
+     "sha256": "c33207ce4d3fdd3b5023ebc98e51cad8dd9d95a94bd7e47442e4d47441569176"
+    }
+   ]
+  },
+  {
+   "step": 69,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0139-tegra210-pmc-sc7-utmip-sleepwalk-debug.patch",
+     "sha256": "26fc6d67aaac29f983ebc9d55442b4dfa3c5b9ceacef4ce1e3ec0f5921c1bde7"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0140-media-tegra-video-argus-control-ranges-over-all-sensor-modes.patch",
+     "sha256": "e5a9bbe59f497503bbe6a2b981a9dcd1e2e9b42f9b928868045087399b2ab9ed"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0141-tegra210-pmc-sc7-fake-k-usb-wake-self-test.patch",
+     "sha256": "a89daf98ab2720b803ce0522a1dec3f187038e36bcb86e49f2b5344a85d1c756"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0142-tegra210-xusb-optional-r32-utmi-pad-power-down-at-elpg.patch",
+     "sha256": "1deb92e96617460ff9c782a2872ce9687f61a4bdae75ff00fa90aa41e1f3bb08"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0143-tegra-wdt-hw-reset-test-parameter.patch",
+     "sha256": "6759f4ba42d26a3ef8128232a50acafe73c3aa4a970e769497b346ea302b66ac"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr101.fragment",
+     "sha256": "3a90272670b6d08f54ecaa879553f0da470d45afc80f522a5a3187ef5a7a0ed8"
+    }
+   ]
+  },
+  {
+   "step": 70,
+   "patches": [
+    {
+     "path": "kernel/patches/public-7.2/0144-drm-tegra-nvjpg-r32-shim-only-hide-from-uapi.patch",
+     "sha256": "fe817c5902d1c4d4e2e60f35cc0954b9237e66b5244a39921068113428f1e744"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0145-tegra210-pmc-usb-wake-live-debugfs-and-pad-dump.patch",
+     "sha256": "2e5c6814ede4faf53fbf5005dd61b484f4af0a46bc6057d05749560ae998a304"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr102.fragment",
+     "sha256": "0148ca6d289e031e2c3f75cc5e81b7c99c6bb1c1b3df36c6c9fec454149b3628"
+    }
+   ]
+  },
+  {
+   "step": 71,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0146-tegra-wdt-restart-deadline-default-120s.patch",
+     "sha256": "d5f2d38a8e82a475752383c3d322ed8862ca7dc1b51fe84f8d6bf836fdcc9a86"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0147-max77620-t210-pmic-power-off-ahead-of-psci.patch",
+     "sha256": "fff5cce37dec642010c72f5b8ad8d54ac0e5f9a9e21fd5fb4bd5090defe24c4c"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr103.fragment",
+     "sha256": "134c96f8c4b0944719c452e78e1e22620697c4495387b55eb3400386357688ef"
+    }
+   ]
+  },
+  {
+   "step": 72,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0148-usb-xhci-tegra-park-padctl-irq-while-suspended.patch",
+     "sha256": "0dead85a9aacb2219be50157ec3121ba2c9abc943dba7ece4ec7aea61dbf25de"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0149-usb-xhci-tegra-optional-s2idle-state-restore.patch",
+     "sha256": "97d0b9a9eca3ceed92bcf039a32df4f8c1f241d6979a816ff8b89a693ceebf9e"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0150-wifi-mt7601u-fail-start-when-not-resumed-after-sleep.patch",
+     "sha256": "f077c6fb5fced0021dbd594216aa53bbb987023f2e66c6439803a82f44220b01"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0151-usb-gadget-tegra-xudc-name-failed-setup-request.patch",
+     "sha256": "2732088fcfada9977ce631625b8a035c54cd32d0a7e38fd261a0a237b863fa78"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr104.fragment",
+     "sha256": "af6dbc50359d9ac323a2bbf531c4b70e359dffde58a38f7b43d1756563e311c0"
+    }
+   ]
+  },
+  {
+   "step": 73,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0152-drm-tegra-dpaux-reprogram-after-system-sleep.patch",
+     "sha256": "cb31f43c816d928e1ab9d027628780317f726f87391819568a067b3f3a2af0f4"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0153-drm-tegra-hdmi-avi-infoframe-it-content.patch",
+     "sha256": "5aff6a0e3a68817bb2bcc9b2fb637ed5314ec24b8ca64ad94bc8f04a81911ee0"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr105.fragment",
+     "sha256": "2be88d5f81fc34e94f587ee12ced0bf0e64b5ded8c2dcf65103e7f8f2deffe86"
+    }
+   ]
+  },
+  {
+   "step": 74,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0155-dmaengine-tegra210-adma-report-cyclic-lap-as-xrun.patch",
+     "sha256": "98cc4e8bd609cc2adc598b46b2aebb15664afe166ff559f8fd7913d7f91919b4"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr106.fragment",
+     "sha256": "200b994c800a8d049bb30ac05d16c61978e839f800a3dbbba3985d2a54e01792"
+    }
+   ]
+  },
+  {
+   "step": 75,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0157-drm-tegra-nvhost-exclusive-vi-channel-per-fd.patch",
+     "sha256": "adca3d15707a58aa2b5b4e63ed7a3d99c1caee878de0ffc270bc73b3f21bc9af"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0158-wifi-mac80211-quiet-hw-gone-on-resume.patch",
+     "sha256": "154d7b24960fd9e43f0c287593230fe8ac7b4caa641a4c61d85b2f6dd0cb5661"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0159-drm-tegra-dc-underflow-event-log.patch",
+     "sha256": "9ed3f070c6902763734632d6ea7a871d7bb9f225bf0fceb2297c595283c69839"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0160-memory-tegra210-mc-iso-icc-notifier.patch",
+     "sha256": "a1248054ce8fdcf23ac6f07a16b6f43a58f1c8fe7c8a1c8da01ec0de4c69b148"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr107.fragment",
+     "sha256": "8c47e2abdad8965cff977533cf1bc07167bcaec4477587b750f7dac33e80989a"
+    }
+   ]
+  },
+  {
+   "step": 76,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0161-soc-tegra-pmc-trace-powergate-step-times.patch",
+     "sha256": "d15d3b8160c03174ef6cd2d9564144a6126f467239db986ab5280d8b2b6f7e71"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0162-clk-tegra210-venc-mbist-war-trace-and-plld-switch.patch",
+     "sha256": "c4a0070d8c847b47d6221cda28d212ea17f6d0b790cd2b1d4928cb04b5d53e1f"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0163-soc-tegra-pmc-optional-venc-power-up-at-registration.patch",
+     "sha256": "1d5e7aa92a0d3c1ff51ed5f17c8f1b52c70bd6d5bc0bb843faf1e8522f9a11e3"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr108.fragment",
+     "sha256": "a076401b14271360a50579bba17c42cf91dd91e64255933171a41cb71f98f340"
+    }
+   ]
+  },
+  {
+   "step": 77,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0164-clk-tegra210-csi-tpg-no-pll-d-rate-propagation-and-pll-trace.patch",
+     "sha256": "ea0fb3549b81c33217a3859998d22438f7f475e4db98a609d5dfc073cfc11b54"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr109.fragment",
+     "sha256": "193dbdcd49033c68000b6d49f772ced301605abe0c4b03d2457d0273cda033b9"
+    }
+   ]
+  },
+  {
+   "step": 78,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0165-drm-tegra-vic-r32-t210-idle-cg-engine-reset-and-timeout-report.patch",
+     "sha256": "8fb2c02dc999e04f33ae9088b234a0642fef1276e1f74e5df2d8e01a3151bd4d"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr110.fragment",
+     "sha256": "9f54c131844943478152ee47eaa13e8dd2fc84e0a5b53e0c22020bd50e8d6f88"
+    }
+   ]
+  },
+  {
+   "step": 79,
+   "patches": [
+    {
+     "path": "kernel/patches/public-7.2/0166-media-tegra-video-argus-one-exposure-control-name-for-r32.patch",
+     "sha256": "632957cca1157a1ad69fb25c3ce8b2852c53436601462fd5a8d07cf466aa5cff"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0167-drm-tegra-vic-mc-flush-around-timeout-reset.patch",
+     "sha256": "a0a2b6b65303e920f04595236c07f8327b8f03b0bda920e3627c6b8df7594660"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr111.fragment",
+     "sha256": "3c9683f6d9ab399fa0bb5f0c5bb885bfae755edb6921f30d8bf09b99940e2f6e"
+    }
+   ]
+  },
+  {
+   "step": 80,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0168-gpu-host1x-timeout-dump-level-without-fifo-peek.patch",
+     "sha256": "514c04c1c565cceebbb6eb01623bb9b88f32742b7ba95dd957c7e96f320d7eb8"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr112.fragment",
+     "sha256": "6c8af6096258920b02cdd46c261874105bbd6af7e2ca522ff48b680feb67eadf"
+    }
+   ]
+  },
+  {
+   "step": 81,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0169-gpu-host1x-drm-tegra-vic-end-of-job-serialization.patch",
+     "sha256": "481649d6bc766f62712e3ed5cac82b99f3187ea794b8caed14611c467149437f"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0170-gpu-host1x-drm-tegra-vic-timeout-prefreeze-evidence-and-replay.patch",
+     "sha256": "961b7c003a6c301fe6767f98e4db456ce460c483245f58e6522aafbcecd1035a"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr113.fragment",
+     "sha256": "5e975759d12ebf82891f77d9ab9a2fef756f39aaea274b73daa0ff2bdc029883"
+    }
+   ]
+  },
+  {
+   "step": 82,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0171-gpu-host1x-drm-tegra-vic-timeout-recovery-safety.patch",
+     "sha256": "cb1499c64cf6301bbe098dadf79d8e6c1ccbfbb10bf56d8cc081d4b41ec5efa8"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0172-drm-tegra-vic-single-host1x-channel-on-t210.patch",
+     "sha256": "2d19a34b41ba192956dcada1fbe1bcb5259546ca6cd356b4bb537f3581dc4b6c"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0173-gpu-host1x-vic-timeout-followup-remove-flush-dump2-refuse.patch",
+     "sha256": "a3c9dc0f77d425f619e0e49f38f6561aa25b4c54d7855e915ca7266caee6b5dd"
+    },
+    {
+     "path": "kernel/patches/public-7.2/0174-gpu-host1x-drm-tegra-vic-fast-timeout-check.patch",
+     "sha256": "b059151f0abacd7984326b61c6711a3ffa8c6270ca3ea17e09cb62cc9158f23b"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr115.fragment",
+     "sha256": "d03677781987a3e923034ccc11ccfc56d333c851b71f9bb33ba2d1a25a5df296"
+    }
+   ]
+  },
+  {
+   "step": 83,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0176-gpu-host1x-drm-tegra-vic-fast-timeout-owed-completion.patch",
+     "sha256": "0150b83bda0a6fc1b0837377d41924c06bbf3546ba71a64cb5e0e16f95b453d0"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0177-media-tegra-video-argus-sensor-wedge-detect-repair.patch",
+     "sha256": "cfd5dfc6444da1781548c744fc3924b48f1eb9e68b5a940f9bddcc2356850456"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0178-gpu-host1x-drm-tegra-timeout-stage-records-and-drm-vic-submit-ring.patch",
+     "sha256": "a69ec8b15c15f6d21e94837fb7ccc54738e564c1961be723d5cec5b51a9fce39"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0179-gpu-host1x-bounded-camera-timeout-replay-r32-context-cleanup.patch",
+     "sha256": "d0c4886c979ff7a95cb80d318af52a778db86f05b56f45f8ca08fcfcc30ecaa2"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0180-drm-tegra-vic-tail-wait-for-drm-uapi-jobs.patch",
+     "sha256": "d9d4b25ff5695708ba38665b4f91bb523016290dd2629b6a852705b1196ef73c"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-release-defaults.fragment",
+     "sha256": "a80383241efd019d23dc2dd56b18708046cd94f65c8c877ad8eb575439a87eea"
+    },
+    {
+     "path": "kernel/configs/nano-v116-pstore.fragment",
+     "sha256": "4bb4bb2a591cd3092b0cb48e301185362fd79d66b2251ec1f63e5285fdc049fa"
+    },
+    {
+     "path": "kernel/configs/nano-localversion-jnr116.fragment",
+     "sha256": "8f3b3464c7c84e1cebd63e25a4def0c3b1bcc306859df1df3b2ed035c3c238da"
+    }
+   ]
+  },
+  {
+   "step": 84,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0182-gpu-host1x-vic-fast-owed-check-execution-position.patch",
+     "sha256": "e0ab8e29b2495f2a39666e9ef07a168cf54bf7eb816fd4421a00310dcc7fb9ac"
+    },
+    {
+     "path": "kernel/patches/public-7.2/0183-review-fixes-for-0177-0180.patch",
+     "sha256": "3e389020a0e1fc0bb24216a9f7344a60a07dadb543eb38885b920b8a9ceda0a6"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 85,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0184-gpu-host1x-sync-queue-always-serviced-bounded-stop-and-submit-waits.patch",
+     "sha256": "dc2045230d1aba244a2b5d2a359a561eda144d0c80bdc33c66d335fa24af8b59"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 86,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0185-soc-tegra-breadcrumbs-in-reserved-ram-for-silent-hangs.patch",
+     "sha256": "bbfe38162e62e79ce2b7d438a7b7dfdefe290f7d13260d0bac98e403d8d47779"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 87,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0186-media-tegra-video-count-the-outcome-of-a-sensor-wedge-repair.patch",
+     "sha256": "edb4f595a0a3b61aae3fe3cf64d15b94891392d7885547e2e0e5173816e6d11f"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0187-media-tegra-video-reset-the-r32-vi-on-a-channel-timeout-guard-raw-access.patch",
+     "sha256": "cc871b2fcfbd5f3d43cc56eca1defca6365b997e13058b40f87437b161519d60"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 88,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0188-media-tegra-video-r32-syncpoint-no-stall-at-argus-stream-on-reset-vi-only-idle.patch",
+     "sha256": "a7a2a6355eb5ba5a403ebc638fed853392eb63ae00b6cff8178904915597b096"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 89,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0189-gpu-host1x-probe-a-stopped-siblings-in-flight-method-before-a-vi-reset.patch",
+     "sha256": "e26567b7dee4c7a00dd471efe27a825c5ce9aa5bcf20a7d0de2c967dc8a8d63d"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 90,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0190-gpu-host1x-busy-probe-hooks-hold-the-vi-raw-access-off-during-a-probe.patch",
+     "sha256": "d120af48d473d4c111af7f779d52a76da6d075181614888115ea17b50af9fe78"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 91,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0191-drm-tegra-tegra-video-release-defaults-vic-tail-wait-fast-timeout-wedge-repair.patch",
+     "sha256": "a4fbe874afd3a7a2be817eeab2768cd015cbb29283f14b98494742a12ebd3026"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0192-gpu-host1x-tegra-video-vi-reset-decision-ends-the-busy-probe-hold.patch",
+     "sha256": "2cbc988560ab2ab76d232782b3c449ccb3392729d2765b4b83145679bac9a864"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 92,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0193-usb-xhci-command-timeout-state-hse-hce-dead-serial-8250-tegra-log-unreported-irqs.patch",
+     "sha256": "17cc4dfbbd1c8235348dda137d49824e60f5654dbc5fc81f713d022c0ab55b37"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0194-usb-xhci-wall-clock-command-abort-wait-lock-released-after-1-ms-abort-injection.patch",
+     "sha256": "453a1f437d1b26ebb5ad7b92434ef9c5b1b2b9c52b86e2ee7f57ca8a8c879de1"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 93,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0195-r8169-clear-rxoverflow-before-unmasking-interrupts-backport-9d71a9bfd9cb.patch",
+     "sha256": "2d8934d6ac0516448c5b6acde4de5d9fdd56e20b5a12cd0cd80cbb80389df4dd"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0196-watchdog-core-magic-close-flag-does-not-outlive-its-open-file.patch",
+     "sha256": "bdad497c590d4e26329013fdf7c859d6bb9aa0d50bd2dafbcbddcf96017f074c"
+    }
+   ],
+   "fragments": []
+  },
+  {
+   "step": 94,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0156-asoc-tegra210-i2s-reset-stuck-direction-and-symmetric-format.patch",
+     "sha256": "af4f9cba80556e8009934bddf42cc5162a7e76fe85d1493af271658d57dcd084"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0198-pm-devfreq-tegra30-cpu-coupled-emc-floor-parameters.patch",
+     "sha256": "8560dcfd8a130776fac2a1e204cff75d807c069b94af1a10cf1874dba3c75f21"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0199-memory-tegra210-display-and-camera-ptsa.patch",
+     "sha256": "23aff66f2525ed709aaff2a5bc0730bfbe675151eb3b8ba7cd7329868a63b4b3"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-disp-ptsa.fragment",
+     "sha256": "3587d8b1458bdd159bdceb2832392374367b6e68206a8367fe8aa400275e4475"
+    }
+   ]
+  },
+  {
+   "step": 95,
+   "patches": [
+    {
+     "path": "kernel/patches/bsp-7.2/0200-drm-tegra-dc-premultiplied-cursor.patch",
+     "sha256": "1e0a62c4d46ad40fe7c4a119eef5e64b46ccc45f274ad9c6f48fdafe099089d4"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0201-nano-fan-stock-curve.patch",
+     "sha256": "53503f35a5fd948a4aa5dcdd01d2b6e2940fc12e2edcb7c638e69e06cb6ab596"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0202-nano-over-current-alarm-3.patch",
+     "sha256": "070bccb25630cc634ae9b4b0943199bac9538ff827f2a0c304f0020d42b3bd30"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0203-pm-devfreq-tegra30-emc-rate-and-activity-for-every-user.patch",
+     "sha256": "33d3a3cdde7325af0cf3fa0d878386ab390c6ad4cb2a04178f94728f4ab9a89b"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0204-asoc-ac108-codec-driver.patch",
+     "sha256": "caa7cb603fe89f00ce9b971b43b844d59d89e4415e28ff1ecf07c1a412b78019"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0205-soctherm-throttle-at-the-hot-temperature.patch",
+     "sha256": "2c869545b73fd2d124cc1f0c1527c475399f4803923b42d4cf0ae968c210cee7"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0206-nano-over-current-alarm-1-in-a-separate-device-tree.patch",
+     "sha256": "4003c529bef26b443706ed98f15d3fb5c30ec7b3b1cdff78eddd6b00501ee19a"
+    },
+    {
+     "path": "kernel/patches/bsp-7.2/0207-gpu-host1x-tegra210-load-of-the-video-engines.patch",
+     "sha256": "6474eeb79c189485c1a5eec8df8c12fcad96e4ff3269d1188b14f2d2d19fe25e"
+    }
+   ],
+   "fragments": [
+    {
+     "path": "kernel/configs/nano-ac108.fragment",
+     "sha256": "3fae02a2ef43e5d1de8b3b9de8f020be8714185a6a85dc0122966120fa19c8d6"
+    }
+   ]
+  }
+ ]
+}

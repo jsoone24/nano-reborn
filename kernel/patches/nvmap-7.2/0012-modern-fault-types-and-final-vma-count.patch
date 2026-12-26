@@ -1,0 +1,57 @@
+--- a/nvmap_fault.c
++++ b/nvmap_fault.c
+@@ -19,10 +19,11 @@
+ #include <linux/highmem.h>
+ 
+ #include "nvmap_priv.h"
++#include "nvmap-vma-ref.h"
+ 
+ static void nvmap_vma_close(struct vm_area_struct *vma);
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+-static int nvmap_vma_fault(struct vm_fault *vmf);
++static vm_fault_t nvmap_vma_fault(struct vm_fault *vmf);
+ #else
+ static int nvmap_vma_fault(struct vm_area_struct *vma, struct vm_fault *vmf);
+ #endif
+@@ -156,7 +157,7 @@
+ 	BUG_ON(!vma_found);
+ 	nvmap_umaps_dec(h);
+ 
+-	if (__atomic_add_unless(&priv->count, -1, 0) == 1) {
++	if (nvmap_vma_count_put_last(&priv->count)) {
+ 		if (h->heap_pgalloc) {
+ 			for (i = 0; i < nr_page; i++) {
+ 				struct page *page;
+@@ -175,7 +176,7 @@
+ }
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+-static int nvmap_vma_fault(struct vm_fault *vmf)
++static vm_fault_t nvmap_vma_fault(struct vm_fault *vmf)
+ #else
+ static int nvmap_vma_fault(struct vm_area_struct *vma, struct vm_fault *vmf)
+ #endif
+@@ -208,9 +209,8 @@
+ 		BUG_ON(priv->handle->carveout->base & ~PAGE_MASK);
+ 		pfn = ((priv->handle->carveout->base + offs) >> PAGE_SHIFT);
+ 		if (!pfn_valid(pfn)) {
+-			vm_insert_pfn(vma,
++			return vmf_insert_pfn(vma,
+ 				(unsigned long)vmf_address, pfn);
+-			return VM_FAULT_NOPAGE;
+ 		}
+ 		/* CMA memory would get here */
+ 		page = pfn_to_page(pfn);
+--- /dev/null
++++ b/nvmap-vma-ref.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LAB_NVMAP_VMA_REF_H
++#define LAB_NVMAP_VMA_REF_H
++#include <linux/atomic.h>
++/* Legacy __atomic_add_unless returned the prior count, not a boolean. */
++static inline bool nvmap_vma_count_put_last(atomic_t *count)
++{
++    return atomic_fetch_add_unless(count, -1, 0) == 1;
++}
++#endif

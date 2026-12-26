@@ -1,0 +1,17 @@
+# Nano Reborn first-boot setup: debconf answers loaded before oem-config starts (no secrets).
+# The first account joins these groups (absent groups are skipped by user-setup); sudo is added by
+# user-setup itself. Stock L4T added audio gdm gpio i2c lightdm video weston-launch via adduser.conf.
+d-i passwd/user-default-groups string adm cdrom dip lpadmin plugdev sambashare audio dialout video render systemd-journal i2c gpio
+# No desktop autologin (stock JetPack offered it as an option; the GDM default stays password login).
+d-i passwd/auto-login boolean false
+# Keep the installer after setup: removal would run `apt-get autoremove --purge` on the first boot, which gives
+# another set of packages than the image was tested with; it stays inert (masked).
+oem-config oem-config/remove boolean false
+oem-config oem-config/reboot boolean false
+# No interface configuration in the text setup: netcfg would flush and re-raise eth0, find no DHCP client (Noble has
+# only NetworkManager's internal one; stock 18.04 shipped dhclient) and leave eth0 IPv6-only, which NetworkManager then
+# assumes as external and never configures (no IPv4 until a reboot). Disabled, netcfg only asks the hostname
+# (its default is set from /etc/hostname by the dispatcher). The GUI route (gnome-initial-setup) does not run netcfg.
+# netcfg still deletes /etc/networks and the other files of its own at start-up, before it reads netcfg/enable; the
+# shipped copies are restored by jnr-oem-config-firstboot.
+d-i netcfg/enable boolean false

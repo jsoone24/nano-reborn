@@ -1,0 +1,345 @@
+# Nano Reborn: L4T R32.7.6 graphics samples (MIT license) on Ubuntu 24.04 GNOME.
+# - nvgldemo Wayland window system: xdg-shell toplevels (xdg_wm_base v1); GNOME/mutter has no wl_shell.
+#   The wl_shell and ivi paths are kept and used only when xdg_wm_base is absent.
+# - Makefile.l4tsdkdefs: no libffi.so.6 (Ubuntu 18.04 soname; libwayland-client links libffi itself).
+# nvgldemo/Makefile is under NVIDIA's own licence, so this patch has no part of it: gd_makefile() in
+# scripts/jetson-desktop-kit.py adds the wayland-scanner generated xdg-shell-protocol.c to it at build time.
+# - nvgldemo_main.c: line-buffered stdout; on Wayland eglSwapInterval(0) by default (NVGLDEMO_SWAP_INTERVAL overrides):
+#   with interval 1 the NVIDIA egl-wayland swap stalled gears/gearscube/bubble/eglstreamcube under mutter on a Jetson Nano.
+
+diff -ruN a/Makefile.l4tsdkdefs b/Makefile.l4tsdkdefs
+--- a/Makefile.l4tsdkdefs
++++ b/Makefile.l4tsdkdefs
+@@ -111,14 +111,14 @@
+ NV_PLATFORM_WINSYS_LIBS = -ldl
+ NV_PLATFORM_SDK_INC += -I$(DRM_INC)
+ else ifeq ($(NV_WINSYS),wayland)
+-NV_PLATFORM_CPPFLAGS += -DWAYLAND
++NV_PLATFORM_CPPFLAGS += -DWAYLAND -DNVGLDEMO_XDG_SHELL
+ NV_PLATFORM_SDK_INC += -I$(WAYLAND_INC) \
+                        -I$(XKBCOMMON_INC) \
+                        -I$(TARGET_ROOTFS)/usr/include/libdrm/nvidia \
+                        -I$(TARGET_ROOTFS)/usr/include/libdrm
+ 
+ NV_PLATFORM_WINSYS_LIBS = \
+-		-l:libxkbcommon.so.0 -l:libwayland-client.so.0 -l:libwayland-egl.so.1 -l:libffi.so.6
++		-l:libxkbcommon.so.0 -l:libwayland-client.so.0 -l:libwayland-egl.so.1
+ else ifeq ($(NV_WINSYS),x11)
+ NV_PLATFORM_CPPFLAGS += -DX11
+ NV_PLATFORM_SDK_INC  += -I$(X11_INC)
+diff -ruN a/nvgldemo/nvgldemo_main.c b/nvgldemo/nvgldemo_main.c
+--- a/nvgldemo/nvgldemo_main.c
++++ b/nvgldemo/nvgldemo_main.c
+@@ -67,6 +67,10 @@
+     const char *appName,
+     int glversion, int depthbits, int stencilbits)
+ {
++    // Nano Reborn: line-buffered log output, so it survives when the
++    // demo is stopped by a signal (stdout is a pipe under the test batch).
++    setvbuf(stdout, NULL, _IOLBF, 0);
++
+     // Parse the nvgldemo command line options
+     if (!NvGlDemoArgParse(argc, argv)) return 0;
+ 
+@@ -733,6 +737,21 @@
+             goto fail;
+         }
+ 
++#ifdef NVGLDEMO_XDG_SHELL
++        // Nano Reborn: on GNOME/mutter the NVIDIA egl-wayland swap with
++        // interval 1 (wait for the frame callback) stalled gears, gearscube,
++        // bubble and eglstreamcube after their first frames (GPU idle, no exit),
++        // while ctree, which sets interval 0, ran.  Default to interval 0 on
++        // Wayland; NVGLDEMO_SWAP_INTERVAL=<n> selects another value.
++        if (demoState.platformType == NvGlDemoInterface_Wayland) {
++            const char *si = getenv("NVGLDEMO_SWAP_INTERVAL");
++            EGLint interval = si ? (EGLint)atoi(si) : 0;
++            if (!eglSwapInterval(demoState.display, interval)) {
++                NvGlDemoLog("eglSwapInterval(%d) failed.\n", interval);
++            }
++        }
++#endif
++
+         // Query the EGL surface width and height
+         eglStatus =  eglQuerySurface(demoState.display, demoState.surface,
+                                      EGL_WIDTH,  &demoState.width)
+diff -ruN a/nvgldemo/nvgldemo_win_wayland.c b/nvgldemo/nvgldemo_win_wayland.c
+--- a/nvgldemo/nvgldemo_win_wayland.c
++++ b/nvgldemo/nvgldemo_win_wayland.c
+@@ -82,6 +82,100 @@
+     handle_configure,
+ };
+ 
++#ifdef NVGLDEMO_XDG_SHELL
++// Nano Reborn: xdg-shell (stable) window management for compositors
++// without wl_shell (GNOME/mutter, current Weston).
++static void
++xdg_wm_base_ping(void *data, struct xdg_wm_base *base, uint32_t serial)
++{
++    xdg_wm_base_pong(base, serial);
++}
++
++static const struct xdg_wm_base_listener xdg_wm_base_listener =
++{
++    xdg_wm_base_ping,
++};
++
++static void
++xdg_surface_handle_configure(void *data, struct xdg_surface *surface,
++                             uint32_t serial)
++{
++    struct Window *window = data;
++
++    xdg_surface_ack_configure(surface, serial);
++    window->configured = 1;
++}
++
++static const struct xdg_surface_listener xdg_surface_listener =
++{
++    xdg_surface_handle_configure,
++};
++
++static void
++xdg_toplevel_handle_configure(void *data, struct xdg_toplevel *toplevel,
++                              int32_t width, int32_t height,
++                              struct wl_array *states)
++{
++    struct Window *window = data;
++
++    // 0x0 means the client chooses: keep the requested window size.
++    if (width <= 0 || height <= 0) {
++        width = window->window_size.width;
++        height = window->window_size.height;
++    }
++    if (width == window->geometry.width && height == window->geometry.height) {
++        return;
++    }
++    if (window->wlEGLNativeWindow) {
++        wl_egl_window_resize(window->wlEGLNativeWindow, width, height, 0, 0);
++    }
++    window->geometry.width = width;
++    window->geometry.height = height;
++    if (!window->fullscreen) {
++        window->window_size = window->geometry;
++    }
++    if (resizeCB) {
++        resizeCB(width, height);
++    }
++}
++
++static void
++xdg_toplevel_handle_close(void *data, struct xdg_toplevel *toplevel)
++{
++    if (closeCB) {
++        closeCB();
++    }
++}
++
++#ifdef XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION
++static void
++xdg_toplevel_handle_configure_bounds(void *data, struct xdg_toplevel *toplevel,
++                                     int32_t width, int32_t height)
++{
++}
++#endif
++
++#ifdef XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION
++static void
++xdg_toplevel_handle_wm_capabilities(void *data, struct xdg_toplevel *toplevel,
++                                    struct wl_array *capabilities)
++{
++}
++#endif
++
++static const struct xdg_toplevel_listener xdg_toplevel_listener =
++{
++    xdg_toplevel_handle_configure,
++    xdg_toplevel_handle_close,
++#ifdef XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION
++    xdg_toplevel_handle_configure_bounds,
++#endif
++#ifdef XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION
++    xdg_toplevel_handle_wm_capabilities,
++#endif
++};
++#endif
++
+ #ifdef ENABLE_IVI_SHELL
+ static void handle_ivi_surface_configure(void *data, struct ivi_surface *ivi_surface,
+             int32_t width, int32_t height)
+@@ -426,6 +520,12 @@
+         d->wlExplicitSync = wl_registry_bind(registry, name,
+                         &zwp_linux_explicit_synchronization_v1_interface, 1);
+ #endif
++#ifdef NVGLDEMO_XDG_SHELL
++    } else if (strcmp(interface, "xdg_wm_base") == 0) {
++        d->xdgWmBase = wl_registry_bind(registry, name,
++                        &xdg_wm_base_interface, 1);
++        xdg_wm_base_add_listener(d->xdgWmBase, &xdg_wm_base_listener, d);
++#endif
+     } else if (strcmp(interface, "wl_shell") == 0) {
+         d->wlShell = wl_registry_bind(registry, name,
+                         &wl_shell_interface, 1);
+@@ -582,6 +682,11 @@
+     if (demoState.platform->display.wlShell) {
+         wl_shell_destroy(demoState.platform->display.wlShell);
+     }
++#ifdef NVGLDEMO_XDG_SHELL
++    if (demoState.platform->display.xdgWmBase) {
++        xdg_wm_base_destroy(demoState.platform->display.xdgWmBase);
++    }
++#endif
+ 
+ #ifdef ENABLE_IVI_SHELL
+     if (demoState.platform->display.ivi_application) {
+@@ -656,6 +761,42 @@
+     return 1;
+ }
+ 
++#ifdef NVGLDEMO_XDG_SHELL
++static int create_xdg_surface(struct Window *window, struct Display *display,
++                              const char *title)
++{
++    window->xdgSurface = xdg_wm_base_get_xdg_surface(display->xdgWmBase,
++                                                     window->wlSurface);
++    if (window->xdgSurface == NULL) {
++        NvGlDemoLog("Failed to create xdg surface.\n");
++        return 0;
++    }
++    xdg_surface_add_listener(window->xdgSurface, &xdg_surface_listener, window);
++    window->xdgToplevel = xdg_surface_get_toplevel(window->xdgSurface);
++    if (window->xdgToplevel == NULL) {
++        NvGlDemoLog("Failed to create xdg toplevel.\n");
++        return 0;
++    }
++    xdg_toplevel_add_listener(window->xdgToplevel, &xdg_toplevel_listener,
++                              window);
++    xdg_toplevel_set_title(window->xdgToplevel, title ? title : "nvgldemo");
++    xdg_toplevel_set_app_id(window->xdgToplevel, "nvidia-graphics-demo");
++    if (window->fullscreen) {
++        xdg_toplevel_set_fullscreen(window->xdgToplevel, NULL);
++    }
++    // The first buffer may only be attached after the first configure.
++    window->configured = 0;
++    wl_surface_commit(window->wlSurface);
++    while (!window->configured) {
++        if (wl_display_dispatch(display->wlDisplay) < 0) {
++            NvGlDemoLog("Wayland connection lost while configuring.\n");
++            return 0;
++        }
++    }
++    return 1;
++}
++#endif
++
+ #ifdef ENABLE_IVI_SHELL
+ static int create_ivi_surface(struct Window *window, struct Display *display)
+ {
+@@ -731,6 +872,9 @@
+ 
+     if (!demoState.platform->display.wlCompositor ||
+         !(demoState.platform->display.wlShell
++#ifdef NVGLDEMO_XDG_SHELL
++        || demoState.platform->display.xdgWmBase
++#endif
+ #ifdef ENABLE_IVI_SHELL
+         || demoState.platform->display.ivi_application
+ #endif
+@@ -775,6 +919,18 @@
+         }
+     } else
+ #endif
++#ifdef NVGLDEMO_XDG_SHELL
++    if (demoState.platform->display.xdgWmBase) {
++        demoState.platform->window.geometry.width = demoOptions.windowSize[0];
++        demoState.platform->window.geometry.height = demoOptions.windowSize[1];
++        demoState.platform->window.window_size =
++            demoState.platform->window.geometry;
++        if (!create_xdg_surface(&demoState.platform->window,
++                                &demoState.platform->display, appName)) {
++            goto fail;
++        }
++    } else
++#endif
+     {
+         if (demoState.platform->display.wlShell) {
+             if (!create_shell_surface(&demoState.platform->window,
+@@ -786,9 +942,16 @@
+         }
+     }
+ 
++#ifdef NVGLDEMO_XDG_SHELL
++    // xdg-shell: the size was set before the first configure (which may
++    // already have changed it, e.g. for fullscreen).
++    if (!demoState.platform->display.xdgWmBase)
++#endif
++    {
+     demoState.platform->window.geometry.width = demoOptions.windowSize[0];
+     demoState.platform->window.geometry.height = demoOptions.windowSize[1];
+     demoState.platform->window.window_size = demoState.platform->window.geometry;
++    }
+     demoState.platform->window.wlEGLNativeWindow =
+         wl_egl_window_create(demoState.platform->window.wlSurface,
+                              demoState.platform->window.geometry.width,
+@@ -800,6 +963,9 @@
+     }
+ 
+     if (demoState.platform->display.wlShell
++#ifdef NVGLDEMO_XDG_SHELL
++        && !demoState.platform->display.xdgWmBase
++#endif
+ #ifdef ENABLE_IVI_SHELL
+         && !demoState.platform->display.ivi_application
+ #endif
+@@ -834,6 +1000,16 @@
+         wl_shell_surface_destroy(demoState.platform->window.wlShellSurface);
+         demoState.platform->window.wlShellSurface = 0;
+     }
++#ifdef NVGLDEMO_XDG_SHELL
++    if (demoState.platform->window.xdgToplevel) {
++        xdg_toplevel_destroy(demoState.platform->window.xdgToplevel);
++        demoState.platform->window.xdgToplevel = 0;
++    }
++    if (demoState.platform->window.xdgSurface) {
++        xdg_surface_destroy(demoState.platform->window.xdgSurface);
++        demoState.platform->window.xdgSurface = 0;
++    }
++#endif
+ 
+ #ifdef ENABLE_IVI_SHELL
+     if (demoState.platform->window.ivi_surface) {
+diff -ruN a/nvgldemo/nvgldemo_win_wayland.h b/nvgldemo/nvgldemo_win_wayland.h
+--- a/nvgldemo/nvgldemo_win_wayland.h
++++ b/nvgldemo/nvgldemo_win_wayland.h
+@@ -36,6 +36,10 @@
+ #include <xkbcommon/xkbcommon.h>
+ #include "wayland-client.h"
+ #include "wayland-egl.h"
++#ifdef NVGLDEMO_XDG_SHELL
++// Nano Reborn: xdg-shell toplevels (GNOME/mutter has no wl_shell)
++#include "xdg-shell-client-protocol.h"
++#endif
+ 
+ #ifdef ENABLE_IVI_SHELL
+ #include "ivi-application-client-protocol.h"
+@@ -71,6 +75,9 @@
+     uint64_t formatModifiers_ARGB8[NVGLDEMO_MAX_DRM_MODIFIERS];
+ #endif
+     struct wl_shell *wlShell;
++#ifdef NVGLDEMO_XDG_SHELL
++    struct xdg_wm_base *xdgWmBase;
++#endif
+ #ifdef ENABLE_IVI_SHELL
+     struct ivi_application *ivi_application;
+     enum ivi_interface_type ivi_type;
+@@ -101,6 +108,10 @@
+     struct wl_egl_window *wlEGLNativeWindow;
+     struct wl_surface *wlSurface;
+     struct wl_shell_surface *wlShellSurface;
++#ifdef NVGLDEMO_XDG_SHELL
++    struct xdg_surface *xdgSurface;
++    struct xdg_toplevel *xdgToplevel;
++#endif
+ #ifdef ENABLE_IVI_SHELL
+     struct ivi_surface *ivi_surface;
+     unsigned int ivi_surfaceId;

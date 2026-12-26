@@ -1,0 +1,401 @@
+drm/tegra: vic: R32 T210 idle clock gating, engine reset and report on nvhost timeout
+
+1. tegra_drm.vic_idle_cg (int 0644, default 0): upstream vic_boot() writes
+   NV_PVIC_MISC_PRI_VIC_CG = 0x00040044 (idle clock gating on, the T124
+   production value) on every chip. L4T R32 writes it only on T124
+   (t12x_vic_gating_registers); the T210 table leaves it at its reset value.
+   0: R32 T210 (do not write); 1: upstream; 2: clear CG_IDLE_CG_EN in the
+   reset value. Applied at each VIC boot. One line logs the reset value and
+   the R32 T210 gating registers (read only). This is a candidate: the stall
+   mechanism is not proven.
+2. tegra_drm.vic_timeout_reset (bool 0644, default Y): R32
+   cdma_timeout_teardown_begin() resets RESOURCE_PER_DEVICE engines
+   (t21_vic_info) before the CPU increments; nvhost-vic jobs now name
+   job->engine_reset (BSP 0120): the vic line, shared released with pd_vic
+   like the ISP line, is pulsed and the firmware booted again, so a stalled
+   job cannot complete on top of the recovery. N: the previous behaviour.
+3. tegra_drm.vic_timeout_diag (bool 0644, default Y): at that point print the
+   falcon state (cpuctl, irqstat, exci, mailboxes, idlestate, debuginfo,
+   dmatrfcmd, itfen), THI interrupt status, PRI_VIC_CG, the VIC and EMC rates
+   and the runtime PM state.
+4. tegra_drm.nvhost_submit_ring (bool 0644, default Y): every nvhost engine
+   records its last 32 submits (CLOCK_BOOTTIME, tgid/comm, syncpoint, end,
+   extra syncpoints, own or shared channel); the VIC timeout prints them with
+   each syncpoint's current value.
+
+No device tree change.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -53,8 +53,11 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/sched.h>
+ #include <linux/sizes.h>
+ #include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/timekeeping.h>
+ #include <linux/uaccess.h>
+ #include <linux/wait.h>
+ 
+@@ -352,6 +355,29 @@ module_param(nvhost_persist_engines, bool, 0644);
+ MODULE_PARM_DESC(nvhost_persist_engines,
+ 		 "Keep VIC/NVENC/NVDEC/NVJPG relocation mappings for the buffer lifetime like VI/ISP (BSP 0135, default Y since 0137)");
+ 
++/*
++ * BSP 0165: the last submits of each engine, printed by an engine's channel
++ * timeout callback (tegra_nvhost_channel_dump_recent()): time, submitter,
++ * channel, syncpoint end value, and that syncpoint's value at the timeout.
++ * N: nothing is recorded.
++ */
++static bool nvhost_submit_ring = true;
++module_param(nvhost_submit_ring, bool, 0644);
++MODULE_PARM_DESC(nvhost_submit_ring,
++		 "Record the last submits of each engine for its channel timeout report (BSP 0165, default Y)");
++
++#define NVHOST_RECENT_SUBMITS	32
++
++struct nvhost_submit_rec {
++	u64 t_ns;			/* CLOCK_BOOTTIME after host1x_job_submit() */
++	u32 syncpt;
++	u32 end;
++	u32 extra;			/* further syncpoints of the job */
++	bool own_channel;		/* not the engine's shared channel (0157) */
++	pid_t tgid;
++	char comm[TASK_COMM_LEN];
++};
++
+ struct nvhost_persist_cache {
+ 	struct mutex lock;		/* list, count, entry creation */
+ 	struct list_head list;
+@@ -404,6 +430,11 @@ struct nvhost_chan_dev {
+ 	bool exclusive;
+ 	struct nvhost_chan_fd *shared_owner;	/* fd bound to @channel */
+ 	bool chan_exhausted;		/* last request failed; reset on a put */
++	/* BSP 0165 recent submits (ring, oldest at recent_next once full). */
++	spinlock_t recent_lock;
++	unsigned int recent_next;
++	unsigned int recent_count;
++	struct nvhost_submit_rec recent[NVHOST_RECENT_SUBMITS];
+ };
+ 
+ struct nvhost_chan_fd {
+@@ -886,6 +917,77 @@ static void nvhost_bo_table_put(struct nvhost_bo_table *t)
+ 
+ /* ---- submit ---------------------------------------------------------------- */
+ 
++static void nvhost_record_submit(struct nvhost_chan_dev *dev, struct host1x_job *job)
++{
++	struct nvhost_submit_rec *r;
++	unsigned long flags;
++
++	spin_lock_irqsave(&dev->recent_lock, flags);
++	r = &dev->recent[dev->recent_next];
++	r->t_ns = ktime_get_boottime_ns();
++	r->syncpt = host1x_syncpt_id(job->syncpt);
++	r->end = job->syncpt_end;
++	r->extra = job->num_extra_syncpts;
++	r->own_channel = job->channel != dev->channel;
++	r->tgid = task_tgid_nr(current);
++	get_task_comm(r->comm, current);
++	dev->recent_next = (dev->recent_next + 1) % NVHOST_RECENT_SUBMITS;
++	if (dev->recent_count < NVHOST_RECENT_SUBMITS)
++		dev->recent_count++;
++	spin_unlock_irqrestore(&dev->recent_lock, flags);
++}
++
++/*
++ * BSP 0165: called from an engine's channel timeout callback (host1x cdma
++ * timeout work, before the CPU increments). Prints the recorded submits,
++ * oldest first, with each syncpoint's current value.
++ */
++void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev)
++{
++	struct nvhost_submit_rec *recs;
++	struct host1x *host1x;
++	unsigned int n, first, i;
++	unsigned long flags;
++	u64 now = ktime_get_boottime_ns();
++
++	if (IS_ERR_OR_NULL(dev) || !dev->client)
++		return;
++	recs = kmalloc_array(NVHOST_RECENT_SUBMITS, sizeof(*recs), GFP_KERNEL);
++	if (!recs)
++		return;
++	spin_lock_irqsave(&dev->recent_lock, flags);
++	n = dev->recent_count;
++	first = (dev->recent_next + NVHOST_RECENT_SUBMITS - n) % NVHOST_RECENT_SUBMITS;
++	for (i = 0; i < n; i++)
++		recs[i] = dev->recent[(first + i) % NVHOST_RECENT_SUBMITS];
++	spin_unlock_irqrestore(&dev->recent_lock, flags);
++
++	host1x = platform_get_drvdata(dev->host1x_pdev);
++	dev_warn(dev->client->dev, "nvhost: %s last %u submits (t_ns now %llu, BSP 0165):\n",
++		 dev->name, n, now);
++	for (i = 0; i < n; i++) {
++		struct host1x_syncpt *sp = host1x_syncpt_get_by_id_noref(host1x, recs[i].syncpt);
++		u32 val = sp ? host1x_syncpt_read(sp) : 0;
++
++		dev_warn(dev->client->dev,
++			 "nvhost: submit t_ns=%llu age_ms=%llu %s channel syncpt %u end %u now %u %s extra %u by %d/%s\n",
++			 recs[i].t_ns, div_u64(now - recs[i].t_ns, NSEC_PER_MSEC),
++			 recs[i].own_channel ? "own" : "shared",
++			 recs[i].syncpt, recs[i].end, val,
++			 !sp ? "?" : (s32)(val - recs[i].end) >= 0 ? "done" : "pending",
++			 recs[i].extra, recs[i].tgid, recs[i].comm);
++	}
++	kfree(recs);
++}
++EXPORT_SYMBOL_GPL(tegra_nvhost_channel_dump_recent);
++
++/* BSP 0165: the EMC rate for an engine's timeout report; 0: no EMC clock. */
++unsigned long tegra_nvhost_channel_emc_rate(struct nvhost_chan_dev *dev)
++{
++	return !IS_ERR_OR_NULL(dev) && dev->emc_clk ? clk_get_rate(dev->emc_clk) : 0;
++}
++EXPORT_SYMBOL_GPL(tegra_nvhost_channel_emc_rate);
++
+ static void nvhost_job_release(struct host1x_job *job)
+ {
+ 	struct device *dev = job->user_data;
+@@ -1256,6 +1358,8 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		dev_warn_ratelimited(dev->client->dev, "nvhost: submit: %d\n", err);
+ 		goto unpin;
+ 	}
++	if (READ_ONCE(nvhost_submit_ring))
++		nvhost_record_submit(dev, job);
+ 
+ 	/*
+ 	 * R32 submit_deliver_fences(): fences[i] is the end value of
+@@ -1905,6 +2009,7 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ 	dev->engine_reset = desc->engine_reset;
+ 	dev->exclusive = desc->exclusive;
+ 	mutex_init(&dev->lock);
++	spin_lock_init(&dev->recent_lock);
+ 	INIT_LIST_HEAD(&dev->fds);
+ 	init_waitqueue_head(&dev->drain_wq);
+ 	mutex_init(&dev->persist.lock);
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -58,6 +58,8 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register(struct host1x_client *clie
+ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvhost_chan_desc *desc);
+ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev);
+ bool tegra_nvhost_trace(void);
++void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev);
++unsigned long tegra_nvhost_channel_emc_rate(struct nvhost_chan_dev *dev);
+ #else
+ static inline struct nvhost_chan_dev *
+ tegra_nvhost_channel_register(struct host1x_client *client, struct host1x_channel *channel,
+@@ -72,6 +74,8 @@ tegra_nvhost_channel_register_ext(const struct tegra_nvhost_chan_desc *desc)
+ }
+ static inline void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev) {}
+ static inline bool tegra_nvhost_trace(void) { return false; }
++static inline void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev) {}
++static inline unsigned long tegra_nvhost_channel_emc_rate(struct nvhost_chan_dev *dev) { return 0; }
+ #endif
+ 
+ /*
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -36,6 +36,10 @@ struct vic {
+ 	struct device *dev;
+ 	struct clk *clk;
+ 	struct reset_control *rst;
++	/* BSP 0165: the vic reset line shared with pd_vic (released). */
++	struct reset_control *rst_timeout;
++	u32 cg_seen;			/* PRI_VIC_CG found by the last logged boot */
++	int cg_mode_seen;
+ 
+ 	bool can_use_context;
+ 
+@@ -56,6 +60,76 @@ static void vic_writel(struct vic *vic, u32 value, unsigned int offset)
+ 	writel(value, vic->regs + offset);
+ }
+ 
++static u32 vic_readl(struct vic *vic, unsigned int offset)
++{
++	return readl(vic->regs + offset);
++}
++
++/*
++ * BSP 0165: NV_PVIC_MISC_PRI_VIC_CG. Upstream writes the T124 production value
++ * (idle clock gating on, 4-cycle idle and wake-up delays) on every boot of
++ * every chip. L4T R32 programs it only on T124 (t12x_vic_gating_ registers);
++ * the T210 table (t21x_vic_gating_registers) leaves it at its reset value.
++ *   0 (default): R32 T210, leave the register at its reset value.
++ *   1: upstream, write the T124 value (the previous behaviour).
++ *   2: clear only CG_IDLE_CG_EN in the reset value.
++ * Applied at each VIC boot (power-up).
++ */
++static int vic_idle_cg;
++module_param(vic_idle_cg, int, 0644);
++MODULE_PARM_DESC(vic_idle_cg, "VIC idle clock gating: 0 R32 T210 reset value (default), 1 upstream T124 value, 2 idle CG off (BSP 0165)");
++
++/*
++ * BSP 0165: R32 cdma_timeout_teardown_begin() resets a RESOURCE_PER_DEVICE
++ * engine (t21_vic_info) before the CPU increments; upstream does not, so a
++ * stalled VIC job completed after recovery and carried syncpoints past their
++ * end values ("syncpt_load failed"). Y: reset VIC and boot its firmware again;
++ * N: the previous behaviour. vic_timeout_diag prints the falcon state, clock
++ * rates and the last submits first.
++ */
++static bool vic_timeout_reset = true;
++module_param(vic_timeout_reset, bool, 0644);
++MODULE_PARM_DESC(vic_timeout_reset, "Reset VIC on an nvhost channel timeout like R32 (BSP 0165, default Y)");
++static bool vic_timeout_diag = true;
++module_param(vic_timeout_diag, bool, 0644);
++MODULE_PARM_DESC(vic_timeout_diag, "Print VIC falcon state, clocks and recent submits on a channel timeout (BSP 0165, default Y)");
++
++#define VIC_THI_INT_STATUS		0x00000078
++#define VIC_THI_SLCG_OVERRIDE_HIGH_A	0x00000088
++#define VIC_THI_SLCG_OVERRIDE_LOW_A	0x0000008c
++#define VIC_THI_CLK_OVERRIDE		0x00000e00
++#define VIC_FALCON_IRQSTAT		0x00001008
++#define VIC_FALCON_MAILBOX0		0x00001040
++#define VIC_FALCON_MAILBOX1		0x00001044
++#define VIC_FALCON_DEBUGINFO		0x00001094
++#define VIC_FALCON_CGCTL		0x000010a0
++#define VIC_FALCON_EXCI			0x000010d0
++#define VIC_FALCON_CG2			0x00001134
++#define VIC_FALCON_CG1_SLCG		0x0000117c
++
++static void vic_setup_cg(struct vic *vic)
++{
++	u32 upstream = CG_IDLE_CG_DLY_CNT(4) | CG_IDLE_CG_EN | CG_WAKEUP_DLY_CNT(4);
++	u32 cg = vic_readl(vic, NV_PVIC_MISC_PRI_VIC_CG);
++	int mode = READ_ONCE(vic_idle_cg);
++
++	if (mode == 1)
++		vic_writel(vic, upstream, NV_PVIC_MISC_PRI_VIC_CG);
++	else if (mode == 2)
++		vic_writel(vic, cg & ~CG_IDLE_CG_EN, NV_PVIC_MISC_PRI_VIC_CG);
++
++	if (cg == vic->cg_seen && mode == vic->cg_mode_seen)
++		return;
++	vic->cg_seen = cg;
++	vic->cg_mode_seen = mode;
++	dev_info(vic->dev,
++		 "PRI_VIC_CG at boot %#x, tegra_drm.vic_idle_cg=%d, now %#x; THI clk/slcg override %#x %#x/%#x, falcon cgctl %#x cg2 %#x cg1_slcg %#x (BSP 0165)\n",
++		 cg, mode, vic_readl(vic, NV_PVIC_MISC_PRI_VIC_CG),
++		 vic_readl(vic, VIC_THI_CLK_OVERRIDE), vic_readl(vic, VIC_THI_SLCG_OVERRIDE_HIGH_A),
++		 vic_readl(vic, VIC_THI_SLCG_OVERRIDE_LOW_A), vic_readl(vic, VIC_FALCON_CGCTL),
++		 vic_readl(vic, VIC_FALCON_CG2), vic_readl(vic, VIC_FALCON_CG1_SLCG));
++}
++
+ #if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
+ /* NVA0B6_VIDEO_COMPOSITOR_SET_APPLICATION_ID (L4T R32 flcn.h) */
+ #define VIC_SET_APPLICATION_ID			0x00000200
+@@ -88,11 +162,8 @@ static int vic_boot(struct vic *vic)
+ 		vic_writel(vic, stream_id, VIC_THI_STREAMID1);
+ 	}
+ 
+-	/* setup clockgating registers */
+-	vic_writel(vic, CG_IDLE_CG_DLY_CNT(4) |
+-			CG_IDLE_CG_EN |
+-			CG_WAKEUP_DLY_CNT(4),
+-		   NV_PVIC_MISC_PRI_VIC_CG);
++	/* setup clockgating registers (BSP 0165: tegra_drm.vic_idle_cg) */
++	vic_setup_cg(vic);
+ 
+ 	err = falcon_boot(&vic->falcon);
+ 	if (err < 0)
+@@ -138,6 +209,53 @@ static int vic_boot(struct vic *vic)
+ 	return 0;
+ }
+ 
++/*
++ * BSP 0165: job->engine_reset of nvhost-vic jobs, called by host1x
++ * cdma_timeout_handler() work (cdma lock held, the channel stopped and torn
++ * down, the timed-out job holding VIC power) before the CPU increments.
++ */
++static void vic_channel_timeout(void *data)
++{
++	struct vic *vic = data;
++	int err;
++
++	if (READ_ONCE(vic_timeout_diag)) {
++		dev_warn(vic->dev,
++			 "channel timeout t_ns=%llu: falcon cpuctl %#x irqstat %#x exci %#x mailbox0 %#x mailbox1 %#x idlestate %#x debuginfo %#x dmatrfcmd %#x itfen %#x; thi int %#x; PRI_VIC_CG %#x (BSP 0165)\n",
++			 ktime_get_boottime_ns(), vic_readl(vic, FALCON_CPUCTL),
++			 vic_readl(vic, VIC_FALCON_IRQSTAT), vic_readl(vic, VIC_FALCON_EXCI),
++			 vic_readl(vic, VIC_FALCON_MAILBOX0), vic_readl(vic, VIC_FALCON_MAILBOX1),
++			 vic_readl(vic, FALCON_IDLESTATE), vic_readl(vic, VIC_FALCON_DEBUGINFO),
++			 vic_readl(vic, FALCON_DMATRFCMD), vic_readl(vic, FALCON_ITFEN),
++			 vic_readl(vic, VIC_THI_INT_STATUS), vic_readl(vic, NV_PVIC_MISC_PRI_VIC_CG));
++		dev_warn(vic->dev, "channel timeout: vic %lu Hz, emc %lu Hz, runtime %s usage %d, tegra_drm.vic_idle_cg=%d (BSP 0165)\n",
++			 clk_get_rate(vic->clk), tegra_nvhost_channel_emc_rate(vic->nvhost),
++			 pm_runtime_active(vic->dev) ? "active" : "suspended",
++			 atomic_read(&vic->dev->power.usage_count), READ_ONCE(vic_idle_cg));
++		tegra_nvhost_channel_dump_recent(vic->nvhost);
++	}
++
++	if (!READ_ONCE(vic_timeout_reset)) {
++		dev_warn(vic->dev, "channel timeout: no engine reset (tegra_drm.vic_timeout_reset=0, BSP 0165)\n");
++		return;
++	}
++	if (!vic->rst_timeout) {
++		dev_warn(vic->dev, "channel timeout: no reset line, no engine reset (BSP 0165)\n");
++		return;
++	}
++	err = reset_control_acquire(vic->rst_timeout);
++	if (!err) {
++		err = reset_control_reset(vic->rst_timeout);
++		reset_control_release(vic->rst_timeout);
++	}
++	if (!err) {
++		usleep_range(10, 20);
++		err = vic_boot(vic);
++	}
++	dev_warn(vic->dev, "engine reset after channel timeout: %d, falcon cpuctl %#x (BSP 0165)\n",
++		 err, vic_readl(vic, FALCON_CPUCTL));
++}
++
+ static int vic_init(struct host1x_client *client)
+ {
+ 	struct tegra_drm_client *drm = host1x_to_drm_client(client);
+@@ -168,8 +286,21 @@ static int vic_init(struct host1x_client *client)
+ 	if (err < 0)
+ 		goto free_syncpt;
+ 
+-	vic->nvhost = tegra_nvhost_channel_register(client, vic->channel, vic->clk,
+-						    HOST1X_CLASS_VIC, "vic");
++	{
++		struct tegra_nvhost_chan_desc desc = {
++			.client = client,
++			.channel = vic->channel,
++			.clk = vic->clk,
++			.engine_class = HOST1X_CLASS_VIC,
++			.engine = "vic",
++			.drm = true,
++			.power_data = vic,
++			/* BSP 0165: timeout report and R32 engine reset. */
++			.engine_reset = vic_channel_timeout,
++		};
++
++		vic->nvhost = tegra_nvhost_channel_register_ext(&desc);
++	}
+ 	if (IS_ERR(vic->nvhost)) {
+ 		dev_warn(vic->dev, "no /dev/nvhost-vic: %ld\n", PTR_ERR(vic->nvhost));
+ 		vic->nvhost = NULL;
+@@ -528,7 +659,20 @@ static int vic_probe(struct platform_device *pdev)
+ 			dev_err(&pdev->dev, "failed to get reset\n");
+ 			return PTR_ERR(vic->rst);
+ 		}
++		vic->rst_timeout = vic->rst;	/* never acquired: exclusive already */
++	} else {
++		/* BSP 0165: shared with pd_vic like the ISP line (BSP 0120). */
++		vic->rst_timeout = devm_reset_control_get_optional_exclusive_released(dev, "vic");
++		if (IS_ERR(vic->rst_timeout)) {
++			err = PTR_ERR(vic->rst_timeout);
++			if (err == -EPROBE_DEFER)
++				return err;
++			dev_warn(dev, "no reset (%d), no VIC reset on channel timeout\n", err);
++			vic->rst_timeout = NULL;
++		}
+ 	}
++	vic->cg_seen = ~0u;
++	vic->cg_mode_seen = -1;
+ 
+ 	vic->falcon.dev = dev;
+ 	vic->falcon.regs = vic->regs;

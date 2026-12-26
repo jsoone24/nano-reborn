@@ -1,0 +1,191 @@
+drm/tegra: vic: flush the VIC memory client around the timeout reset
+
+Why: BSP 0165 pulses the CAR reset of VIC (reset_control_reset) from the
+host1x timeout work while VIC is stalled with queued jobs, i.e. possibly
+with memory requests in flight. The R32 timeout path does the same
+(host1x_cdma.c -> nvhost_module_reset -> do_module_reset_locked ->
+reset_control_reset, t21_vic_info has no .reset), so R32 itself has no flush
+in the timeout path. R32 does flush around every T210 partition reset in the
+powergate code (kernel-4.9 drivers/platform/tegra/powergate/powergate-t21x.c):
+- __tegra1xx_powergate(): tegra210_pg_mc_flush (tegra_mc_flush: set the client
+  bit in MC_CLIENT_HOTRESET_CTRL, wait for it in HOTRESET_STAT, ~1 s timeout),
+  then powergate_partition_assert_reset.
+- __tegra1xx_unpowergate(): deassert the reset, then
+  tegra210_pg_mc_flush_done (clear the CTRL bit).
+MC_CLIENT_VIC is 18 there; upstream tegra210_mc_resets has
+TEGRA210_MC_RESET(VIC, 0x200, 0x204, 18), the same registers, reachable as
+<&mc TEGRA210_MC_RESET_VIC> (mc has #reset-cells = <1>). Upstream pd_vic
+and the vic node carry only <&tegra_car 178>, so nothing on 7.2.8 flushes
+the VIC client (pd_venc does carry <&mc TEGRA210_MC_RESET_VI>, and host1x
+<&mc TEGRA210_MC_RESET_HC>).
+
+Change:
+1. tegra210.dtsi vic node: resets = <&tegra_car 178>, <&mc
+   TEGRA210_MC_RESET_VIC>; reset-names = "vic", "mc". pd_vic is not changed,
+   so powergating is unchanged (DTB hashes change).
+2. vic.c, with a pm_domain: get "mc" exclusive-released and optional.
+   tegra_drm.vic_timeout_mc_flush (bool 0644, default Y): acquire mc + vic;
+   reset_control_assert(mc) (upstream tegra_mc_hotreset_assert: block client
+   DMA, wait for idle, 500 x 10-100 us); udelay 10; assert vic; udelay 10;
+   deassert vic; udelay 10; deassert mc (unblock = R32 flush_done); release;
+   vic_boot. If the drain fails (the upstream budget is 500 x 10-100 us, about
+   5-50 ms; R32 waits about 1 s and resets anyway), the block is lifted and
+   VIC is not reset (no CAR reset with requests in flight); that timeout then
+   behaves as with vic_timeout_reset=0. An acquire failure of either reset is
+   logged ("acquire of the mc/vic reset failed") and reported as the 0165
+   "engine reset after channel timeout" result (the drain failure is a flag,
+   not -EBUSY, which reset_control_acquire also returns). N: the 0165
+   sequence.
+3. Latent 0165 defect, fixed here: without a pm_domain vic->rst_timeout is
+   vic->rst (a normal exclusive control) and 0165's acquire/release would
+   leave it released, so later runtime-PM assert/deassert fail -EPERM. Not
+   reachable with the Nano DT (vic has power-domains = <&pd_vic>).
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210.dtsi
++++ b/arch/arm64/boot/dts/nvidia/tegra210.dtsi
+@@ -248,8 +248,9 @@
+ 			interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
+ 			clocks = <&tegra_car TEGRA210_CLK_VIC03>;
+ 			clock-names = "vic";
+-			resets = <&tegra_car 178>;
+-			reset-names = "vic";
++			/* BSP 0167: MC client hot reset for the timeout reset */
++			resets = <&tegra_car 178>, <&mc TEGRA210_MC_RESET_VIC>;
++			reset-names = "vic", "mc";
+ 
+ 			iommus = <&mc TEGRA_SWGROUP_VIC>;
+ 			power-domains = <&pd_vic>;
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -38,6 +38,8 @@ struct vic {
+ 	struct reset_control *rst;
+ 	/* BSP 0165: the vic reset line shared with pd_vic (released). */
+ 	struct reset_control *rst_timeout;
++	/* BSP 0167: MC hot reset of the VIC client (released); NULL: none */
++	struct reset_control *rst_mc;
+ 	u32 cg_seen;			/* PRI_VIC_CG found by the last logged boot */
+ 	int cg_mode_seen;
+ 
+@@ -90,6 +92,22 @@ MODULE_PARM_DESC(vic_idle_cg, "VIC idle clock gating: 0 R32 T210 reset value (de
+ static bool vic_timeout_reset = true;
+ module_param(vic_timeout_reset, bool, 0644);
+ MODULE_PARM_DESC(vic_timeout_reset, "Reset VIC on an nvhost channel timeout like R32 (BSP 0165, default Y)");
++/*
++ * BSP 0167: R32 never resets a T210 partition while its memory client can
++ * still have requests in flight. powergate-t21x.c __tegra1xx_powergate()
++ * flushes the client (tegra_mc_flush: MC_CLIENT_HOTRESET_CTRL bit set, wait
++ * for the HOTRESET_STAT bit) before asserting the partition reset, and
++ * __tegra1xx_unpowergate() deasserts the reset before tegra_mc_flush_done.
++ * The 0165 timeout reset (like the R32 timeout path, nvhost_module_reset ->
++ * reset_control_reset) pulses the CAR reset of an engine that is stalled
++ * with jobs queued, i.e. possibly with outstanding MC requests. Y: block and
++ * drain the VIC client through the MC hot reset (upstream
++ * tegra_mc_hotreset_assert, the same registers as tegra_mc_flush) around the
++ * CAR reset; if the drain fails the engine is left unreset. N: 0165.
++ */
++static bool vic_timeout_mc_flush = true;
++module_param(vic_timeout_mc_flush, bool, 0644);
++MODULE_PARM_DESC(vic_timeout_mc_flush, "Flush the VIC memory client around the timeout reset like the R32 powergate sequence (BSP 0167, default Y)");
+ static bool vic_timeout_diag = true;
+ module_param(vic_timeout_diag, bool, 0644);
+ MODULE_PARM_DESC(vic_timeout_diag, "Print VIC falcon state, clocks and recent submits on a channel timeout (BSP 0165, default Y)");
+@@ -214,9 +232,56 @@ static int vic_boot(struct vic *vic)
+  * cdma_timeout_handler() work (cdma lock held, the channel stopped and torn
+  * down, the timed-out job holding VIC power) before the CPU increments.
+  */
++/*
++ * BSP 0167: R32 order: flush (block, drain), assert engine reset, deassert,
++ * flush done (unblock). Sets *undrained and resets nothing when the client
++ * does not drain (MC printed "failed to flush VIC DMA"); an acquire failure
++ * is logged and returned, and the caller logs it as the reset result.
++ */
++static int vic_reset_mc_flushed(struct vic *vic, bool *undrained)
++{
++	int err, err2;
++
++	*undrained = false;
++	err = reset_control_acquire(vic->rst_mc);
++	if (err) {
++		dev_warn(vic->dev, "channel timeout: acquire of the mc reset failed: %d (BSP 0167)\n", err);
++		return err;
++	}
++	err = reset_control_acquire(vic->rst_timeout);
++	if (err) {
++		dev_warn(vic->dev, "channel timeout: acquire of the vic reset failed: %d (BSP 0167)\n", err);
++		goto release_mc;
++	}
++
++	err = reset_control_assert(vic->rst_mc);
++	if (err) {
++		dev_warn(vic->dev, "channel timeout: MC flush of vic failed: %d, no engine reset (BSP 0167)\n",
++			 err);
++		reset_control_deassert(vic->rst_mc);
++		*undrained = true;
++		goto release;
++	}
++	udelay(10);
++	err = reset_control_assert(vic->rst_timeout);
++	udelay(10);
++	err2 = reset_control_deassert(vic->rst_timeout);
++	udelay(10);
++	err = err ?: err2;
++	err2 = reset_control_deassert(vic->rst_mc);
++	err = err ?: err2;
++	dev_warn(vic->dev, "channel timeout: MC flush, engine reset, flush done: %d (BSP 0167)\n", err);
++release:
++	reset_control_release(vic->rst_timeout);
++release_mc:
++	reset_control_release(vic->rst_mc);
++	return err;
++}
++
+ static void vic_channel_timeout(void *data)
+ {
+ 	struct vic *vic = data;
++	bool undrained;
+ 	int err;
+ 
+ 	if (READ_ONCE(vic_timeout_diag)) {
+@@ -243,10 +308,21 @@ static void vic_channel_timeout(void *data)
+ 		dev_warn(vic->dev, "channel timeout: no reset line, no engine reset (BSP 0165)\n");
+ 		return;
+ 	}
+-	err = reset_control_acquire(vic->rst_timeout);
+-	if (!err) {
++	if (vic->rst_mc && READ_ONCE(vic_timeout_mc_flush)) {
++		err = vic_reset_mc_flushed(vic, &undrained);
++		if (undrained)
++			return;
++	} else if (vic->rst_timeout == vic->rst) {
++		/* BSP 0167: no pm_domain: vic->rst is a normal exclusive
++		 * control; releasing it (0165) would leave runtime PM unable to
++		 * assert/deassert it (-EPERM). Not reached with the Nano DT. */
+ 		err = reset_control_reset(vic->rst_timeout);
+-		reset_control_release(vic->rst_timeout);
++	} else {
++		err = reset_control_acquire(vic->rst_timeout);
++		if (!err) {
++			err = reset_control_reset(vic->rst_timeout);
++			reset_control_release(vic->rst_timeout);
++		}
+ 	}
+ 	if (!err) {
+ 		usleep_range(10, 20);
+@@ -670,6 +746,17 @@ static int vic_probe(struct platform_device *pdev)
+ 			dev_warn(dev, "no reset (%d), no VIC reset on channel timeout\n", err);
+ 			vic->rst_timeout = NULL;
+ 		}
++		/* BSP 0167: optional; absent on a DT without the "mc" reset. */
++		if (vic->rst_timeout) {
++			vic->rst_mc = devm_reset_control_get_optional_exclusive_released(dev, "mc");
++			if (IS_ERR(vic->rst_mc)) {
++				err = PTR_ERR(vic->rst_mc);
++				if (err == -EPROBE_DEFER)
++					return err;
++				dev_warn(dev, "no MC reset (%d), timeout reset without MC flush\n", err);
++				vic->rst_mc = NULL;
++			}
++		}
+ 	}
+ 	vic->cg_seen = ~0u;
+ 	vic->cg_mode_seen = -1;

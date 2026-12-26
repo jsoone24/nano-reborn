@@ -1,0 +1,48 @@
+ASoC: tegra: pcm: make the 500 ms period wait a module parameter (stock R32 used 10 s)
+
+Upstream tegra_pcm_open() forces substream->wait_time = 500 ms. Stock L4T R32
+(tegra_pcm_alt, 4.9) leaves it 0, so the 4.9 ALSA core waits 10 s for a period
+before -EIO. ADMAIF -> XBAR -> ADMAIF (and SFC/MVC/AMX/ADX) routes have no
+I2S/DMIC clock and are paced only by the peer DMA, so a capture started before
+its playback peer returns -EIO after 500 ms on 7.2.8 where stock waits.
+
+snd_soc_tegra_pcm.wait_time_ms (0644, read at each PCM open):
+  500 (default) = upstream behaviour, unchanged; 10000 = stock R32;
+  0 = current ALSA core default (1.1 x buffer time, at least 100 ms).
+Inert by default.
+
+--- a/sound/soc/tegra/tegra_pcm.c
++++ b/sound/soc/tegra/tegra_pcm.c
+@@ -24,6 +24,21 @@
+ #include <sound/dmaengine_pcm.h>
+ #include "tegra_pcm.h"
+ 
++/*
++ * Capture/playback wait for the next period before the ALSA core returns
++ * -EIO ("DMA or IRQ trouble").  Upstream forces 500 ms here.  Stock L4T R32
++ * (tegra_pcm_alt on 4.9) never set substream->wait_time, so it used the 4.9
++ * core default of 10 s.  Routes that have no I2S/DMIC clock behind them
++ * (ADMAIF -> XBAR -> ADMAIF, or through SFC/MVC/AMX/ADX) are paced only by
++ * the peer DMA: a capture started before its playback peer then hits the
++ * 500 ms limit while stock waits.  0 selects the current ALSA core default
++ * (1.1 x buffer time, at least 100 ms).  Read at each PCM open.
++ */
++static unsigned int wait_time_ms = 500;
++module_param(wait_time_ms, uint, 0644);
++MODULE_PARM_DESC(wait_time_ms,
++		 "PCM period wait before -EIO in ms (default 500 = upstream, 10000 = stock R32, 0 = ALSA core default)");
++
+ static const struct snd_pcm_hardware tegra_pcm_hardware = {
+ 	.info			= SNDRV_PCM_INFO_MMAP |
+ 				  SNDRV_PCM_INFO_MMAP_VALID |
+@@ -117,8 +132,8 @@
+ 		return ret;
+ 	}
+ 
+-	/* Set wait time to 500ms by default */
+-	substream->wait_time = 500;
++	/* Set wait time to 500ms by default (wait_time_ms) */
++	substream->wait_time = READ_ONCE(wait_time_ms);
+ 
+ 	return 0;
+ }

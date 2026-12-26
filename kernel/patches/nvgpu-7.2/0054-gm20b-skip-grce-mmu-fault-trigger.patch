@@ -1,0 +1,142 @@
+nvgpu: do not write NV_PFIFO_TRIGGER_MMU_FAULT for the GM20B GR copy engine.
+
+Cause (from the nvgpu source):
+- engine 1 is the GR copy engine (ENGINE_GRCE_GK20A). GM20B top device info
+  gives it no MMU fault id, so gk20a_fifo_init_engine_info() assigns 0x1b
+  (fifo_gk20a.c "if (!fault_id && engine_enum == ENGINE_GRCE_GK20A) fault_id =
+  0x1b").
+- gk20a_fifo_teardown_ch_tsg() -> gm20b_fifo_trigger_mmu_fault() writes
+  fifo_trigger_mmu_fault_r(0x1b) = 0x2a30 + 0x1b*4 = 0x2a9c with
+  fifo_trigger_mmu_fault_enable_f(1) = 0x100. No MMU engine of GM20B has this
+  id, so no MMU fault follows and the loop waits the full GR idle timeout (3
+  s) before "mmu fault timeout".
+- gk20a_fifo_handle_mmu_fault_locked() is then called with the precomputed
+  mask (BIT(0x1b)) as a FAKE fault: it resets the engine and aborts the TSG,
+  so recovery does not depend on the trigger. Its decoded fields are read from
+  fifo_intr_mmu_fault_{inst,lo,hi,info}_r(0x1b) = 0x29b0..0x29bc, outside any
+  real fault slot, so the printed fault details mean nothing.
+- The upstream release loop also clears fifo_trigger_mmu_fault_r(engine_id)
+  (engine index, not MMU id): for engine 1 it writes 0 to 0x2a34.
+
+Change (gm20b/fifo_gm20b.c, os/linux/module.c):
+- new gm20b_fifo_trigger_mmu_fault_skip_grce(): GRCE engines are left out of
+  the trigger, every other engine is triggered by its MMU id; when no register
+  was written the wait is skipped; the release loop clears exactly the MMU-id
+  registers that were written. Runtime toggle:
+  /sys/module/nvgpu/parameters/gm20b_grce_skip_mmu_trigger (bool, 0644,
+  default 1 = new behaviour; 0 = previous code path unchanged). With 1 a GRCE
+  hang is recovered without that 3 s wait.
+
+--- a/drivers/gpu/nvgpu/gm20b/fifo_gm20b.c
++++ b/drivers/gpu/nvgpu/gm20b/fifo_gm20b.c
+@@ -85,6 +85,83 @@ static inline u32 gm20b_engine_id_to_mmu_id(struct gk20a *g, u32 engine_id)
+ 	return fault_id;
+ }
+ 
++/*
++ * Nvgpu 0054: GM20B has no NV_PFIFO_TRIGGER_MMU_FAULT register for the GR copy
++ * engine's MMU fault id (GRCE has no fault id in top device info and is given
++ * 0x1b in gk20a_fifo_init_engine_info). The write to 0x2a30 + 0x1b * 4 = 0x2a9c
++ * ends in "PRI timeout: ADR 0x00002a9c WRITE DATA 0x00000100", no MMU fault is
++ * raised and the wait below runs into "mmu fault timeout" after the GR idle
++ * timeout. Recovery then proceeds through the (fake) MMU fault path, which
++ * resets the engine and aborts the TSG without the trigger. With
++ * gm20b_grce_skip_mmu_trigger=1, GRCE engines are left out of the trigger and
++ * the wait is skipped when no engine was triggered; the release loop then
++ * clears exactly the registers that were written. 0 = previous behaviour.
++ */
++bool nvgpu_gm20b_grce_skip_mmu_trigger = true;
++
++static void gm20b_fifo_trigger_mmu_fault_skip_grce(struct gk20a *g,
++		unsigned long engine_ids)
++{
++	unsigned long delay = GR_IDLE_CHECK_DEFAULT;
++	unsigned long engine_id;
++	unsigned long mmu_ids = 0;
++	unsigned long mmu_id;
++	int ret = -EBUSY;
++	struct nvgpu_timeout timeout;
++
++	for_each_set_bit(engine_id, &engine_ids, 32) {
++		struct fifo_engine_info_gk20a *info;
++		u32 id;
++
++		if (!gk20a_fifo_is_valid_engine_id(g, engine_id)) {
++			nvgpu_err(g, "faulting unknown engine %ld", engine_id);
++			continue;
++		}
++		info = gk20a_fifo_get_engine_info(g, engine_id);
++		if (info != NULL && info->engine_enum == ENGINE_GRCE_GK20A) {
++			nvgpu_log_info(g, "no mmu fault trigger for grce engine %ld (fault id 0x%x)",
++				       engine_id, info->fault_id);
++			continue;
++		}
++		id = gm20b_engine_id_to_mmu_id(g, engine_id);
++		if (id != (u32)~0 && id < 32U) {
++			mmu_ids |= BIT(id);
++		}
++	}
++	if (mmu_ids == 0UL) {
++		return;
++	}
++
++	for_each_set_bit(mmu_id, &mmu_ids, 32) {
++		gk20a_writel(g, fifo_trigger_mmu_fault_r(mmu_id),
++			     fifo_trigger_mmu_fault_enable_f(1));
++	}
++
++	nvgpu_timeout_init(g, &timeout, gk20a_get_gr_idle_timeout(g),
++			   NVGPU_TIMER_CPU_TIMER);
++
++	/* Wait for MMU fault to trigger */
++	do {
++		if (gk20a_readl(g, fifo_intr_0_r()) &
++				fifo_intr_0_mmu_fault_pending_f()) {
++			ret = 0;
++			break;
++		}
++
++		nvgpu_usleep_range(delay, delay * 2);
++		delay = min_t(u32, delay << 1, GR_IDLE_CHECK_MAX);
++	} while (!nvgpu_timeout_expired(&timeout));
++
++	if (ret) {
++		nvgpu_err(g, "mmu fault timeout");
++	}
++
++	/* release exactly the triggers written above */
++	for_each_set_bit(mmu_id, &mmu_ids, 32) {
++		gk20a_writel(g, fifo_trigger_mmu_fault_r(mmu_id), 0);
++	}
++}
++
+ void gm20b_fifo_trigger_mmu_fault(struct gk20a *g,
+ 		unsigned long engine_ids)
+ {
+@@ -93,6 +170,11 @@ void gm20b_fifo_trigger_mmu_fault(struct gk20a *g,
+ 	int ret = -EBUSY;
+ 	struct nvgpu_timeout timeout;
+ 
++	if (nvgpu_gm20b_grce_skip_mmu_trigger) {
++		gm20b_fifo_trigger_mmu_fault_skip_grce(g, engine_ids);
++		return;
++	}
++
+ 	/* trigger faults for all bad engines */
+ 	for_each_set_bit(engine_id, &engine_ids, 32) {
+ 		if (!gk20a_fifo_is_valid_engine_id(g, engine_id)) {
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -1661,6 +1661,12 @@ static void __exit gk20a_exit(void)
+ 	class_unregister(&nvgpu_class);
+ }
+ 
++/* Nvgpu 0054: see gm20b/fifo_gm20b.c gm20b_fifo_trigger_mmu_fault_skip_grce() */
++extern bool nvgpu_gm20b_grce_skip_mmu_trigger;
++module_param_named(gm20b_grce_skip_mmu_trigger, nvgpu_gm20b_grce_skip_mmu_trigger, bool, 0644);
++MODULE_PARM_DESC(gm20b_grce_skip_mmu_trigger,
++	"Do not write NV_PFIFO_TRIGGER_MMU_FAULT for the GR copy engine (no register for fault id 0x1b on GM20B; 0 = previous behaviour)");
++
+ MODULE_LICENSE("GPL v2");
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+ /* dma-buf importer/exporter symbols live in the DMA_BUF namespace. */

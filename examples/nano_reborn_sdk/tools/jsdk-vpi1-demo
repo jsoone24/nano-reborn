@@ -1,0 +1,100 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+"""Nano Reborn SDK kit: two demos of VPI 1.2 on the desktop.
+
+  jsdk-vpi1-demo stereo    depth from a stereo video: near things are red, far things blue
+  jsdk-vpi1-demo remap     a video through a lens whose strength changes
+
+VPI 1.2 computes on the GPU in its own process with the R32 driver (jsdk-vpi1-run). This program reads the video and
+shows the input and the result side by side. Close the window or press Esc to stop. --frames N stops after N frames.
+The videos are those of NVIDIA's package vpi1-demos."""
+import os
+import subprocess
+import sys
+import time
+
+KIT = '/opt/nano-reborn/sdk-kit/'
+VIDEO = {'stereo': 'seasidetown6_stereopair.mp4', 'remap': 'dog.mp4'}
+WORKER = KIT + 'vpi1-r32/bin/jsdk_vpi1_demo'
+
+
+def main(argv):
+    frames = 0
+    if len(argv) == 3 and argv[1] == '--frames' and argv[2].isdigit():
+        frames, argv = int(argv[2]), argv[:1]
+    if len(argv) != 1 or argv[0] not in VIDEO:
+        print(__doc__.split('\n\n')[1], file=sys.stderr)
+        return 64
+    what, video = argv[0], KIT + 'vpi1-r32/share/demos/' + VIDEO[argv[0]]
+    for f in (WORKER, video):
+        if not os.path.exists(f):
+            print('jsdk-vpi1-demo: %s is not installed; run: sudo nano-reborn-sdk install' % f, file=sys.stderr)
+            return 69
+    if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        print('jsdk-vpi1-demo: start it on the desktop; it opens a window', file=sys.stderr)
+        return 69
+    import cv2
+    import numpy as np
+    cap = cv2.VideoCapture(video)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25
+    size = (640, 480) if what == 'stereo' else (640, 360)
+    w, h = size
+    title = 'VPI 1.2: ' + ('stereo disparity' if what == 'stereo' else 'remap')
+    vpi = subprocess.Popen([KIT + 'bin/jsdk-vpi1-run', WORKER, what, str(w), str(h)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    n, seen, start = 0, False, time.monotonic()
+    try:
+        while not frames or n < frames:
+            ok, img = cap.read()
+            if not ok:
+                if not cap.set(cv2.CAP_PROP_POS_FRAMES, 0):
+                    break
+                ok, img = cap.read()
+                if not ok:
+                    break
+            if what == 'stereo':
+                half = img.shape[1] // 2
+                left, right = (cv2.resize(p, size) for p in (img[:, :half], img[:, half:]))
+                data = b''.join(cv2.cvtColor(p, cv2.COLOR_BGR2GRAY).tobytes() for p in (left, right))
+            else:
+                left = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+                data = b''.join(p.tobytes() for p in cv2.split(left))
+            vpi.stdin.write(data)
+            vpi.stdin.flush()
+            want = w * h * (1 if what == 'stereo' else 3)
+            out = vpi.stdout.read(want)
+            if len(out) != want:
+                break
+            out = np.frombuffer(out, np.uint8).reshape((-1, h, w))
+            out = cv2.applyColorMap(out[0], cv2.COLORMAP_JET) if what == 'stereo' else cv2.merge(list(out))
+            cv2.imshow(title, np.hstack((left, out)))
+            n += 1
+            wait = start + n / fps - time.monotonic()
+            if wait < -1:       # too slow for the video: do not try to catch up
+                start -= wait
+            key = cv2.waitKey(max(1, int(wait * 1000)))
+            shown = cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) >= 1     # not yet at the first frames
+            if key == 27 or seen and not shown:
+                break
+            seen = seen or shown
+    except BrokenPipeError:
+        pass
+    except KeyboardInterrupt:
+        return 130
+    ended = vpi.poll()
+    try:
+        vpi.stdin.close()
+    except BrokenPipeError:
+        pass
+    vpi.stdout.close()
+    rc = vpi.wait()
+    if ended is not None or not n:
+        print('jsdk-vpi1-demo: VPI ended with exit code %d' % rc, file=sys.stderr)
+        return rc if rc > 0 else 1
+    if frames:
+        print('%d frames, %.1f per second' % (n, n / (time.monotonic() - start)))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

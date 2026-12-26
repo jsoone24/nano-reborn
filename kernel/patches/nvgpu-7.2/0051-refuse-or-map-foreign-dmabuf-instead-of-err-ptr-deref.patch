@@ -1,0 +1,187 @@
+nvgpu: do not dereference the ERR_PTR(-ENOSYS) that dma_buf_get_drvdata()
+(dmabuf-7.2/0001) returns for exporters without L4T drvdata hooks; optionally
+map such buffers.
+
+Defect (from the nvgpu source): gk20a_dmabuf_alloc_drvdata() returns 0 for
+ERR_PTR priv (likely(priv)), then gk20a_mm_pin() passes WARN_ON(!priv) and
+runs nvgpu_mutex_acquire(&priv->lock) on ERR_PTR(-38): a kernel Oops reachable
+by any process that can open the GPU and a non-nvmap dma-buf (tegra-drm
+dumb/GEM, V4L2, udmabuf) through NVGPU_AS_IOCTL_MAP_BUFFER_EX (nvmap FROM_FD
+duplicates foreign fds).
+
+Change:
+ - foreign exporter + foreign_dmabuf=0 (default): map request fails with
+   -EOPNOTSUPP before any dereference (the fix; no behaviour change for nvmap
+   buffers).
+ - foreign_dmabuf=1: gk20a_mm_pin attaches/maps per request
+   (dma_buf_map_attachment_unlocked) and gk20a_mm_unpin releases exactly that
+   attachment; no comptags/buffer state (incompressible kinds only);
+   nvgpu_vm_find_mapping undoes this request's own pin via
+   nvgpu_os_buffer.sgt. Runtime toggle:
+   /sys/module/nvgpu/parameters/foreign_dmabuf (bool, 0644), sampled per map
+   request; unpin/pin are toggle-independent.
+
+--- a/drivers/gpu/nvgpu/include/nvgpu/linux/vm.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/linux/vm.h
+@@ -43,6 +43,8 @@ struct nvgpu_os_buffer {
+ 	struct dma_buf *dmabuf;
+ 	struct dma_buf_attachment *attachment;
+ 	struct device *dev;
++	/* The sg_table returned by this request's gk20a_mm_pin(). */
++	struct sg_table *sgt;
+ };
+ 
+ struct nvgpu_mapped_buf_priv {
+--- a/drivers/gpu/nvgpu/os/linux/comptags.c
++++ b/drivers/gpu/nvgpu/os/linux/comptags.c
+@@ -32,7 +32,7 @@ void gk20a_get_comptags(struct nvgpu_os_buffer *buf,
+ 	if (!comptags)
+ 		return;
+ 
+-	if (!priv) {
++	if (IS_ERR_OR_NULL(priv)) {
+ 		memset(comptags, 0, sizeof(*comptags));
+ 		return;
+ 	}
+@@ -54,7 +54,7 @@ int gk20a_alloc_or_get_comptags(struct gk20a *g,
+ 	unsigned int ctag_granularity;
+ 	u32 lines;
+ 
+-	if (!priv)
++	if (IS_ERR_OR_NULL(priv))
+ 		return -ENOSYS;
+ 
+ 	nvgpu_mutex_acquire(&priv->lock);
+@@ -114,7 +114,7 @@ bool gk20a_comptags_start_clear(struct nvgpu_os_buffer *buf)
+ 							     buf->dev);
+ 	bool clear_started = false;
+ 
+-	if (priv) {
++	if (!IS_ERR_OR_NULL(priv)) {
+ 		nvgpu_mutex_acquire(&priv->lock);
+ 
+ 		clear_started = priv->comptags.needs_clear;
+@@ -131,7 +131,7 @@ void gk20a_comptags_finish_clear(struct nvgpu_os_buffer *buf,
+ {
+ 	struct gk20a_dmabuf_priv *priv = dma_buf_get_drvdata(buf->dmabuf,
+ 							     buf->dev);
+-	if (priv) {
++	if (!IS_ERR_OR_NULL(priv)) {
+ 		if (clear_successful)
+ 			priv->comptags.needs_clear = false;
+ 
+--- a/drivers/gpu/nvgpu/os/linux/dmabuf.c
++++ b/drivers/gpu/nvgpu/os/linux/dmabuf.c
+@@ -16,6 +16,7 @@
+ 
+ #include <linux/device.h>
+ #include <linux/dma-buf.h>
++#include <linux/moduleparam.h>
+ #include <linux/scatterlist.h>
+ 
+ #include <nvgpu/comptags.h>
+@@ -31,6 +32,21 @@
+ #include "os_linux.h"
+ #include "dmabuf_vidmem.h"
+ 
++/*
++ * Dma-bufs whose exporter has no L4T drvdata hooks (tegra-drm GEM,
++ * V4L2/videobuf2, udmabuf, ...) make dma_buf_get_drvdata() return
++ * ERR_PTR(-ENOSYS). The R32 code treated any non-NULL value as a valid
++ * gk20a_dmabuf_priv and dereferenced it (kernel Oops in gk20a_mm_pin). Such
++ * buffers are now always refused cleanly; with foreign_dmabuf=1 they are mapped
++ * instead, with a per-pin attachment owned by the mapping and no comptags or
++ * buffer state (incompressible kinds only). Runtime toggle:
++ * /sys/module/nvgpu/parameters/foreign_dmabuf (0 = refuse, 1 = map). The value
++ * is sampled once per GPU map request.
++ */
++static bool nvgpu_foreign_dmabuf;
++module_param_named(foreign_dmabuf, nvgpu_foreign_dmabuf, bool, 0644);
++MODULE_PARM_DESC(foreign_dmabuf, "Map dma-bufs from exporters without drvdata support (0 = refuse with -EOPNOTSUPP)");
++
+ static void gk20a_mm_delete_priv(void *_priv)
+ {
+ 	struct gk20a_buffer_state *s, *s_tmp;
+@@ -90,6 +106,22 @@ struct sg_table *gk20a_mm_pin(struct device *dev, struct dma_buf *dmabuf,
+ 	struct gk20a_dmabuf_priv *priv;
+ 
+ 	priv = dma_buf_get_drvdata(dmabuf, dev);
++	if (IS_ERR(priv)) {
++		/* Foreign exporter: the mapping owns this attachment. */
++		struct dma_buf_attachment *attach;
++		struct sg_table *sgt;
++
++		attach = dma_buf_attach(dmabuf, dev);
++		if (IS_ERR(attach))
++			return ERR_CAST(attach);
++		sgt = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
++		if (IS_ERR(sgt)) {
++			dma_buf_detach(dmabuf, attach);
++			return sgt;
++		}
++		*attachment = attach;
++		return sgt;
++	}
+ 	if (WARN_ON(!priv))
+ 		return ERR_PTR(-EINVAL);
+ 
+@@ -124,7 +156,15 @@ void gk20a_mm_unpin(struct device *dev, struct dma_buf *dmabuf,
+ 	struct gk20a_dmabuf_priv *priv = dma_buf_get_drvdata(dmabuf, dev);
+ 	dma_addr_t dma_addr;
+ 
+-	if (IS_ERR(priv) || !priv)
++	if (IS_ERR(priv)) {
++		/* Foreign exporter: release the mapping-owned attachment. */
++		if (!IS_ERR_OR_NULL(attachment) && !IS_ERR_OR_NULL(sgt)) {
++			dma_buf_unmap_attachment_unlocked(attachment, sgt, DMA_BIDIRECTIONAL);
++			dma_buf_detach(dmabuf, attachment);
++		}
++		return;
++	}
++	if (!priv)
+ 		return;
+ 
+ 	nvgpu_mutex_acquire(&priv->lock);
+@@ -147,6 +187,8 @@ int gk20a_dmabuf_alloc_drvdata(struct dma_buf *dmabuf, struct device *dev)
+ 	struct gk20a_dmabuf_priv *priv;
+ 
+ 	priv = dma_buf_get_drvdata(dmabuf, dev);
++	if (IS_ERR(priv))
++		return READ_ONCE(nvgpu_foreign_dmabuf) ? 0 : -EOPNOTSUPP;
+ 	if (likely(priv))
+ 		return 0;
+ 
+@@ -190,6 +232,8 @@ int gk20a_dmabuf_get_state(struct dma_buf *dmabuf, struct gk20a *g,
+ 		return err;
+ 
+ 	priv = dma_buf_get_drvdata(dmabuf, dev);
++	if (IS_ERR(priv))
++		return -EOPNOTSUPP; /* No per-buffer state for foreign exporters */
+ 	if (WARN_ON(!priv))
+ 		return -ENOSYS;
+ 
+--- a/drivers/gpu/nvgpu/os/linux/vm.c
++++ b/drivers/gpu/nvgpu/os/linux/vm.c
+@@ -156,8 +156,13 @@ struct nvgpu_mapped_buf *nvgpu_vm_find_mapping(struct vm_gk20a *vm,
+ 	 * If we find the mapping here then that means we have mapped it already
+ 	 * and the prior pin and get must be undone.
+ 	 */
++	/*
++	 * A foreign-exporter pin owns its own attachment and sg_table, so undo
++	 * exactly this request's pin. For drvdata exporters both pointers are
++	 * the shared priv->sgt.
++	 */
+ 	gk20a_mm_unpin(os_buf->dev, os_buf->dmabuf, os_buf->attachment,
+-		       mapped_buffer->os_priv.sgt);
++		       os_buf->sgt ? os_buf->sgt : mapped_buffer->os_priv.sgt);
+ 	dma_buf_put(os_buf->dmabuf);
+ 
+ 	nvgpu_log(g, gpu_dbg_map,
+@@ -208,6 +213,7 @@ int nvgpu_vm_map_linux(struct vm_gk20a *vm,
+ 	os_buf.dmabuf = dmabuf;
+ 	os_buf.attachment = attachment;
+ 	os_buf.dev = dev;
++	os_buf.sgt = sgt;
+ 
+ 	if (gk20a_dmabuf_aperture(g, dmabuf) == APERTURE_INVALID) {
+ 		err = -EINVAL;

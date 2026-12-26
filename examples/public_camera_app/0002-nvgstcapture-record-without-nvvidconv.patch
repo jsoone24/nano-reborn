@@ -1,0 +1,63 @@
+--- a/nvgst_sample_apps/nvgstcapture-1.0/nvgstcapture.c
++++ b/nvgst_sample_apps/nvgstcapture-1.0/nvgstcapture.c
+@@ -1627,18 +1627,18 @@
+       break;
+   }
+ 
+-  g_object_set (*vencoder, "control-rate", app->encset.controlrate, NULL);
+-  if (app->encset.enabletwopassCBR)
+-    g_object_set (*vencoder, "EnableTwopassCBR", app->encset.enabletwopassCBR, NULL);
+-  g_print ("Encoder control-rate = %u\n", app->encset.controlrate);
+-  g_print ("Encoder EnableTwopassCBR = %d\n", app->encset.enabletwopassCBR);
+-
+   if (!(*vencoder)) {
+     app->return_value = -1;
+     NVGST_ERROR_MESSAGE ("Can't Create video encoder element\n");
+     return FALSE;
+   }
+ 
++  g_object_set (*vencoder, "control-rate", app->encset.controlrate, NULL);
++  if (app->encset.enabletwopassCBR)
++    g_object_set (*vencoder, "EnableTwopassCBR", app->encset.enabletwopassCBR, NULL);
++  g_print ("Encoder control-rate = %u\n", app->encset.controlrate);
++  g_print ("Encoder EnableTwopassCBR = %d\n", app->encset.enabletwopassCBR);
++
+   return TRUE;
+ }
+ 
+@@ -2796,6 +2796,10 @@
+   /* Create image encode chain elements */
+   app->ele.img_enc_conv = gst_element_factory_make (NVGST_DEFAULT_IMAGE_ENC_CONVERTER, NULL);
+   if (!app->ele.img_enc_conv) {
++    /* Without NVIDIA's converter the encoder gets normal memory. */
++    app->ele.img_enc_conv = gst_element_factory_make (NVGST_DEFAULT_VIDEO_CONVERTER, NULL);
++  }
++  if (!app->ele.img_enc_conv) {
+     NVGST_ERROR_MESSAGE ("nvvidconv element could not be created for image encode.\n");
+     goto fail;
+   }
+@@ -3136,6 +3140,13 @@
+   if (app->cam_src != NV_CAM_SRC_CSI)
+   {
+     app->ele.vid_enc_conv = gst_element_factory_make ("nvvidconv", "nvvidconv");
++    if (app->ele.vid_enc_conv) {
++      feature = gst_caps_features_new ("memory:NVMM", NULL);
++    } else {
++      /* Without NVIDIA's converter the encoder gets normal memory. */
++      app->ele.vid_enc_conv =
++          gst_element_factory_make (NVGST_DEFAULT_VIDEO_CONVERTER, NULL);
++    }
+     if (!app->ele.vid_enc_conv) {
+     NVGST_ERROR_MESSAGE ("nvvidconv element could not be created.\n");
+     goto fail;
+@@ -3145,8 +3156,8 @@
+     caps =
+       gst_caps_new_simple ("video/x-raw","format", G_TYPE_STRING, "NV12", NULL);
+ 
+-    feature = gst_caps_features_new ("memory:NVMM", NULL);
+-    gst_caps_set_features (caps, 0, feature);
++    if (feature)
++      gst_caps_set_features (caps, 0, feature);
+ 
+     g_object_set (G_OBJECT (app->ele.vid_enc_cap_filter), "caps", caps, NULL);
+     gst_caps_unref (caps);

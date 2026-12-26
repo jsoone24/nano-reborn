@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Jetson-IO add-on: Microchip MCP251x CAN controllers. One MCP2515 on SPI1 (pins
+ * 19, 21, 23, 24; interrupt pin 31) and one on SPI2 (pins 37, 22, 13, 18; interrupt
+ * pin 32), as in the R32.7.6 overlay. The controller nodes take the place of the
+ * spidev nodes of chip select 0.
+ *
+ * The interrupt output of the chip is active low and stays low until the driver has
+ * read the cause (binding microchip,mcp2510), so the line is level triggered.
+ *
+ * Copyright (c) 2019-2021 NVIDIA CORPORATION. All rights reserved.
+ * Copyright (c) 2026 Nano Reborn contributors
+ */
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/tegra-gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/pinctrl/pinctrl-tegra.h>
+
+/ {
+	overlay-name = "MCP251x CAN Controller";
+	jetson-header-name = "Jetson 40pin Header";
+	compatible = "nvidia,p3450-0000";
+};
+
+&{/} {
+	/* crystal on the CAN board; README-40pin-header.txt says how to set another value */
+	can_clock: clock-mcp251x {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <20000000>;
+		clock-accuracy = <100>;
+		clock-output-names = "mcp251x-osc";
+	};
+};
+
+&{/spi@7000d400} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	spi@0 {
+		compatible = "microchip,mcp2515";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		clocks = <&can_clock>;
+		interrupt-parent = <&gpio>;
+		interrupts = <TEGRA_GPIO(Z, 0) IRQ_TYPE_LEVEL_LOW>;	/* pin 31 */
+	};
+};
+
+&{/spi@7000d600} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	spi@0 {
+		compatible = "microchip,mcp2515";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		clocks = <&can_clock>;
+		interrupt-parent = <&gpio>;
+		interrupts = <TEGRA_GPIO(V, 0) IRQ_TYPE_LEVEL_LOW>;	/* pin 32 */
+	};
+};
+
+#define SPI_PIN(num, group, func, updown)			\
+	hdr40-pin##num {					\
+		nvidia,pins = group;				\
+		nvidia,function = func;				\
+		nvidia,pull = <updown>;				\
+		nvidia,tristate = <TEGRA_PIN_DISABLE>;		\
+		nvidia,enable-input = <TEGRA_PIN_ENABLE>;	\
+	}
+
+&pinmux {
+	pinctrl-names = "default";
+	pinctrl-0 = <&jetson_io_pinmux>;
+
+	jetson_io_pinmux: exp-header-pinmux {
+		SPI_PIN(19, "spi1_mosi_pc0", "spi1", TEGRA_PIN_PULL_DOWN);
+		SPI_PIN(21, "spi1_miso_pc1", "spi1", TEGRA_PIN_PULL_DOWN);
+		SPI_PIN(23, "spi1_sck_pc2", "spi1", TEGRA_PIN_PULL_DOWN);
+		SPI_PIN(24, "spi1_cs0_pc3", "spi1", TEGRA_PIN_PULL_UP);
+		SPI_PIN(26, "spi1_cs1_pc4", "spi1", TEGRA_PIN_PULL_UP);
+		SPI_PIN(37, "spi2_mosi_pb4", "spi2", TEGRA_PIN_PULL_DOWN);
+		SPI_PIN(22, "spi2_miso_pb5", "spi2", TEGRA_PIN_PULL_DOWN);
+		SPI_PIN(13, "spi2_sck_pb6", "spi2", TEGRA_PIN_PULL_DOWN);
+		SPI_PIN(18, "spi2_cs0_pb7", "spi2", TEGRA_PIN_PULL_UP);
+		SPI_PIN(16, "spi2_cs1_pdd0", "spi2", TEGRA_PIN_PULL_UP);
+	};
+};

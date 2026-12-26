@@ -1,0 +1,29 @@
+arm64: tegra: p3450 nvgpu: over-current alarm 3 as in the stock device tree
+
+Values: tegra210-porg-p3448-common.dtsi of the public R32.7.6 kernel sources,
+which has this node for every module revision. The driver of Linux 7.2.8 already
+handles it; the device tree binding documents oc1 only.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -734,3 +734,20 @@
+ 		};
+ 	};
+ };
++
++/*
++ * Over-current alarm 3 of SOC_THERM, as in the stock device tree
++ * (tegra210-porg-p3448-common.dtsi): the hardware slows the CPU and GPU down and
++ * the kernel counts the alarm (interrupt "soctherm_edp").
++ */
++&{/thermal-sensor@700e2000/throttle-cfgs} {
++	oc3 {
++		nvidia,priority = <40>;
++		nvidia,polarity-active-low;
++		nvidia,count-threshold = <15>;
++		nvidia,alarm-filter = <5100000>;
++		nvidia,throttle-period-us = <0>;
++		nvidia,cpu-throt-percent = <75>;
++		nvidia,gpu-throt-level = <TEGRA_SOCTHERM_THROT_LEVEL_MED>;
++	};
++};

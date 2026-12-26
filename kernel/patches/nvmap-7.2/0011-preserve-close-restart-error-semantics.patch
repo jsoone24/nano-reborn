@@ -1,0 +1,41 @@
+--- a/nvmap_ioctl.c
++++ b/nvmap_ioctl.c
+@@ -39,6 +39,7 @@
+ #include "nvmap_ioctl.h"
+ #include "nvmap_priv.h"
+ #include "nvmap-usercopy.h"
++#include "nvmap-close.h"
+ #include "nvmap_heap.h"
+ 
+ 
+@@ -459,7 +460,7 @@
+ 		return 0;
+ 
+ 	nvmap_free_handle_fd(client, arg);
+-	return sys_close(arg);
++	return nvmap_close_fd(arg);
+ }
+ 
+ static ssize_t rw_handle(struct nvmap_client *client, struct nvmap_handle *h,
+--- /dev/null
++++ b/nvmap-close.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_CLOSE_H
++#define NVMAP_CLOSE_H
++#include <linux/errno.h>
++#include <linux/fdtable.h>
++
++/* Preserve L4T sys_close error semantics after the descriptor is consumed.
++ * A restarted ioctl could otherwise close a newly reused descriptor number.
++ */
++static inline int nvmap_close_fd(unsigned int fd)
++{
++	int result = close_fd(fd);
++
++	if (result == -ERESTARTSYS || result == -ERESTARTNOINTR ||
++	    result == -ERESTARTNOHAND || result == -ERESTART_RESTARTBLOCK)
++		return -EINTR;
++	return result;
++}
++#endif

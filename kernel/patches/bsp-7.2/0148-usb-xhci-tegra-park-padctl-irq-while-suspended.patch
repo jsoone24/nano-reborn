@@ -1,0 +1,97 @@
+usb: xhci-tegra: park the padctl IRQ while suspended (s2idle USB-wake resume hang)
+
+A USB wake event can hang the resume:
+
+- The padctl interrupt is level. Its USB2/USB3 wake events latch in
+  XUSB_PADCTL_ELPG_PROGRAM_0 and are cleared (write 1) only by
+  tegra_xusb_exit_elpg() -> padctl disable_phy_wake in tegra_xusb_resume(),
+  i.e. in the normal resume phase. xhci-tegra suspends early, so it resumes
+  late, after max77620 (4-003c).
+- resume_device_irqs() at the end of the noirq phase re-enables the padctl
+  IRQ. It fires at once; tegra_xusb_padctl_irq() sees tegra->suspended and
+  returns IRQ_HANDLED without clearing anything. The ONESHOT line is unmasked,
+  fires again, sets IRQTF_RUNTHREAD, and irq_thread() loops without ever
+  sleeping (irq_wait_for_interrupt() returns at once).
+- The thread is SCHED_FIFO 50 and pinned to the IRQ's effective affinity
+  (CPU0; all SPIs land on CPU0 here). The i2c-tegra handler is also a threaded
+  ONESHOT FIFO-50 thread on CPU0, so it never runs.
+- The first I2C transfer after the wake is max77620_i2c_resume's ONOFFCNFG2
+  (WK_EN0) write on 7000d000. tegra_i2c_wait_completion() times out, then
+  disable_irq(i2c irq) -> synchronize_irq() waits in wait_event() for
+  threads_active to drop, which never happens. No timeout, no message, the
+  watchdog resets the board.
+- L4T R32 avoids this twice: its xhci-tegra exits ELPG in resume_noirq
+  (tegra_xhci_resume_noirq), before resume_device_irqs(), and its i2c-tegra
+  uses a hard IRQ handler.
+
+Fix: when the padctl IRQ arrives while the controller is system-suspended,
+disable it (disable_irq_nosync from its own thread is safe; ONESHOT keeps
+the line masked) and remember that; tegra_xusb_resume() re-enables it
+after exit_elpg has cleared the wake events. If the event arrives while
+suspending and the device may wake the system, pm_system_wakeup() makes
+the suspend abort instead of losing the wake. Runtime (non-suspended)
+handling is unchanged. On an exit_elpg error the line stays parked (no
+storm); the next successful resume unparks it.
+
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -27,6 +27,7 @@
+ #include <linux/reset.h>
+ #include <linux/slab.h>
+ #include <linux/string_choices.h>
++#include <linux/suspend.h>
+ #include <linux/usb/otg.h>
+ #include <linux/usb/phy.h>
+ #include <linux/usb/role.h>
+@@ -365,6 +366,8 @@ struct tegra_xusb {
+ 	u8 lp0_utmi_pad_mask;
+ 	int num_wakes;
+ 	int num_wakes_armed;
++	/* BSP 0148: padctl IRQ disabled by its handler while suspended */
++	bool padctl_irq_parked;
+ };
+ 
+ static struct hc_driver __read_mostly tegra_xhci_hc_driver;
+@@ -1323,7 +1326,29 @@ static irqreturn_t tegra_xusb_padctl_irq(int irq, void *data)
+ 	mutex_lock(&tegra->lock);
+ 
+ 	if (tegra->suspended) {
++		/*
++		 * BSP 0148. The padctl interrupt is level and stays asserted
++		 * until tegra_xusb_exit_elpg() clears the latched USB2/USB3
++		 * wake events in tegra_xusb_resume(). That runs late in the
++		 * resume phase, after the interrupt was re-enabled by
++		 * resume_device_irqs(). Returning IRQ_HANDLED here would make
++		 * this ONESHOT thread (SCHED_FIFO, pinned to the interrupt's
++		 * CPU) re-run forever without sleeping, and starve every other
++		 * threaded handler on that CPU: the first I2C transfer after a
++		 * USB s2idle wake (max77620_i2c_resume) then blocks for good in
++		 * disable_irq() of the i2c-tegra IRQ. Park the line instead;
++		 * tegra_xusb_resume() re-enables it once the events are clear.
++		 */
++		if (!tegra->padctl_irq_parked) {
++			tegra->padctl_irq_parked = true;
++			disable_irq_nosync(irq);
++		}
+ 		mutex_unlock(&tegra->lock);
++
++		/* a wake event while suspending must abort, not get lost */
++		if (device_may_wakeup(tegra->dev))
++			pm_system_wakeup();
++
+ 		return IRQ_HANDLED;
+ 	}
+ 
+@@ -2586,6 +2611,12 @@ static __maybe_unused int tegra_xusb_resume(struct device *dev)
+ 			dev_err(dev, "failed to disable padctl wakes\n");
+ 	}
+ 	tegra->suspended = false;
++
++	/* BSP 0148: the wake events are clear now, unpark the padctl IRQ */
++	if (tegra->padctl_irq_parked) {
++		tegra->padctl_irq_parked = false;
++		enable_irq(tegra->padctl_irq);
++	}
+ 	mutex_unlock(&tegra->lock);
+ 
+ 	pm_runtime_set_active(dev);

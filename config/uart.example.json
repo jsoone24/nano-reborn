@@ -1,0 +1,8 @@
+{
+  "port": "REPLACE_WITH_CONFIRMED_DEV_SERIAL_BY_ID_PATH",
+  "baud": null,
+  "board": "REPLACE_WITH_MODULE_AND_CARRIER_REVISION",
+  "settings_reference": "REPLACE_WITH_VERIFIED_PINOUT_VOLTAGE_AND_8N1_REFERENCE",
+  "wiring_confirmed": false,
+  "control_lines_disconnected": false
+}

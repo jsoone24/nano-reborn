@@ -1,0 +1,1212 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+"""nano-reborn-sdk: install NVIDIA's GPU software (CUDA, cuDNN, TensorRT, VPI and the rest) on Nano Reborn.
+
+NVIDIA's GPU libraries are not part of the Nano Reborn image. Their licences let you download and use them, but they
+are yours to accept: this tool shows each licence, asks you to accept it (Enter or "y"), downloads the files from NVIDIA,
+checks every file against the size and SHA-256 in the lock, and installs them without changes, except for a few text files
+where a path must fit this system ("remove" also undoes these changes).
+
+  nano-reborn-sdk status              what is installed, and what an install would need (space, files)
+  nano-reborn-sdk install [--from DIR] [--all] [--component NAME ...]
+  nano-reborn-sdk verify              check installed files against the lock
+  nano-reborn-sdk remove              remove everything this tool installed
+
+--from DIR   take the files from DIR (a USB stick, for example) instead of downloading. Same checks.
+--all        unpack whole archives (headers and static libraries too); needs more space.
+--component  only this part (its name from "status"); a part marked "only with --component" needs this.
+
+Nothing runs at boot. Nothing is unpacked or installed before you accept the licence that covers it.
+"""
+import argparse
+from html.parser import HTMLParser
+import collections
+import errno
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+LOCK = Path(os.environ.get('NANO_REBORN_SDK_LOCK', '/usr/share/nano-reborn/sdk-lock.json'))
+ROOT = Path(os.environ.get('NANO_REBORN_SDK_ROOT', '/'))        # test hook: install into another tree
+STATE_DIR = ROOT / 'var/lib/nano-reborn/sdk'
+QUARANTINE = ROOT / 'var/cache/nano-reborn-sdk/quarantine'
+MARKER = ROOT / 'etc/nano-reborn/sdk-installed'
+LDCONF = ROOT / 'etc/ld.so.conf.d/01-nano-reborn-sdk.conf'
+CDI_SPEC = ROOT / 'etc/cdi/nano-reborn.json'      # written by jsdk-cdi-gen; names files of the SDK
+LDCONF_D = ROOT / 'etc/ld.so.conf.d'      # the R36 graphics conf: 00-nano-reborn-gfx-r36.conf (desktop) or nano-reborn-gfx-r36.conf
+MARGIN = 1 << 30
+SDK_PREFIX = '/opt/nano-reborn/sdk'
+UA = 'nano-reborn-sdk/1'
+
+
+class Stop(Exception):
+    pass
+
+
+class InTheWay(Stop):
+    """A file of the image or of another tool is where a file of the SDK belongs; the download is good."""
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def sha_file(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+class _Main(HTMLParser):
+    """Text of the first element matching pred, without script/style/nav."""
+    VOID = {'br', 'img', 'hr', 'meta', 'link', 'input', 'col', 'area', 'base', 'wbr', 'source'}
+
+    def __init__(self, pred):
+        super().__init__(convert_charrefs=True)
+        self.pred, self.depth, self.on, self.done, self.buf, self.skip = pred, 0, False, False, [], 0
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in self.VOID:
+            return
+        if self.on:
+            self.depth += 1
+            if tag in ('script', 'style', 'nav'):
+                self.skip += 1
+        elif not self.done and self.pred(tag, a):
+            self.on, self.depth = True, 1
+
+    def handle_endtag(self, tag):
+        if tag in self.VOID:
+            return
+        if self.on:
+            if tag in ('script', 'style', 'nav') and self.skip:
+                self.skip -= 1
+            self.depth -= 1
+            if self.depth == 0:
+                self.on, self.done = False, True
+
+    def handle_data(self, d):
+        if self.on and not self.skip:
+            self.buf.append(d)
+
+
+_MAIN = [lambda t, a: a.get('itemprop') == 'articleBody',
+         lambda t, a: t == 'div' and 'contents' in (a.get('class') or '').split(),
+         lambda t, a: t == 'article',
+         lambda t, a: t == 'main' or a.get('role') == 'main',
+         lambda t, a: t == 'body']
+
+
+def is_html(raw):
+    head = raw[:2000].lstrip().lower()
+    return head.startswith(b'<') and (b'<html' in head or b'<!doctype' in head)
+
+
+def norm_text(raw):
+    """The text a licence hash is taken over. HTML: the page's main content element (articleBody, doxygen contents,
+    article, main, body: the first with more than 2000 characters), script/style/nav dropped. Then, for HTML and
+    plain text alike, whitespace runs collapsed to one space. The licence hashes in the
+    lock use the same rule."""
+    if is_html(raw):
+        t = raw.decode('utf-8', 'replace')
+        for pred in _MAIN:
+            m = _Main(pred)
+            m.feed(t)
+            txt = re.sub(r'\s+', ' ', ' '.join(m.buf)).strip()
+            if len(txt) > 2000:
+                return txt
+        return ''
+    return re.sub(r'\s+', ' ', raw.decode('utf-8', 'replace')).strip()
+
+
+def norm_sha(raw):
+    return hashlib.sha256(norm_text(raw).encode()).hexdigest()
+
+
+def accepted_norms(st):
+    """Normalised hashes of every licence text the user has accepted (this run or before)."""
+    return {x['norm_sha256'] for x in st['licences'] if x.get('accepted') and x.get('norm_sha256')}
+
+
+def gfx_dirs():
+    """Directories of the image's R36 graphics loader conf (its name differs between desktop and headless images)."""
+    out = []
+    for c in sorted(LDCONF_D.glob('*gfx-r36.conf')):
+        out += [l.split('#', 1)[0].strip() for l in c.read_text().splitlines() if l.split('#', 1)[0].strip()]
+    return out
+
+
+def load_lock():
+    lock = json.loads(LOCK.read_text())
+    if lock.get('schema') != 'nano-reborn-sdk-lock-v1':
+        raise Stop(f'{LOCK}: unknown lock schema')
+    return lock
+
+
+def state():
+    p = STATE_DIR / 'state.json'
+    return json.loads(p.read_text()) if p.exists() else {'components': {}, 'licences': []}
+
+
+def save_state(st):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_DIR / 'state.json.tmp'
+    write_synced(tmp, (json.dumps(st, indent=1, sort_keys=True) + '\n').encode())
+    if ROOT == Path('/'):
+        os.sync()           # the files this state names reach the card before the state does
+    tmp.replace(STATE_DIR / 'state.json')
+    fd = os.open(STATE_DIR, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+_run_lock = None
+
+
+def one_run():
+    """Only one install or remove at a time; the lock goes with the process."""
+    global _run_lock
+    if _run_lock is None:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        fd = os.open(STATE_DIR, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise Stop('another install or remove is running')
+        _run_lock = fd
+
+
+def write_synced(p, data):
+    with open(p, 'wb') as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+MIN_CLOCK = 1796083200          # 2026-12-01T00:00Z: the images are built after this, so an earlier clock is unset
+CLOCK_WAIT = 180                # seconds to wait for time sync before the first download
+
+
+def clock_ok(now=None, synced=None):
+    """The Nano has no RTC: until systemd-timesyncd syncs, the clock can be years behind and every HTTPS certificate
+    check fails. True when the clock is past MIN_CLOCK, or timedatectl reports NTPSynchronized=yes."""
+    now = time.time() if now is None else now
+    if synced is None:
+        try:
+            synced = subprocess.run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'], capture_output=True,
+                                    text=True, timeout=10).stdout.strip() == 'yes'
+        except (OSError, subprocess.SubprocessError):
+            synced = False
+    return synced or now >= MIN_CLOCK
+
+
+def wait_for_clock(wait=CLOCK_WAIT, sleep=time.sleep):
+    """Before any download: wait up to `wait` seconds for a usable clock, then stop with what to do."""
+    t0 = time.monotonic()
+    told = False
+    while not clock_ok():
+        if time.monotonic() - t0 >= wait:
+            raise Stop('the system clock is not set yet (this board has no battery-backed clock), so the secure '
+                       'downloads would fail. Connect to the network, wait until "timedatectl" shows "System clock '
+                       'synchronized: yes", then run the install again. Nothing was downloaded or installed.')
+        if not told:
+            say('Waiting for the clock to be set from the network (up to %d s)...' % wait)
+            told = True
+        sleep(5)
+
+
+def urlopen_retry(req, timeout=120, tries=4, sleep=time.sleep):
+    """urlopen with retries on network errors (slow or flaky links); HTTP 4xx is not retried."""
+    for i in range(tries):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or i == tries - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+            if i == tries - 1:
+                raise
+        say('  network error, retrying in %d s' % (10 * (i + 1)))
+        sleep(10 * (i + 1))
+
+
+def fetch(url, dst, size, sha, src_dir=None):
+    """Download (or copy from src_dir) into dst; size and sha256 must match the lock."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    name = url.rsplit('/', 1)[-1]
+    if dst.is_file() and dst.stat().st_size == size and sha_file(dst) == sha:
+        say(f'  {name}: already downloaded')
+        return
+    if src_dir:
+        cand = [p for p in Path(src_dir).rglob(name) if p.is_file()]
+        cand = [p for p in cand if p.stat().st_size == size] or cand
+        if not cand:
+            raise Stop(f'{name}: not found under {src_dir}')
+        # two files can have the same name and size: the licence texts of two Jetson Linux releases do
+        shutil.copyfile(next((p for p in cand if len(cand) > 1 and sha_file(p) == sha), cand[0]), dst)
+    else:
+        if not url.startswith('https://'):
+            raise Stop(f'{url}: only https URLs are used')
+        req = urllib.request.Request(url, headers={'User-Agent': UA})
+        for i in range(4):
+            with urlopen_retry(req) as r, open(dst, 'wb') as f:
+                got = 0
+                while got <= size:                      # a file that is too long is not read to its end
+                    try:
+                        b = r.read(1 << 20)
+                    except (OSError, http.client.HTTPException):
+                        break
+                    if not b:
+                        break
+                    f.write(b)
+                    got += len(b)
+                    if sys.stdout.isatty():
+                        print(f'\r  {name}: {got >> 20}/{size >> 20} MiB', end='', flush=True)
+                if sys.stdout.isatty():
+                    print()
+            if got >= size or i == 3:
+                break
+            say(f'  {name}: the connection ended after {got} of {size} bytes, trying again in {10 * (i + 1)} s')
+            time.sleep(10 * (i + 1))
+    if dst.stat().st_size != size or sha_file(dst) != sha:
+        dst.unlink()
+        raise Stop(f'{name}: size or SHA-256 does not match the lock; nothing from this file is installed')
+
+
+def fetch_page(url, dst, src_dir=None, limit=4 << 20):
+    """A licence page (HTML), unpinned bytes; the caller checks its normalised text."""
+    if src_dir:
+        name = re.sub(r'[^A-Za-z0-9._-]', '_', url.split('://', 1)[-1])
+        cand = list(Path(src_dir).rglob(name))
+        if not cand:
+            raise Stop(f'licence page {url} not found under {src_dir} (expected file name {name})')
+        shutil.copyfile(cand[0], dst)
+        return
+    if not url.startswith('https://'):
+        raise Stop(f'{url}: only https URLs are used')
+    req = urllib.request.Request(url, headers={'User-Agent': UA})
+    with urlopen_retry(req) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise Stop(f'{url}: page larger than {limit} bytes')
+    dst.write_bytes(data)
+
+
+def pager(text):
+    pg = shutil.which('less') or shutil.which('more')
+    if pg and sys.stdin.isatty() and sys.stdout.isatty():
+        with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False) as f:
+            f.write(text)
+        try:
+            subprocess.run([pg, f.name])
+        finally:
+            os.unlink(f.name)
+    else:
+        say(text)
+
+
+# Enter (the default) or y/yes/accept accepts, after the full text was shown; n or any other
+# answer skips. No answer at all (end of input: no terminal, a script, an empty pipe) never accepts, and no flag or
+# variable answers for the user.
+ACCEPT_ANSWERS = ('', 'y', 'yes', 'accept')
+
+
+def ask_accept(title, text, note=None, question=None):
+    say('')
+    say('=' * 72)
+    say(title)
+    if note:
+        say(note)
+    say('=' * 72)
+    pager(text)
+    say('')
+    say(question or f'Accept {title}? Enter or "y" accepts; "n" skips what it covers.')
+    try:
+        ans = input('[Y/n] > ').strip()
+    except EOFError:
+        return None      # no answer: nothing is accepted, and nothing is refused
+    return ans.lower() in ACCEPT_ANSWERS
+
+
+def licence_text_pre(lic, src_dir, work):
+    """The text shown before download: a pinned file or page, or a small carrier archive member."""
+    pre = lic.get('pre')
+    if not pre:
+        return None
+    dst = work / ('pre-' + lic['id'])
+    if pre.get('sha256'):
+        fetch(pre['url'], dst, pre['size'], pre['sha256'], src_dir)
+    else:
+        # documentation pages are rebuilt from time to time: only their normalised text is pinned
+        fetch_page(pre['url'], dst, src_dir)
+    if pre.get('member'):
+        raw = extract_member(dst, pre['member'])
+    else:
+        raw = dst.read_bytes()
+    text = norm_text(raw)
+    if pre.get('text_sha256') and hashlib.sha256(text.encode()).hexdigest() != pre['text_sha256']:
+        raise Stop(f'licence text for {lic["title"]} changed since the lock was made; stopping')
+    if not pre.get('text_sha256') and not pre.get('sha256'):
+        raise Stop(f'{lic["title"]}: the lock pins neither the file nor its text')
+    # plain text keeps its line breaks for reading; HTML pages are shown as normalised text
+    return text if is_html(raw) else raw.decode('utf-8', 'replace')
+
+
+def extract_member(archive, member):
+    with open(archive, 'rb') as f:
+        head = f.read(8)
+    if head == b'!<arch>\n':
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(['dpkg-deb', '--fsys-tarfile', str(archive)], check=True,
+                           stdout=open(Path(d) / 'data.tar', 'wb'))
+            with tarfile.open(Path(d) / 'data.tar') as t:
+                for m in t:
+                    if m.name.lstrip('./') == member.lstrip('./'):
+                        return t.extractfile(m).read()
+    else:
+        with tarfile.open(archive) as t:
+            for m in t:
+                if m.name.lstrip('./') == member.lstrip('./'):
+                    return t.extractfile(m).read()
+    raise Stop(f'{archive.name}: licence member {member} not found')
+
+
+LICENCE_NAME = re.compile(r'(^|/)(LICENSE|LICENCE|EULA|[^/]*_EULA)(\.txt|\.md)?$|(^|/)usr/share/doc/[^/]+/copyright$', re.I)
+
+
+def find_licence_texts(archive, kind):
+    """Licence-like members of an archive, for archives whose lock entry pins none: [(member, bytes)]."""
+    out = []
+    tf, proc = _stream(archive, kind)
+    with tf:
+        for m in tf:
+            n = m.name[2:] if m.name.startswith('./') else m.name
+            if m.isfile() and m.size < (1 << 20) and LICENCE_NAME.search(n):
+                out.append((n, tf.extractfile(m).read()))
+    if proc:
+        proc.wait()
+    return out
+
+
+def unpack(archive, kind, dest, members=None):
+    """Unpack the archive unchanged under dest; members (list of archive paths) limits what is placed."""
+    dest.mkdir(parents=True, exist_ok=True)
+    placed = []
+    if kind == 'deb':
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(['dpkg-deb', '--fsys-tarfile', str(archive)], check=True,
+                           stdout=open(Path(d) / 'data.tar', 'wb'))
+            placed = _untar(Path(d) / 'data.tar', dest, members)
+    elif kind in ('tar.xz', 'tar.gz', 'tar.bz2', 'tar'):
+        placed = _untar(archive, dest, members)
+    elif kind == 'whl':
+        wh = dest / 'wheels'
+        wh.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive, wh / archive.name)
+        placed = [str((wh / archive.name).relative_to(dest))]
+    else:
+        raise Stop(f'unknown archive kind {kind}')
+    return placed
+
+
+def _untar(path, dest, members):
+    want = {m.lstrip('./') for m in members} if members is not None else None
+    placed = []
+    with tarfile.open(path) as t:
+        for m in t:
+            name = m.name.lstrip('./')
+            if not name or (want is not None and name not in want):
+                continue
+            if m.isdev():
+                continue
+            t.extract(m, dest, filter='data')
+            if not m.isdir():
+                placed.append(name)
+    if want is not None:
+        missing = want - set(placed)
+        if missing:
+            raise Stop(f'{path.name}: {len(missing)} locked members missing, e.g. {sorted(missing)[:3]}')
+    return placed
+
+
+def _stream(archive, kind):
+    """(tar stream, process) over the files of a .deb or tar archive, without unpacking it to disk."""
+    if kind == 'deb':
+        proc = subprocess.Popen(['dpkg-deb', '--fsys-tarfile', str(archive)], stdout=subprocess.PIPE)
+        return tarfile.open(fileobj=proc.stdout, mode='r|'), proc
+    return tarfile.open(archive, mode='r|*'), None
+
+
+def fat16_file(image, name):
+    """The bytes of a file in the root folder of a FAT16 volume, by its 8.3 name (upper case)."""
+    base, _, ext = name.partition('.')
+    want = base.ljust(8).encode('ascii') + ext.ljust(3).encode('ascii')
+    with open(image, 'rb') as f:
+        d = f.read(32 << 20)
+    try:
+        sector, per_cluster, reserved, fats, roots = struct.unpack_from('<HBHBH', d, 11)
+        fat = reserved * sector
+        root = fat + fats * struct.unpack_from('<H', d, 22)[0] * sector
+        data, cluster = root + roots * 32, per_cluster * sector
+        for off in range(root, data, 32):
+            if d[off] == 0:
+                break
+            if d[off:off + 11] != want or d[off + 11] & 0x18:       # a label, a folder or a part of a long name
+                continue
+            n, size = struct.unpack_from('<HI', d, off + 26)
+            out = b''
+            while len(out) < size:
+                if not 2 <= n < 0xfff0:
+                    raise ValueError
+                out += d[data + (n - 2) * cluster:data + (n - 1) * cluster] or bytes(size)
+                n = struct.unpack_from('<H', d, fat + 2 * n)[0]
+            return out[:size]
+    except (struct.error, ValueError, IndexError):
+        raise Stop(f'{name}: the FAT16 image that holds it cannot be read')
+    raise Stop(f'{name}: not in the FAT16 image')
+
+
+def place_files(archive, kind, entries, created):
+    """Write each locked file (matched by sha256, member name as a hint) to its path, unchanged. Never replaces a
+    file that exists; records every file and directory it creates in `created` so remove can undo exactly that."""
+    want = collections.defaultdict(list)
+    for e in entries:
+        want[e['fat16']['image_sha256'] if 'fat16' in e else e['sha256']].append(e)
+    for e in entries:
+        p = ROOT / e['path'].lstrip('/')
+        if p.exists() or p.is_symlink():
+            raise InTheWay(f'{e["path"]} exists; refusing to replace a file the image or another tool put there')
+    done = set()
+    # members stream through a file on disk, never whole into memory (the board has 4 GB, and cuDNN's static library
+    # alone is over 1 GB, so reading a member whole can run out of memory). Every file member is hashed;
+    # the size in the lock is not used to choose a member.
+    QUARANTINE.mkdir(parents=True, exist_ok=True)
+    buf = QUARANTINE / '.member'
+    tf, proc = _stream(archive, kind)
+    try:
+        with tf:
+            for m in tf:
+                if not m.isfile():
+                    continue
+                h = hashlib.sha256()
+                with tf.extractfile(m) as src, open(buf, 'wb') as dst:
+                    for chunk in iter(lambda: src.read(1 << 20), b''):
+                        h.update(chunk)
+                        dst.write(chunk)
+                for e in want.get(h.hexdigest(), []):
+                    if e['path'] in done:
+                        continue
+                    p = ROOT / e['path'].lstrip('/')
+                    for d in reversed(p.parents):
+                        if not d.exists():
+                            d.mkdir(mode=0o755)
+                            created['dirs'].append(str(d))
+                    created['files'].append(str(p))             # before it is written: undo_created removes the .nrsdk-tmp too
+                    tmp = p.with_name(p.name + '.nrsdk-tmp')
+                    if 'fat16' in e:
+                        out = fat16_file(buf, e['fat16']['name'])
+                        if hashlib.sha256(out).hexdigest() != e['sha256']:
+                            raise Stop(f'{e["path"]}: SHA-256 does not match the lock')
+                        tmp.write_bytes(out)
+                    else:
+                        shutil.copyfile(buf, tmp)
+                    os.chmod(tmp, int(e.get('mode') or '0644', 8))
+                    tmp.replace(p)
+                    done.add(e['path'])
+    finally:
+        buf.unlink(missing_ok=True)
+    if proc and proc.wait():
+        raise Stop(f'{archive.name}: dpkg-deb failed')
+    missing = [e['path'] for e in entries if e['path'] not in done]
+    if missing:
+        raise Stop(f'{archive.name}: {len(missing)} locked files not found in the archive, e.g. {missing[:3]}')
+
+
+def undo_created(created):
+    for f in created.get('files', []):
+        q = Path(f)
+        if q.is_file() and not q.is_symlink():
+            q.unlink()
+        if q.parent.is_dir():
+            q.with_name(q.name + '.nrsdk-tmp').unlink(missing_ok=True)
+    for f in created.get('links', []):
+        q = Path(f)
+        if q.is_symlink():
+            q.unlink()
+    for d in sorted(created.get('dirs', []), key=lambda x: -len(x)):
+        # Python writes __pycache__ into package directories after the fact; those go with the directory
+        pc = Path(d) / '__pycache__'
+        if pc.is_dir() and not pc.is_symlink() and str(pc) not in created.get('dirs', []):
+            shutil.rmtree(pc, ignore_errors=True)
+        try:
+            Path(d).rmdir()
+        except OSError:
+            pass
+
+
+def payload_tree(tar, created, record=lambda: None):
+    """Unpack a gpu-payload tar whose members are paths relative to /. Refuses before writing anything if a file or
+    link it holds already exists; directories may exist. Lists what it creates in `created` for remove and calls
+    record() before the first write."""
+    with tarfile.open(tar, mode='r:') as tf:
+        members = tf.getmembers()
+        for m in members:
+            n = m.name
+            if n.startswith('/') or '..' in Path(n).parts or not (m.isdir() or m.isfile() or m.issym()):
+                raise Stop(f'{tar.name}: unsafe member {n}')
+            p = ROOT / n
+            if not m.isdir() and (p.exists() or p.is_symlink()):
+                raise Stop(f'/{n} exists; refusing to replace a file the image or another tool put there')
+        members.sort(key=lambda m: (not m.isdir(), m.name))
+        new = set()
+        for m in members:
+            p = ROOT / m.name
+            for d in [*reversed(p.parents)] + [p] * m.isdir():
+                if str(d) not in new and not d.exists():
+                    new.add(str(d))
+                    created['dirs'].append(str(d))
+            if not m.isdir():
+                created['links' if m.issym() else 'files'].append(str(p))
+        record()
+        for m in members:
+            p = ROOT / m.name
+            for d in reversed(p.parents):
+                if not d.exists():
+                    d.mkdir(mode=0o755)
+            if m.isdir():
+                if not p.exists():
+                    p.mkdir(mode=m.mode & 0o7777)
+            elif m.issym():
+                os.symlink(m.linkname, p)
+            else:
+                tmp = p.with_name(p.name + '.nrsdk-tmp')
+                with tf.extractfile(m) as src, open(tmp, 'wb') as dst:
+                    shutil.copyfileobj(src, dst)
+                os.chmod(tmp, m.mode & 0o7777)
+                tmp.replace(p)
+
+
+def du(paths):
+    return sum((p.stat().st_size for p in paths if p.is_file() and not p.is_symlink()), 0)
+
+
+def payload_bytes(lock, st, comps):
+    """Size of the image's own GPU software that activate() still has to unpack."""
+    docs = {c['name'] for c in lock['components'] if c.get('documents')}
+    if {c['name'] for c in comps} | set(st['components']) <= docs:
+        return 0
+    have = {c.get('tar') for c in st.get('payload_created', []) if not c.get('incomplete')}
+    tars = [ROOT / s['tar'].lstrip('/') for s in lock.get('activate', []) if s['kind'] == 'payload_tree' and s['tar'] not in have]
+    return sum(p.stat().st_size for p in tars if p.is_file())
+
+
+def plan(lock, names, whole, st):
+    comps = [c for c in lock['components'] if (c['name'] in names if names else not c.get('optional'))]
+    dl = sum(a['size'] for c in comps for a in c['archives'])
+    inst = sum((c.get('installed_bytes_all', c['installed_bytes']) if whole else c['installed_bytes']) for c in comps)
+    biggest = max((a['size'] for c in comps for a in c['archives']), default=0)
+    # every archive is downloaded before the first is unpacked; the payload is unpacked after the last archive is gone
+    return comps, dl, inst, max(dl, inst + max(biggest, payload_bytes(lock, st, comps))) + MARGIN
+
+
+def documents_only(lock, st):
+    """True when only documents are installed: the GPU software then needs no loader configuration and no marker."""
+    docs = {c['name'] for c in lock['components'] if c.get('documents')}
+    return bool(st['components']) and set(st['components']) <= docs
+
+
+def cmd_status(lock, a):
+    st = state()
+    comps, dl, inst, need = plan(lock, a.component, a.all, st)
+    free = shutil.disk_usage(ROOT).free
+    say(f'Nano Reborn {lock["edition"]}: NVIDIA GPU software')
+    say(f'  installed: {"yes" if MARKER.exists() else "no"}')
+    for c in lock['components']:
+        s = st['components'].get(c['name'])
+        say(f'  {c["name"]:28} {c["version"]:14} {"installed" if s else "only with --component" if c.get("optional") else "-"}')
+    say(f'  install would download {dl / 1e9:.2f} GB and place {inst / 1e9:.2f} GB; '
+        f'it needs {need / 1e9:.2f} GB free, {free / 1e9:.2f} GB free now')
+    if a.files:
+        for c in comps:
+            for ar in c['archives']:
+                say(f'  {ar["sha256"]}  {ar["size"]:>12}  {ar["url"]}')
+    return 0
+
+
+def cmd_install(lock, a):
+    if os.geteuid() != 0 and ROOT == Path('/'):
+        raise Stop('run as root: sudo nano-reborn-sdk install')
+    one_run()
+    st = state()
+    clean_interrupted(lock, st)
+    unknown = sorted(set(a.component) - {c['name'] for c in lock['components']})
+    if unknown:
+        raise Stop(f'no part has the name {unknown[0]}; "nano-reborn-sdk status" lists the names')
+    comps, dl, inst, need = plan(lock, a.component, a.all, st)
+    # a second run (or one after an interrupted install) installs only what is missing
+    have = {n for n, x in st['components'].items()
+            if x.get('version') == next((c['version'] for c in comps if c['name'] == n), None)}
+    if have:
+        say(f'{len(have)} components already installed; installing the rest')
+        comps, dl, inst, need = plan(lock, [c['name'] for c in comps if c['name'] not in have] or ['\0'], a.all, st)
+    if not comps:
+        say('Everything is already installed.')
+        if documents_only(lock, st):
+            return 0
+        activate(lock, st)
+        return selftest(lock, st)
+    # complete downloads of an install that was cut off are used again, so the space of those for this run counts as free
+    kept = keep_downloads(lock)
+    mine = {ar['sha256'] for c in comps for ar in c['archives']} & set(kept)
+    free = shutil.disk_usage(ROOT).free + sum(kept[s] for s in mine)
+    others = set(kept) - mine
+    if free < need <= free + sum(kept[s] for s in others):
+        say('Deleting the kept downloads of other parts to make space.')
+        for s in others:
+            (QUARANTINE / s).unlink()
+        free = shutil.disk_usage(ROOT).free + sum(kept[s] for s in mine)
+    if free < need:
+        raise Stop(f'not enough space: {need / 1e9:.2f} GB needed, {free / 1e9:.2f} GB free. '
+                   'A 32 GB card or larger is needed for the GPU software.')
+    if not a.src:
+        wait_for_clock()                 # licence pages and archives are fetched over HTTPS
+    work = QUARANTINE
+    work.mkdir(parents=True, exist_ok=True)
+    os.chmod(work, 0o700)
+    lic_by_id = {l['id']: l for l in lock['licences']}
+    accepted = {}
+    refused = {}                        # licence texts inside downloads that were refused in this run, with their hashes
+    full = False
+    try:
+        # 1. licences, before any download of the files they cover
+        for lid in sorted({c['licence'] for c in comps}):
+            lic = lic_by_id[lid]
+            text = licence_text_pre(lic, a.src, work)
+            question = None
+            if text is None:
+                question = ('Download these files, so that you can read their licence? You accept nothing yet. '
+                            'Enter or "y" downloads them; "n" skips them.')
+                text = (f'{lic["title"]}\n\nNVIDIA publishes no copy of this licence apart from the files it covers. '
+                        'The files are downloaded into a quarantine folder that only root can read. Before anything '
+                        'is unpacked, you will see the licence text the files carry and be asked again.')
+                if lic.get('current_text_url'):
+                    text += f'\n\nNVIDIA\'s current agreement for this product (not the text of this version): {lic["current_text_url"]}'
+            ok = ask_accept(lic['title'], text, lic.get('note'), question)
+            accepted[lid] = ok
+            st['licences'].append({'id': lid, 'title': lic['title'], 'stage': 'before download', 'accepted': bool(ok),
+                                   'text_sha256': hashlib.sha256(text.encode()).hexdigest(),
+                                   'norm_sha256': norm_sha(text.encode()), 'time': int(time.time())})
+            save_state(st)
+        keep = {x['sha256'] for c in comps if accepted[c['licence']] is not False for x in c['archives']}
+        for x in [x for c in comps for x in c['archives'] if x['sha256'] not in keep]:
+            (work / x['sha256']).unlink(missing_ok=True)        # downloaded by an earlier run, refused now
+        comps = [c for c in comps if accepted[c['licence']]]
+        if not comps:
+            say('No licence accepted; nothing downloaded or installed.')
+            return 0
+        # 2. download into quarantine, check, compare the licence text inside the archive
+        for c in comps:
+            lm = c.get('licence_member')
+            if lm and lm.get('sha256') in refused:
+                say(f'skipping {c["name"]}: it has the licence text that you refused')
+                for x in c['archives']:
+                    (work / x['sha256']).unlink(missing_ok=True)
+                c['_skip'] = True
+                continue
+            for ar in c['archives']:
+                say(f'downloading {ar["url"].rsplit("/", 1)[-1]} ({ar["size"] / 1e6:.0f} MB)')
+                fetch(ar['url'], work / ar['sha256'], ar['size'], ar['sha256'], a.src)
+                ar['_path'] = work / ar['sha256']
+            if not lm and c['archives'] and not lic_by_id[c['licence']].get('pre') and not find_licence_texts(
+                    c['archives'][0]['_path'], c['archives'][0]['kind']):
+                raise Stop(f'{c["name"]}: the download holds no licence text to show, so it is not installed')
+            if not lm and c['archives']:
+                # no pinned text: show every licence-like file the archive carries, once per distinct text
+                seen = accepted_norms(st)
+                texts = [(n, b) for n, b in find_licence_texts(c['archives'][0]['_path'], c['archives'][0]['kind'])
+                         if norm_sha(b) not in seen]
+                same = frozenset(norm_sha(b) for _, b in texts)
+                if texts and same in refused:
+                    say(f'skipping {c["name"]}: it has the licence texts that you refused')
+                    for x in c['archives']:
+                        x['_path'].unlink(missing_ok=True)
+                    c['_skip'] = True
+                    continue
+                if texts:
+                    body = '\n\n'.join(f'----- {n} -----\n' + b.decode('utf-8', 'replace') for n, b in texts)
+                    ok = ask_accept(f'{c["name"]}: the licence files inside the download', body,
+                                    'These texts come from the downloaded files themselves.')
+                    st['licences'].append({'id': c['licence'], 'component': c['name'], 'stage': 'archive text',
+                                           'accepted': bool(ok), 'members': [n for n, _ in texts],
+                                           'text_sha256': hashlib.sha256(body.encode()).hexdigest(), 'time': int(time.time())})
+                    for n, b in texts:
+                        if ok:
+                            st['licences'].append({'id': c['licence'], 'component': c['name'], 'stage': 'archive member',
+                                                   'accepted': True, 'member': n, 'norm_sha256': norm_sha(b),
+                                                   'text_sha256': hashlib.sha256(b).hexdigest(), 'time': int(time.time())})
+                    save_state(st)
+                    if not ok:
+                        refused[same] = same
+                        for x in c['archives']:
+                            x['_path'].unlink(missing_ok=True)
+                        c['_skip'] = True
+                        continue
+                    refused = {k: v for k, v in refused.items() if not v <= accepted_norms(st)}     # the last answer counts
+            if lm:
+                ar = next(x for x in c['archives'] if x['sha256'] == lm['archive_sha256'])
+                raw = extract_member(ar['_path'], lm['member'])
+                if lm.get('show') or norm_sha(raw) not in accepted_norms(st):
+                    if not ask_accept(f'{c["name"]}: the licence inside the files', raw.decode('utf-8', 'replace'),
+                                      'This text comes from the downloaded files themselves.'):
+                        refused[hashlib.sha256(raw).hexdigest()] = {norm_sha(raw)}
+                        for x in c['archives']:
+                            x['_path'].unlink(missing_ok=True)
+                        c['_skip'] = True
+                        st['licences'].append({'id': c['licence'], 'component': c['name'], 'stage': 'archive text',
+                                               'accepted': False, 'time': int(time.time())})
+                        save_state(st)
+                        continue
+                    st['licences'].append({'id': c['licence'], 'component': c['name'], 'stage': 'archive text',
+                                           'accepted': True, 'text_sha256': hashlib.sha256(raw).hexdigest(),
+                                           'norm_sha256': norm_sha(raw),
+                                           'time': int(time.time())})
+                    save_state(st)
+                    refused = {k: v for k, v in refused.items() if not v <= accepted_norms(st)}
+        # 3. unpack unchanged, one archive at a time, delete each archive afterwards
+        for c in comps:
+            if c.get('_skip'):
+                continue
+            dest = ROOT / c['dest'].lstrip('/')
+            placed = []
+            fresh = not dest.exists()
+            created = {'files': [], 'dirs': []}
+            # if the process is killed while placing (out of memory, power), the next install cleans this up
+            st['in_progress'] = c['name']
+            st['in_progress_new'] = [e['path'] for ar in c['archives'] for e in ar.get('place', [])
+                                     if not os.path.lexists(ROOT / e['path'].lstrip('/'))]
+            save_state(st)
+            try:
+                for ar in c['archives']:
+                    say(f'installing {c["name"]}: {ar["url"].rsplit("/", 1)[-1]}')
+                    if 'place' in ar:
+                        place_files(ar['_path'], ar['kind'], ar['place'], created)
+                    else:
+                        if not str(dest).startswith(str(ROOT / SDK_PREFIX.lstrip('/'))):
+                            raise Stop(f'{c["name"]}: an archive without a file list may only unpack under {SDK_PREFIX}')
+                        placed += unpack(ar['_path'], ar['kind'], dest, None if a.all else ar.get('members'))
+                    ar['_path'].unlink()
+            except BaseException as e:
+                if isinstance(e, Stop) and not isinstance(e, InTheWay):         # not what the lock says: get it again
+                    for ar in c['archives']:
+                        ar['_path'].unlink(missing_ok=True)
+                undo_created(created)
+                if fresh:
+                    shutil.rmtree(dest, ignore_errors=True)
+                st.pop('in_progress', None)
+                st.pop('in_progress_new', None)
+                save_state(st)
+                raise
+            st['components'][c['name']] = {'version': c['version'], 'dest': c['dest'], 'files': sorted(placed),
+                                           'created': created, 'whole': bool(a.all), 'time': int(time.time())}
+            st.pop('in_progress', None)
+            st.pop('in_progress_new', None)
+            save_state(st)
+    except OSError as e:
+        full = e.errno == errno.ENOSPC
+        raise
+    finally:
+        if full:
+            shutil.rmtree(work, ignore_errors=True)
+        elif keep_downloads(lock):
+            say('The complete downloads are kept: run the install again to go on, or "nano-reborn-sdk remove" to delete them.')
+    if not st['components']:
+        say('Nothing installed.')
+        return 0
+    if documents_only(lock, st):
+        say('Done.')
+        return 0
+    activate(lock, st)
+    return selftest(lock, st)
+
+
+def keep_downloads(lock):
+    """Remove everything from the quarantine folder except complete archives of the lock; return {name: size}. fetch()
+    checks their SHA-256 before they are used."""
+    if QUARANTINE.is_symlink():
+        raise Stop(f'{QUARANTINE} is a link; remove the link and run the install again')
+    size = {ar['sha256']: ar['size'] for c in lock['components'] for ar in c['archives']}
+    kept = {}
+    for p in list(QUARANTINE.iterdir()) if QUARANTINE.is_dir() else []:
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        elif p.is_symlink() or p.stat().st_size != size.get(p.name):
+            p.unlink()
+        else:
+            kept[p.name] = p.stat().st_size
+    if not kept:
+        shutil.rmtree(QUARANTINE, ignore_errors=True)
+    return kept
+
+
+def clean_interrupted(lock, st):
+    """A component whose install was killed while placing files (state 'in_progress') left files no record names.
+    The files that were not there before it started go, whatever they hold (a power cut can leave them empty or cut
+    short); without that list, its locked files that still have the locked content (the image ships none of them). Then
+    empty directories under them; an archive unpacked whole under the SDK prefix goes with its directory unless an
+    installed component shares it. The component then installs again."""
+    name = st.get('in_progress')
+    if not name:
+        return
+    c = next((x for x in lock['components'] if x['name'] == name), None)
+    if c is not None and name not in st['components']:
+        say(f'cleaning up the interrupted install of {name}')
+        dirs = set()
+        new = st.get('in_progress_new')
+        for ar in c['archives']:
+            for e in ar.get('place', []):
+                p = ROOT / e['path'].lstrip('/')
+                if p.is_file() and not p.is_symlink() and (sha_file(p) == e['sha256'] if new is None else e['path'] in new):
+                    p.unlink()
+                    dirs.update(str(d) for d in p.parents)
+                if p.parent.is_dir():
+                    p.with_name(p.name + '.nrsdk-tmp').unlink(missing_ok=True)
+        d = ROOT / c['dest'].lstrip('/')
+        if not any('place' in ar for ar in c['archives']) and str(d).startswith(str(ROOT / SDK_PREFIX.lstrip('/')) + '/') \
+                and not any(x.get('dest') == c['dest'] for x in st['components'].values()):
+            shutil.rmtree(d, ignore_errors=True)
+        for q in sorted(dirs, key=lambda x: -len(x)):
+            base = str(ROOT / 'opt/nano-reborn')
+            if q == base or q.startswith(base + '/'):          # empty dirs elsewhere may be the image's
+                try:
+                    Path(q).rmdir()
+                except OSError:
+                    pass
+    st.pop('in_progress', None)
+    st.pop('in_progress_new', None)
+    save_state(st)
+
+
+def activate(lock, st):
+    """Loader conf, payload links and the marker. Never rewrites a file the image shipped."""
+    dirs = list(lock.get('lib_dirs', []))
+    for c in lock['components']:
+        if c['name'] in st['components']:
+            dirs += [str(Path(c['dest']) / d) for d in c.get('lib_dirs', [])]
+    shadow, gfx_real = set(), []
+    for gd in gfx_dirs():
+        p = ROOT / gd.lstrip('/')
+        if p.is_dir():
+            shadow |= {q.name for q in p.iterdir()}
+            gfx_real.append(os.path.realpath(p))
+
+    def into_gfx(q):
+        # a link to the driver copy itself (libcuda.so.1 -> /opt/nvidia-gfx-r36/current/lib/libcuda.so.1.1) shadows nothing
+        r = os.path.realpath(q)
+        return q.is_symlink() and any(r.startswith(g + os.sep) for g in gfx_real)
+    for d in dirs:
+        p = ROOT / d.lstrip('/')
+        if p.is_dir():
+            clash = sorted(q.name for q in p.iterdir() if q.name in shadow and re.match(r'lib.*\.so', q.name) and not into_gfx(q))
+            if clash:
+                raise Stop(f'{d} would shadow driver libraries {clash[:3]}; refusing to write the loader conf')
+    LDCONF.parent.mkdir(parents=True, exist_ok=True)
+    LDCONF.write_text('# written by nano-reborn-sdk; removed by "nano-reborn-sdk remove"\n' + ''.join(d + '\n' for d in dirs))
+    st['links'] = list(dict.fromkeys([*st.get('links', []), *lock.get('payload_links', {})]))
+    save_state(st)                      # what follows is recorded before it is made, so that remove finds it
+    for link, target in lock.get('payload_links', {}).items():
+        lp = ROOT / link.lstrip('/')
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        if lp.is_symlink():
+            lp.unlink()
+        elif lp.exists():
+            raise Stop(f'{link} exists and is not a link this tool made; refusing to replace it')
+        os.symlink(target, lp)
+    for step in lock.get('activate', []):
+        run_step(step, st)
+    MARKER.parent.mkdir(parents=True, exist_ok=True)
+    MARKER.write_text(json.dumps({'edition': lock['edition'], 'lock_sha256': sha_file(LOCK), 'time': int(time.time())}) + '\n')
+    save_state(st)
+    if ROOT == Path('/'):
+        subprocess.run(['ldconfig'], check=True)
+        # describe the GPU for containers now; without a running system it is done at the next start
+        subprocess.run(['systemctl', 'start', 'jnr-cdi-refresh.service'], check=False, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_step(step, st):
+    """Lock-defined activation steps: install a wheel from the gpu-payload, unpack a payload tar into a new dir or
+    over / (payload_tree), apply a literal edit to a placed NVIDIA file (edit)."""
+    if step['kind'] == 'pip':
+        if ROOT != Path('/'):
+            return
+        st['pip'] = list(dict.fromkeys([*st.get('pip', []), *step['requirements']]))
+        save_state(st)
+        # cwd: "python -m" and "python -c" import from the current directory first
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-index', '--no-deps', '--break-system-packages',
+                        '--find-links', step['wheelhouse']] + step['requirements'], check=True, cwd='/')
+    elif step['kind'] == 'payload_tar':
+        dest = ROOT / step['dest'].lstrip('/')
+        if dest.exists():
+            raise Stop(f'{step["dest"]} already exists')
+        src = ROOT / step['tar'].lstrip('/')
+        if sha_file(src) != step['sha256']:
+            raise Stop(f'{step["tar"]}: payload changed')
+        _untar(src, dest, None)
+        st.setdefault('payload_dirs', []).append(step['dest'])
+    elif step['kind'] == 'payload_tree':
+        src = ROOT / step['tar'].lstrip('/')
+        if sha_file(src) != step['sha256']:
+            raise Stop(f'{step["tar"]}: payload changed')
+        for c in [c for c in st.get('payload_created', []) if c.get('incomplete')]:
+            undo_created(c)                             # a run that was cut off while unpacking
+            st['payload_created'].remove(c)
+        if any(c.get('tar') == step['tar'] for c in st.get('payload_created', [])):
+            return
+        created = {'tar': step['tar'], 'files': [], 'dirs': [], 'links': [], 'incomplete': True}
+        st.setdefault('payload_created', []).append(created)
+        try:
+            payload_tree(src, created, lambda: save_state(st))
+        except BaseException:
+            undo_created(created)
+            st['payload_created'].remove(created)
+            save_state(st)
+            raise
+        del created['incomplete']
+        save_state(st)
+    elif step['kind'] == 'edit':
+        edit_file(step, st)
+    else:
+        raise Stop(f'unknown activation step {step["kind"]}')
+
+
+def edit_file(step, st):
+    """Activation step 'edit': a file NVIDIA's archive placed unchanged gets the project's small literal changes (an
+    install path, a comment, an OpenCV 5 include). The file must have before_sha256, every 'old' text must occur exactly
+    once, and the result must have after_sha256; otherwise nothing is changed. The original is kept in the state
+    directory and "remove" puts it back."""
+    p = ROOT / step['path'].lstrip('/')
+    done = {e['path'] for e in st.get('edits', [])}
+    if step.get('component') and step['component'] not in st['components'] and not p.exists():
+        return                                          # its component was not installed (licence not accepted)
+    if not p.is_file() or p.is_symlink():
+        raise Stop(f'{step["path"]}: missing; cannot apply the edit')
+    h = sha_file(p)
+    if h == step['after_sha256'] and step['path'] in done:
+        return
+    if h != step['before_sha256']:
+        raise Stop(f'{step["path"]}: not the file the lock expects before the edit; nothing changed')
+    data = p.read_bytes()
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Stop(f'{step["path"]}: not text; nothing changed')
+    for old, new in step['replace']:
+        if text.count(old) != 1:
+            raise Stop(f'{step["path"]}: edit context found {text.count(old)} times; nothing changed')
+        text = text.replace(old, new, 1)
+    out = text.encode('utf-8')
+    if hashlib.sha256(out).hexdigest() != step['after_sha256']:
+        raise Stop(f'{step["path"]}: the edit does not give the expected file; nothing changed')
+    bdir = STATE_DIR / 'edits'
+    bdir.mkdir(parents=True, exist_ok=True)
+    backup = bdir / step['before_sha256']
+    if not backup.is_file() or sha_file(backup) != step['before_sha256']:
+        write_synced(backup, data)
+    # a record of an edit that was cut off is replaced: a newer lock may name another result
+    rec = {'path': step['path'], 'before_sha256': step['before_sha256'], 'after_sha256': step['after_sha256'], 'backup': backup.name}
+    if rec not in st.get('edits', []):
+        st['edits'] = [e for e in st.get('edits', []) if e['path'] != step['path']] + [rec]
+        save_state(st)                                  # before the file changes: without the record nothing could restore it
+    mode = p.stat().st_mode & 0o7777
+    tmp = p.with_name(p.name + '.nrsdk-tmp')
+    write_synced(tmp, out)
+    os.chmod(tmp, mode)
+    tmp.replace(p)
+
+
+def restore_edits(st):
+    """Undo the 'edit' steps: the original bytes back from the state directory (before the files themselves go)."""
+    for e in reversed(st.get('edits', [])):
+        p = ROOT / e['path'].lstrip('/')
+        backup = STATE_DIR / 'edits' / e['backup']
+        if not p.is_file() or p.is_symlink():
+            continue
+        h = sha_file(p)
+        if h == e['before_sha256']:
+            continue
+        if h != e['after_sha256']:
+            say(f'  {e["path"]} was changed after the install; left as it is')
+            continue
+        if not backup.is_file() or sha_file(backup) != e['before_sha256']:
+            raise Stop(f'{e["path"]}: the saved original is missing or changed; cannot restore it')
+        mode = p.stat().st_mode & 0o7777
+        tmp = p.with_name(p.name + '.nrsdk-tmp')
+        write_synced(tmp, backup.read_bytes())
+        os.chmod(tmp, mode)
+        tmp.replace(p)
+    shutil.rmtree(STATE_DIR / 'edits', ignore_errors=True)
+    st['edits'] = []
+
+
+# the Tegra X1 GPU device nodes (nvgpu); absent in a virtual machine
+GPU_NODES = ('/dev/nvhost-gpu', '/dev/nvhost-ctrl-gpu')
+
+
+def selftest(lock, st=None):
+    if ROOT != Path('/'):
+        return 0
+    bad = 0
+    have = list((st or {}).get('components', {}))
+    gpu = any(Path(p).exists() for p in GPU_NODES)
+    # no bytecode caches: a test's imports must not leave files that remove would not know about
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    for t in lock.get('selftest', []):
+        if st is not None and not all(any(c.startswith(n) for c in have) for n in t.get('needs', [])):
+            say(f'  self-test {t["name"]}: skipped (not installed)')
+            continue
+        if t.get('gpu') and not gpu:
+            say(f'  self-test {t["name"]}: skipped (no GPU device)')
+            continue
+        try:
+            ok = subprocess.run(t['argv'], capture_output=True, text=True, timeout=600, env=env, cwd='/').returncode == 0
+        except (OSError, subprocess.SubprocessError):       # no such program, or no end after 10 minutes
+            ok = False
+        bad += not ok
+        say(f'  self-test {t["name"]}: {"ok" if ok else "FAILED"}')
+    say('Done.' if not bad else 'Installed, but a self-test failed; see above.')
+    return 1 if bad else 0
+
+
+def cmd_verify(lock, a):
+    st = state()
+    if not st['components']:
+        say('verify: nothing is installed')
+        return 1
+    bad = 0
+    edited = {e['path']: e['after_sha256'] for e in st.get('edits', [])}
+    for c in lock['components']:
+        s = st['components'].get(c['name'])
+        if not s:
+            continue
+        for ar in c['archives']:
+            for e in ar.get('place', []):
+                p = ROOT / e['path'].lstrip('/')
+                if not p.is_file() or p.is_symlink() or sha_file(p) != edited.get(e['path'], e['sha256']):
+                    say(f'  changed: {e["path"]}')
+                    bad += 1
+        if not any('place' in ar or 'member_hashes' in ar for ar in c['archives']):
+            say(f'  {c["name"]}: the lock has no list of its files; only the download was checked')
+        want = {m['path']: m['sha256'] for ar in c['archives'] for m in ar.get('member_hashes', [])}
+        for rel in s['files']:
+            p = ROOT / c['dest'].lstrip('/') / rel
+            if rel in want and (not p.is_file() or p.is_symlink() or sha_file(p) != want[rel]):
+                say(f'  changed: {c["dest"]}/{rel}')
+                bad += 1
+    say('verify: ok' if not bad else f'verify: {bad} files differ')
+    return 1 if bad else 0
+
+
+def cmd_remove(lock, a):
+    if os.geteuid() != 0 and ROOT == Path('/'):
+        raise Stop('run as root: sudo nano-reborn-sdk remove')
+    one_run()
+    st = state()
+    clean_interrupted(lock, st)
+    shutil.rmtree(QUARANTINE, ignore_errors=True)       # downloads of an install that was cut off
+    restore_edits(st)
+    if ROOT == Path('/') and st.get('pip'):
+        subprocess.run([sys.executable, '-m', 'pip', 'uninstall', '-y', '--break-system-packages'] +
+                       [re.split(r'[=<>]', r)[0] for r in st['pip']], check=False, cwd='/')
+    for link in st.get('links', []):
+        lp = ROOT / link.lstrip('/')
+        if lp.is_symlink():
+            lp.unlink()
+        # a link ldconfig made to this link in the multiarch dir dangles now
+        if lp.parent.is_dir():
+            for q in lp.parent.iterdir():
+                if q.is_symlink() and not q.exists() and os.readlink(q) == lp.name:
+                    q.unlink()
+    for d in st.get('payload_dirs', []):
+        shutil.rmtree(ROOT / d.lstrip('/'), ignore_errors=True)
+    for c in st.get('payload_created', []):
+        undo_created(c)
+    for name, s in st['components'].items():
+        undo_created(s.get('created', {}))
+        d = ROOT / s['dest'].lstrip('/')
+        if s.get('files') and str(d).startswith(str(ROOT / SDK_PREFIX.lstrip('/')) + '/'):
+            shutil.rmtree(d, ignore_errors=True)
+    # ldconfig makes links beside the libraries it indexes; they dangle once the libraries are gone. Components share parent
+    # directories, so empty directories are removed once more after every component is undone.
+    made = set()
+    for c in st.get('payload_created', []) + [s.get('created', {}) for s in st['components'].values()]:
+        made |= set(c.get('dirs', []))
+    for d in [ROOT / x.lstrip('/') for x in lock.get('lib_dirs', [])] + [Path(x) for x in made]:
+        if d.is_dir() and not d.is_symlink():
+            for q in d.iterdir():
+                if q.is_symlink() and not q.exists():
+                    q.unlink()
+    for d in sorted(made, key=lambda x: -len(x)):
+        try:
+            Path(d).rmdir()
+        except OSError:
+            pass
+    for p in (LDCONF, MARKER, CDI_SPEC):
+        p.unlink(missing_ok=True)
+    keep = {'licences': st['licences'], 'components': {}}
+    save_state(keep)
+    if ROOT == Path('/'):
+        subprocess.run(['ldconfig'], check=True)
+    say('Removed.')
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='nano-reborn-sdk', description=__doc__.split('\n')[0])
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    for n in ('status', 'install', 'verify', 'remove'):
+        p = sub.add_parser(n)
+        if n in ('status', 'install'):                  # verify and remove always take everything
+            p.add_argument('--component', action='append', default=[])
+            p.add_argument('--all', action='store_true')
+            p.add_argument('--from', dest='src')
+            p.add_argument('--files', action='store_true')
+    a = ap.parse_args(argv)
+    os.umask(0o022)             # sudo keeps a stricter umask of the caller; the libraries are for every user
+    try:
+        lock = load_lock()
+        return {'status': cmd_status, 'install': cmd_install, 'verify': cmd_verify, 'remove': cmd_remove}[a.cmd](lock, a)
+    except Stop as e:
+        say(f'nano-reborn-sdk: {e}')
+        return 2
+    except (OSError, subprocess.SubprocessError, http.client.HTTPException) as e:
+        if a.cmd == 'status' and isinstance(e, BrokenPipeError):       # the reader is gone, as with "| head"
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+            return 141
+        say(f'nano-reborn-sdk: {e}')
+        return 2
+    except KeyboardInterrupt:
+        say('\nnano-reborn-sdk: stopped; nothing more was installed')
+        return 130
+
+
+if __name__ == '__main__':
+    sys.exit(main())

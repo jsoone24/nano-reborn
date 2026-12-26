@@ -1,0 +1,64 @@
+Nano Reborn first-boot setup (oem-config): origin and licenses of the installed files
+
+Adapted from NVIDIA nvidia-l4t-oem-config 32.7.6-20241104234540 (Jetson Linux R32.7.6):
+  /usr/lib/nano-reborn/oem-config/jnr-oem-config-dispatch    <- /etc/systemd/nv-oem-config.sh (BSD-3-Clause)
+  /usr/lib/nano-reborn/oem-config/jnr-oem-config-post        <- /etc/systemd/nv-oem-config-post.sh (BSD-3-Clause)
+  /etc/nano-reborn/oem-config.conf                                 <- /etc/nv-oem-config.conf (BSD-3-Clause)
+  /usr/lib/ubiquity/plugins/jnrlicense.py                           <- /usr/lib/ubiquity/plugins/nvlicense.py (BSD-3-Clause)
+  /usr/lib/nano-reborn/oem-config/jnrlicense-debconf         <- /usr/lib/nvidia/license/nvlicense (BSD-3-Clause)
+  /usr/lib/nano-reborn/oem-config/jnrlicense-templates       <- /usr/lib/nvidia/license/nvlicense-templates.sh (BSD-3-Clause)
+  /etc/systemd/system/jnr-oem-config.target                         <- nv-oem-config.target (GPL-2.0-only)
+  /etc/systemd/system/jnr-oem-config.service                        <- nv-oem-config.service (GPL-2.0-only)
+  /usr/lib/nano-reborn/oem-config/jnr-oem-config-console     <- nv-oem-config-debconf@.service (GPL-2.0-only; only the
+                                                                debconf settings around the text setup)
+Adapted from Ubuntu oem-config 24.04.5 (ubiquity source package, GPL-2+) and from NVIDIA's version of the same file:
+  /usr/lib/nano-reborn/oem-config/jnr-oem-config-firstboot   <- /usr/sbin/oem-config-firstboot (Copyright (C) 2005-2010
+                                                                Canonical Ltd.) and /usr/sbin/nv-oem-config-firstboot
+                                                                (GPL-2.0-only), so GPL-2.0-only as a whole
+All of them were changed for Nano Reborn in 2026; each file says how.
+Written for Nano Reborn: jnr-oem-config-complete(.path/.service), the GDM guard drop-ins, the
+license notice (also rendered as /usr/share/desktop-provision/eula/EULA.pdf for gnome-initial-setup) and
+/usr/lib/ubiquity/plugins/jnrinstallsteps.py (GPL-2.0-or-later; skips ubiquity's installer-only
+plugininstall.py steps configure_python, configure_hardware and configure_zsys in oem-config).
+
+The graphical first boot of the desktop image is GNOME's own gnome-initial-setup under GDM (Wayland),
+not NVIDIA's oem-config-gtk page set under X; nvidia-l4t-oem-config's GUI service is not adapted.
+Not adapted (omitted): NVIDIA nvresizefs (the image grows its root partition automatically on the first
+boot), nvswap (zram swap replaces the swap file), nvqspi-update (QSPI writes are outside this image),
+the nvpmodel power-mode page (the desktop image ships nvpmodel, nvpmodel.service and the power-mode
+indicator; the power mode is chosen with them after the setup).
+
+Copyright of the GPL-2.0-only files of NVIDIA listed above:
+SPDX-FileCopyrightText: Copyright (c) 2019 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+The GPL-2 text is in /usr/share/common-licenses/GPL-2 (in the source repository: LICENSES/GPL-2.0-only.txt).
+
+BSD-3-Clause license of the NVIDIA files listed above:
+
+SPDX-FileCopyrightText: Copyright (c) 2019-2021 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-FileCopyrightText: Copyright (c) 2019-2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved. (nv-oem-config-post.sh)
+SPDX-License-Identifier: BSD-3-Clause
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

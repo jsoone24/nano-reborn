@@ -1,0 +1,58 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JSDK\-CUDA\-GDB10 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jsdk\-cuda\-gdb10, jsdk\-cuda\-memcheck10, jsdk\-cudagdb10\-build \- debug CUDA 10.2 programs on the GPU
+.SH SYNOPSIS
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-cudagdb10\-build
+.RB [ \-\-prebuilt ]
+.I folder
+.br
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-cuda\-gdb10
+.RI [ "cuda\-gdb argument" ...]
+.br
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-cuda\-memcheck10
+.RI [ option ...]
+.I program
+.RI [ argument ...]
+.SH DESCRIPTION
+These programs start the debugger cuda\-gdb 10.2 and the memory checker cuda\-memcheck 10.2 of JetPack 4.6 with the driver files that they need. They work with CUDA 10.2 programs that use the R32.7.6 driver. They do not work with programs for CUDA 11.8 or 12.9.
+.PP
+.B jsdk\-cudagdb10\-build
+makes two small programs to try this:
+.B jsdk_cudagdb10_dbg
+and
+.BR jsdk_matmul10 .
+.I folder
+must not exist yet. Without g++\-9, or with
+.BR \-\-prebuilt ,
+it copies finished programs and compiles nothing.
+.PP
+The programs are there after
+.BR "sudo nano\-reborn\-sdk install" .
+To stop inside GPU code you need access to
+.IR /dev/nvhost\-dbg\-gpu :
+use sudo, or be a member of the group debug.
+.SH EXIT STATUS
+.TP
+.B 64
+Wrong option.
+.TP
+.B 65
+The folder exists.
+.TP
+.B 69
+Files are missing.
+.PP
+Other values come from the program that was started.
+.SH EXAMPLES
+.nf
+cd /opt/nano\-reborn/sdk\-kit/bin
+\&./jsdk\-cudagdb10\-build ~/gdbtest
+sudo ./jsdk\-cuda\-gdb10 \-ex 'break k' \-ex run ~/gdbtest/jsdk_cudagdb10_dbg
+sudo ./jsdk\-cuda\-memcheck10 ~/gdbtest/jsdk_matmul10
+.fi
+.SH SEE ALSO
+.BR nano\-reborn\-sdk (8)
+.PP
+CUDA 10.2 documentation: https://docs.nvidia.com/cuda/archive/10.2/

@@ -1,0 +1,479 @@
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -27,6 +27,9 @@
+  * known (L4T accepted any hardware syncpoint); WAITMEX and fence
+  * timestamps are CLOCK_MONOTONIC when the completion is observed.
+  *
++ * The R36.4.4 /dev/host1x-fence node (see its section) is published and
++ * withdrawn together with /dev/nvhost-ctrl.
++ *
+  * Lifetime: consumers attach with the host1x device; the first attach
+  * publishes /dev/nvhost-ctrl. The last detach withdraws the node, fails new
+  * ioctls with -ENODEV, wakes and drains in-flight ioctls, completes every
+@@ -36,6 +39,7 @@
+  */
+ #include <linux/anon_inodes.h>
+ #include <linux/dma-fence.h>
++#include <linux/dma-fence-array.h>
+ #include <linux/err.h>
+ #include <linux/file.h>
+ #include <linux/fs.h>
+@@ -54,6 +58,7 @@
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
++#include <linux/sync_file.h>
+ #include <linux/timekeeping.h>
+ #include <linux/uaccess.h>
+ #include <linux/wait.h>
+@@ -1199,6 +1204,406 @@ static struct miscdevice nvc_ctrl_misc = {
+ 	.fops = &nvc_ctrl_fops,
+ };
+ 
++/* ---- /dev/host1x-fence (L4T R36.4.4 linux-nv-oot UAPI) --------------- */
++
++/*
++ * The ioctls of the R36 node /dev/host1x-fence create syncpoint sync_files,
++ * extract the syncpoint fences of a sync_file and arm event poll fds on a
++ * syncpoint threshold. Layouts and numbers are the R36.4.4
++ * linux-nv-oot UAPI (drivers/gpu/host1x-fence, include/uapi/linux/
++ * host1x-fence.h). Differences from R36: published with /dev/nvhost-ctrl
++ * on Tegra210 (R36 matched only T186/T194/T234); the node mode comes from
++ * udev (R36 forced 0666); armed and created fences hold host1x runtime-
++ * active and are tracked so the last detach cancels them; the R36
++ * reference leaks (pollfd fget, extracted fence, reserved fd) are not kept.
++ */
++#define HOST1X_FENCE_MAGIC	'X'
++
++struct host1x_create_fence {
++	__u32 id;
++	__u32 threshold;
++	__s32 fence_fd;		/* out */
++	__u32 reserved[1];
++};
++
++struct host1x_fence_extract_fence {
++	__u32 id;
++	__u32 threshold;
++};
++
++struct host1x_fence_extract {
++	__s32 fence_fd;
++	__u32 num_fences;	/* in: capacity, out: total */
++	__u64 fences_ptr;	/* struct host1x_fence_extract_fence[] */
++	__u32 reserved[2];
++};
++
++struct host1x_create_pollfd {
++	__s32 fd;		/* out */
++	__u32 reserved;
++};
++
++struct host1x_trigger_pollfd {
++	__s32 fd;
++	__u32 id;
++	__u32 threshold;
++	__u32 reserved;
++};
++
++#define HOST1X_IOCTL_CREATE_FENCE	_IOWR(HOST1X_FENCE_MAGIC, 0x02, struct host1x_create_fence)
++#define HOST1X_IOCTL_FENCE_EXTRACT	_IOWR(HOST1X_FENCE_MAGIC, 0x05, struct host1x_fence_extract)
++#define HOST1X_IOCTL_CREATE_POLLFD	_IOWR(HOST1X_FENCE_MAGIC, 0x10, struct host1x_create_pollfd)
++#define HOST1X_IOCTL_TRIGGER_POLLFD	_IOWR(HOST1X_FENCE_MAGIC, 0x11, struct host1x_trigger_pollfd)
++
++static_assert(HOST1X_IOCTL_CREATE_FENCE == 0xc0105802);
++static_assert(HOST1X_IOCTL_FENCE_EXTRACT == 0xc0185805);
++static_assert(HOST1X_IOCTL_CREATE_POLLFD == 0xc0085810);
++static_assert(HOST1X_IOCTL_TRIGGER_POLLFD == 0xc0105811);
++static_assert(sizeof(struct host1x_fence_extract_fence) == 8);
++
++/* An event poll fd: counts armed fences that signalled and not yet reported. */
++struct nvc_pollfd {
++	struct kref ref;		/* file + each armed trigger */
++	spinlock_t lock;
++	wait_queue_head_t wq;
++	unsigned int events;
++};
++
++/* One CREATE_FENCE sync_file fence or one armed TRIGGER_POLLFD fence. */
++struct nvc_hf {
++	struct list_head node;		/* nvc_hfs, under nvc_lock */
++	struct dma_fence *fence;
++	struct dma_fence_cb cb;
++	struct work_struct work;
++	struct platform_device *host1x_pdev;	/* runtime-PM reference */
++	struct nvc_pollfd *pollfd;	/* NULL for CREATE_FENCE */
++};
++
++static LIST_HEAD(nvc_hfs);
++static atomic_t nvc_hf_live = ATOMIC_INIT(0);
++static atomic_t nvc_pollfd_live = ATOMIC_INIT(0);
++module_param_named(host1x_fence_tracked, nvc_hf_live.counter, int, 0444);
++MODULE_PARM_DESC(host1x_fence_tracked, "host1x-fence fences holding host1x runtime-active (read only)");
++module_param_named(host1x_fence_pollfds, nvc_pollfd_live.counter, int, 0444);
++MODULE_PARM_DESC(host1x_fence_pollfds, "live host1x-fence poll fds (read only)");
++
++static void nvc_pollfd_free(struct kref *ref)
++{
++	kfree(container_of(ref, struct nvc_pollfd, ref));
++	atomic_dec(&nvc_pollfd_live);
++}
++
++/* Process context: drop the tracking, the fence and the PM reference. */
++static void nvc_hf_work(struct work_struct *work)
++{
++	struct nvc_hf *hf = container_of(work, struct nvc_hf, work);
++
++	mutex_lock(&nvc_lock);
++	list_del_init(&hf->node);
++	mutex_unlock(&nvc_lock);
++	dma_fence_put(hf->fence);
++	pm_runtime_put(&hf->host1x_pdev->dev);
++	if (hf->pollfd)
++		kref_put(&hf->pollfd->ref, nvc_pollfd_free);
++	kfree(hf);
++	atomic_dec(&nvc_hf_live);
++}
++
++/* May run in hard-IRQ context (host1x interrupt) or from a cancel. */
++static void nvc_hf_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
++{
++	struct nvc_hf *hf = container_of(cb, struct nvc_hf, cb);
++	struct nvc_pollfd *p = hf->pollfd;
++	unsigned long flags;
++
++	if (p) {
++		spin_lock_irqsave(&p->lock, flags);
++		p->events++;
++		spin_unlock_irqrestore(&p->lock, flags);
++		wake_up_all(&p->wq);
++	}
++	queue_work(nvc_wq, &hf->work);
++}
++
++/*
++ * Create a fence on hardware syncpoint @id (any id below the count, as
++ * R36), track it with host1x runtime-active until it signals, is reaped
++ * (@timeout: R36's 30 s) or is cancelled by the last detach.
++ */
++static struct dma_fence *nvc_hf_arm(struct platform_device *host1x_pdev, u32 id,
++				    u32 thresh, bool timeout, struct nvc_pollfd *pollfd)
++{
++	struct host1x *host = nvc_host(host1x_pdev);
++	struct host1x_syncpt *sp = host ? host1x_syncpt_get_by_id_noref(host, id) : NULL;
++	struct dma_fence *fence;
++	struct nvc_hf *hf;
++	int err;
++
++	if (!sp)
++		return ERR_PTR(-EINVAL);
++	hf = kzalloc(sizeof(*hf), GFP_KERNEL);
++	if (!hf)
++		return ERR_PTR(-ENOMEM);
++	err = pm_runtime_resume_and_get(&host1x_pdev->dev);
++	if (err) {
++		kfree(hf);
++		return ERR_PTR(err);
++	}
++	fence = host1x_fence_create(sp, thresh, timeout);
++	if (IS_ERR(fence)) {
++		pm_runtime_put(&host1x_pdev->dev);
++		kfree(hf);
++		return fence;
++	}
++	hf->fence = fence;			/* the creation reference */
++	hf->host1x_pdev = host1x_pdev;
++	hf->pollfd = pollfd;
++	if (pollfd)
++		kref_get(&pollfd->ref);
++	INIT_WORK(&hf->work, nvc_hf_work);
++	atomic_inc(&nvc_hf_live);
++
++	mutex_lock(&nvc_lock);
++	list_add_tail(&hf->node, &nvc_hfs);
++	mutex_unlock(&nvc_lock);
++
++	/* Enables signalling while host1x is runtime-active. */
++	dma_fence_get(fence);			/* the caller's reference */
++	if (dma_fence_add_callback(fence, &hf->cb, nvc_hf_cb))
++		nvc_hf_cb(fence, &hf->cb);	/* already signalled */
++	return fence;
++}
++
++static long nvc_hf_create_fence(struct platform_device *host1x_pdev, void __user *uarg)
++{
++	struct host1x_create_fence args;
++	struct sync_file *file;
++	struct dma_fence *fence;
++	int fd;
++
++	if (copy_from_user(&args, uarg, sizeof(args)))
++		return -EFAULT;
++	if (args.reserved[0])
++		return -EINVAL;
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0)
++		return fd;
++	fence = nvc_hf_arm(host1x_pdev, args.id, args.threshold, true, NULL);
++	if (IS_ERR(fence)) {
++		put_unused_fd(fd);
++		return PTR_ERR(fence);
++	}
++	file = sync_file_create(fence);
++	dma_fence_put(fence);
++	if (!file) {
++		put_unused_fd(fd);
++		return -ENOMEM;
++	}
++	args.fence_fd = fd;
++	if (copy_to_user(uarg, &args, sizeof(args))) {
++		fput(file->file);
++		put_unused_fd(fd);
++		return -EFAULT;
++	}
++	fd_install(fd, file->file);
++	return 0;
++}
++
++static int nvc_hf_extract_one(struct dma_fence *f, struct host1x_fence_extract_fence __user *out,
++			      u32 cap, u32 *count)
++{
++	struct host1x_fence_extract_fence e;
++
++	if (host1x_fence_extract(f, &e.id, &e.threshold)) {
++		/* R36: an already-signalled foreign ("stub") fence is skipped. */
++		return dma_fence_is_signaled(f) ? 0 : -EINVAL;
++	}
++	if (*count < cap && copy_to_user(out + *count, &e, sizeof(e)))
++		return -EFAULT;
++	(*count)++;
++	return 0;
++}
++
++static long nvc_hf_fence_extract(void __user *uarg)
++{
++	struct host1x_fence_extract_fence __user *out;
++	struct host1x_fence_extract args;
++	struct dma_fence_array *array;
++	struct dma_fence *fence;
++	u32 count = 0;
++	unsigned int i;
++	int err = 0;
++
++	if (copy_from_user(&args, uarg, sizeof(args)))
++		return -EFAULT;
++	if (args.reserved[0] || args.reserved[1])
++		return -EINVAL;
++	fence = sync_file_get_fence(args.fence_fd);
++	if (!fence)
++		return -EINVAL;
++	out = u64_to_user_ptr(args.fences_ptr);
++	array = to_dma_fence_array(fence);
++	if (array) {
++		for (i = 0; !err && i < array->num_fences; i++)
++			err = nvc_hf_extract_one(array->fences[i], out, args.num_fences, &count);
++	} else {
++		err = nvc_hf_extract_one(fence, out, args.num_fences, &count);
++	}
++	dma_fence_put(fence);
++	if (err)
++		return err;
++	args.num_fences = count;
++	return copy_to_user(uarg, &args, sizeof(args)) ? -EFAULT : 0;
++}
++
++static __poll_t nvc_pollfd_poll(struct file *file, poll_table *wait)
++{
++	struct nvc_pollfd *p = file->private_data;
++	unsigned long flags;
++	__poll_t mask = 0;
++
++	poll_wait(file, &p->wq, wait);
++	/* R36 reports each signalled trigger once, then forgets it. */
++	spin_lock_irqsave(&p->lock, flags);
++	if (p->events) {
++		p->events = 0;
++		mask = EPOLLPRI | EPOLLIN;
++	}
++	spin_unlock_irqrestore(&p->lock, flags);
++	return mask;
++}
++
++static void nvc_hf_cancel_locked(struct nvc_hf *hf)
++{
++	if (!dma_fence_is_signaled(hf->fence))
++		host1x_fence_cancel(hf->fence);
++}
++
++static int nvc_pollfd_release(struct inode *inode, struct file *file)
++{
++	struct nvc_pollfd *p = file->private_data;
++	struct nvc_hf *hf;
++
++	/* Cancel the triggers still armed on this poll fd (R36 release). */
++	mutex_lock(&nvc_lock);
++	list_for_each_entry(hf, &nvc_hfs, node)
++		if (hf->pollfd == p)
++			nvc_hf_cancel_locked(hf);
++	mutex_unlock(&nvc_lock);
++	kref_put(&p->ref, nvc_pollfd_free);
++	return 0;
++}
++
++static const struct file_operations nvc_pollfd_fops = {
++	.owner = THIS_MODULE,
++	.poll = nvc_pollfd_poll,
++	.release = nvc_pollfd_release,
++};
++
++static long nvc_hf_create_pollfd(void __user *uarg)
++{
++	struct host1x_create_pollfd args;
++	struct nvc_pollfd *p;
++	struct file *file;
++	int fd;
++
++	if (copy_from_user(&args, uarg, sizeof(args)))
++		return -EFAULT;
++	p = kzalloc(sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	kref_init(&p->ref);
++	spin_lock_init(&p->lock);
++	init_waitqueue_head(&p->wq);
++	atomic_inc(&nvc_pollfd_live);
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0) {
++		kref_put(&p->ref, nvc_pollfd_free);
++		return fd;
++	}
++	file = anon_inode_getfile("host1x_pollfd", &nvc_pollfd_fops, p, O_RDWR);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		kref_put(&p->ref, nvc_pollfd_free);
++		return PTR_ERR(file);
++	}
++	args.fd = fd;
++	if (copy_to_user(uarg, &args, sizeof(args))) {
++		fput(file);		/* release drops the poll fd */
++		put_unused_fd(fd);
++		return -EFAULT;
++	}
++	fd_install(fd, file);
++	return 0;
++}
++
++static long nvc_hf_trigger_pollfd(struct platform_device *host1x_pdev, void __user *uarg)
++{
++	struct host1x_trigger_pollfd args;
++	struct dma_fence *fence;
++	struct nvc_pollfd *p;
++	struct file *file;
++
++	if (copy_from_user(&args, uarg, sizeof(args)))
++		return -EFAULT;
++	file = fget(args.fd);
++	if (!file)
++		return -EINVAL;
++	if (file->f_op != &nvc_pollfd_fops) {
++		fput(file);
++		return -EINVAL;
++	}
++	p = file->private_data;
++	/* Not cancelled with timeout: an armed trigger waits like R36's. */
++	fence = nvc_hf_arm(host1x_pdev, args.id, args.threshold, false, p);
++	fput(file);
++	if (IS_ERR(fence))
++		return PTR_ERR(fence);
++	dma_fence_put(fence);
++	return 0;
++}
++
++static long nvc_hf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++{
++	void __user *uarg = (void __user *)arg;
++	struct platform_device *host1x_pdev;
++	long err;
++
++	host1x_pdev = nvc_enter();
++	if (!host1x_pdev)
++		return -ENODEV;
++	switch (cmd) {
++	case HOST1X_IOCTL_CREATE_FENCE:
++		err = nvc_hf_create_fence(host1x_pdev, uarg);
++		break;
++	case HOST1X_IOCTL_FENCE_EXTRACT:
++		err = nvc_hf_fence_extract(uarg);
++		break;
++	case HOST1X_IOCTL_CREATE_POLLFD:
++		err = nvc_hf_create_pollfd(uarg);
++		break;
++	case HOST1X_IOCTL_TRIGGER_POLLFD:
++		err = nvc_hf_trigger_pollfd(host1x_pdev, uarg);
++		break;
++	default:
++		err = -ENOTTY;
++	}
++	nvc_exit();
++	return err;
++}
++
++static const struct file_operations nvc_hf_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = nvc_hf_ioctl,
++	.compat_ioctl = nvc_hf_ioctl,
++};
++
++static struct miscdevice nvc_hf_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "host1x-fence",
++	.fops = &nvc_hf_fops,
++};
++
+ /* ---- attachment --------------------------------------------------------- */
+ 
+ int nvhost_compat_attach(struct platform_device *host1x_pdev)
+@@ -1219,6 +1624,11 @@ int nvhost_compat_attach(struct platform_device *host1x_pdev)
+ 		nvc_dying = false;
+ 		nvc_users = 1;
+ 		err = misc_register(&nvc_ctrl_misc);
++		if (!err) {
++			err = misc_register(&nvc_hf_misc);
++			if (err)
++				misc_deregister(&nvc_ctrl_misc);
++		}
+ 		if (err) {
+ 			nvc_host1x = NULL;
+ 			nvc_users = 0;
+@@ -1233,6 +1643,7 @@ void nvhost_compat_detach(struct platform_device *host1x_pdev)
+ {
+ 	struct nvc_notifier *n;
+ 	struct nvc_fence *fence;
++	struct nvc_hf *hf;
+ 
+ 	mutex_lock(&nvc_lock);
+ 	if (WARN_ON(!nvc_users || nvc_host1x != host1x_pdev) || --nvc_users) {
+@@ -1243,6 +1654,7 @@ void nvhost_compat_detach(struct platform_device *host1x_pdev)
+ 	mutex_unlock(&nvc_lock);
+ 
+ 	misc_deregister(&nvc_ctrl_misc);
++	misc_deregister(&nvc_hf_misc);
+ 	wake_up_all(&nvc_wait_wq);
+ 	wait_event(nvc_drain_wq, !READ_ONCE(nvc_inflight));
+ 
+@@ -1258,11 +1670,15 @@ void nvhost_compat_detach(struct platform_device *host1x_pdev)
+ 		if (!dma_fence_is_signaled(n->fence))
+ 			host1x_fence_cancel(n->fence);
+ 	}
++	/* host1x-fence: created and armed fences complete with -ETIMEDOUT. */
++	list_for_each_entry(hf, &nvc_hfs, node)
++		nvc_hf_cancel_locked(hf);
+ 	mutex_unlock(&nvc_lock);
+ 	flush_workqueue(nvc_wq);
+ 
+ 	mutex_lock(&nvc_lock);
+ 	WARN_ON(!list_empty(&nvc_notifiers));
++	WARN_ON(!list_empty(&nvc_hfs));
+ 	nvc_host1x = NULL;
+ 	/* Drained and torn down: a later attach (e.g. nvgpu reload) may proceed. */
+ 	WRITE_ONCE(nvc_dying, false);

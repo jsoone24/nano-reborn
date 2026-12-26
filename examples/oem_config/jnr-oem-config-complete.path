@@ -1,0 +1,13 @@
+# Nano Reborn first-boot setup: notice the first administrator account, whichever setup created it
+# (gnome-initial-setup on the desktop image, the text oem-config elsewhere), and end the setup state.
+[Unit]
+Description=Nano Reborn system configuration: watch for the first administrator account
+ConditionPathExists=/var/lib/nano-reborn/oem-config.pending
+
+[Path]
+PathChanged=/etc/passwd
+PathChanged=/etc/group
+Unit=jnr-oem-config-complete.service
+
+[Install]
+WantedBy=multi-user.target

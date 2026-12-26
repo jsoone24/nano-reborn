@@ -1,0 +1,12 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NV_GET_DRAM_INFO 8 "2026\-12\-23" "Nano Reborn" "System administration"
+.SH NAME
+nv_get_dram_info \- size, clock and bandwidth of the memory
+.SH SYNOPSIS
+.B sudo nv_get_dram_info
+.SH DESCRIPTION
+Shows the size of the memory, the clock of the memory now, its upper limit and the clocks that the kernel can set. The clocks need root rights. The maker of the memory chips is not shown.
+.SH SEE ALSO
+.BR tegrastats (1),
+.BR jetson_clocks (1)

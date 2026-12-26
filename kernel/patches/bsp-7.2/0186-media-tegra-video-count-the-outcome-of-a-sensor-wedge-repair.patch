@@ -1,0 +1,213 @@
+media: tegra-video: count the outcome of a sensor wedge repair
+
+BSP 0186.
+
+The outcome of a BSP 0177 repair can only be read from log text. This patch
+makes it a number:
+
+- argus_wedge_cleared[port], argus_wedge_repair_ok[port],
+  argus_wedge_repair_failed[port] (0444). A clear is counted once and
+  resolved by exactly one of ok/failed at the next stream-on that reaches
+  the sensor: ok only if the sensor then really streams; failed with the
+  sensor's own error in bypass (a fault of the sensor or its bus, which
+  repeats), or with a neutral message for a raw capture.
+- A state with s_stream_enabled set is a running stream, not a failed
+  stream-off: it is refused as before and never cleared (clearing it would
+  make the next s_stream(1) a no-op that reports success).
+- The pending outcome is dropped when the sensor unbinds.
+
+No change with argus_wedge_repair=0 (default) other than the three
+parameters reading 0.
+
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -105,6 +105,19 @@ MODULE_PARM_DESC(argus_rename_exposure,
+  * sensor's runtime PM is never touched here: its .disable_streams() has
+  * already dropped its reference, an extra put would underflow and
+  * pm_runtime_force_suspend() would disable runtime PM.
++ *
++ * BSP 0186: the outcome of a repair is counted, so that a test (or a
++ * watchdog) reads numbers instead of matching log text.
++ * argus_wedge_cleared[port] (0444): stale stream states cleared;
++ * argus_wedge_repair_ok[port] (0444): the first stream-on after a clear
++ * started the sensor (checked: it streams); argus_wedge_repair_failed[port]
++ * (0444): it did not. In bypass that is the sensor's own stream-on result
++ * (or a state that the clear does not cover), so the fault is in the sensor
++ * or its bus and repeats until that is cured; a raw capture cannot tell a
++ * sensor error from a VI/CSI one and says so. A clear is counted once until
++ * it is resolved, by exactly one of the two, at the next stream-on of that
++ * port that reaches the sensor. A state with s_stream_enabled set is not
++ * the failed stream-off this is for and is never cleared.
+  */
+ #define TEGRA_ARGUS_PORTS	6
+ 
+@@ -133,6 +146,21 @@ module_param_array(argus_sensor_already, uint, NULL, 0444);
+ MODULE_PARM_DESC(argus_sensor_already,
+ 		 "Per CSI port: stream-ons that found the sensor still streaming (BSP 0177)");
+ 
++static unsigned int argus_wedge_cleared[TEGRA_ARGUS_PORTS];
++module_param_array(argus_wedge_cleared, uint, NULL, 0444);
++MODULE_PARM_DESC(argus_wedge_cleared,
++		 "Per CSI port: stale sensor stream states cleared with argus_wedge_repair=1 (BSP 0186)");
++
++static unsigned int argus_wedge_repair_ok[TEGRA_ARGUS_PORTS];
++module_param_array(argus_wedge_repair_ok, uint, NULL, 0444);
++MODULE_PARM_DESC(argus_wedge_repair_ok,
++		 "Per CSI port: clears after which the next stream-on started the sensor (BSP 0186)");
++
++static unsigned int argus_wedge_repair_failed[TEGRA_ARGUS_PORTS];
++module_param_array(argus_wedge_repair_failed, uint, NULL, 0444);
++MODULE_PARM_DESC(argus_wedge_repair_failed,
++		 "Per CSI port: clears after which the next stream-on still failed (BSP 0186)");
++
+ #define R32_VI_CLASS		0x30
+ #define R32_VI_MODULEID		2
+ #define R32_VI_MODMUTEX		8
+@@ -202,6 +230,8 @@ struct tegra_argus_chan {
+ 	bool streaming;
+ 	bool mipi_on;
+ 	bool cil_on;
++	/* BSP 0186: a stream state was cleared; the next stream-on resolves it */
++	bool repair_pending;
+ };
+ 
+ /* --------------------------------------------------------------------- */
+@@ -969,8 +999,10 @@ void tegra_argus_sensor_unbind(struct tegra_vi_channel *chan,
+ {
+ 	struct tegra_argus_chan *ac = chan->argus;
+ 
+-	if (ac && ac->sensor == sd)
++	if (ac && ac->sensor == sd) {
+ 		tegra_argus_restore_exposure_name(ac);
++		ac->repair_pending = false;	/* BSP 0186: not this sensor's any more */
++	}
+ }
+ 
+ void tegra_argus_channel_cleanup(struct tegra_vi_channel *chan)
+@@ -1082,6 +1114,14 @@ static void tegra_argus_count(unsigned int *counters, struct tegra_argus_chan *a
+ 		WRITE_ONCE(counters[port], READ_ONCE(counters[port]) + 1);
+ }
+ 
++/* BSP 0186: a stale stream state was cleared; one count until it is resolved. */
++static void tegra_argus_cleared(struct tegra_argus_chan *ac)
++{
++	if (!ac->repair_pending)
++		tegra_argus_count(argus_wedge_cleared, ac);
++	ac->repair_pending = true;
++}
++
+ /*
+  * BSP 0177: at stream-on, before the sensor mode, the MIPI calibration and
+  * the CIL toggles, so that a sensor refused with -EALREADY gets no lane or
+@@ -1101,15 +1141,46 @@ static int tegra_argus_sensor_precheck(struct tegra_argus_chan *ac, const char *
+ 	tegra_argus_count(argus_sensor_already, ac);
+ 	dev_err(dev, "argus: sensor %s still streaming at stream-on (%s): -EALREADY (enabled_pads=%#llx s_stream_enabled=%d)\n",
+ 		sd->name, where, pads, s_on);
+-	if (!READ_ONCE(argus_wedge_repair) || *repaired)
++	/* BSP 0186: s_on means a running stream, not a failed stream-off */
++	if (!READ_ONCE(argus_wedge_repair) || *repaired || s_on)
+ 		return -EALREADY;
+ 	*repaired = true;
+ 	pads = tegra_argus_sensor_clear(sd);
++	tegra_argus_cleared(ac);	/* BSP 0186 */
+ 	dev_err(dev, "argus: sensor %s stream state cleared, stream-on retried once (enabled_pads was %#llx, tegra_video.argus_wedge_repair=1, BSP 0177)\n",
+ 		sd->name, pads);
+ 	return tegra_argus_sensor_streaming(sd, &pads, &s_on) ? -EALREADY : 0;
+ }
+ 
++/*
++ * BSP 0186: the result @ret of the first stream-on after a clear that
++ * reached the sensor (or was refused for it by the precheck). @raw: a raw
++ * capture, where @ret is the result of the whole VI/CSI/sensor start.
++ */
++static void tegra_argus_repair_result(struct tegra_argus_chan *ac, int ret, bool raw)
++{
++	struct device *dev = ac->chan->vi->dev;
++	bool s_on;
++	u64 pads;
++
++	if (!ac->repair_pending)
++		return;
++	ac->repair_pending = false;
++	if (ret >= 0 && tegra_argus_sensor_streaming(ac->sensor, &pads, &s_on)) {
++		tegra_argus_count(argus_wedge_repair_ok, ac);
++		dev_warn(dev, "argus: sensor %s started after its stream state was cleared (argus_wedge_repair_ok, BSP 0186)\n",
++			 ac->sensor->name);
++		return;
++	}
++	tegra_argus_count(argus_wedge_repair_failed, ac);
++	if (raw)
++		dev_err(dev, "argus: the raw capture stream-on after the stream state of sensor %s was cleared failed: %d (VI, CSI or sensor; argus_wedge_repair_failed, BSP 0186)\n",
++			ac->sensor->name, ret);
++	else
++		dev_err(dev, "argus: sensor %s did not start after its stream state was cleared: %d; not a stale state, the sensor or its bus fails (argus_wedge_repair_failed, BSP 0186)\n",
++			ac->sensor->name, ret);
++}
++
+ /* BSP 0177: after the stream-off, the sensor must not be streaming. */
+ static void tegra_argus_sensor_stop_check(struct tegra_argus_chan *ac)
+ {
+@@ -1123,9 +1194,10 @@ static void tegra_argus_sensor_stop_check(struct tegra_argus_chan *ac)
+ 	tegra_argus_count(argus_sensor_wedged, ac);
+ 	dev_err(dev, "argus: sensor %s wedged after stream-off (enabled_pads=%#llx)\n",
+ 		sd->name, pads);
+-	if (!READ_ONCE(argus_wedge_repair))
++	if (!READ_ONCE(argus_wedge_repair) || s_on)
+ 		return;
+ 	pads = tegra_argus_sensor_clear(sd);
++	tegra_argus_cleared(ac);	/* BSP 0186 */
+ 	dev_err(dev, "argus: sensor %s stream state cleared after stream-off (enabled_pads was %#llx, tegra_video.argus_wedge_repair=1, BSP 0177)\n",
+ 		sd->name, pads);
+ }
+@@ -1161,6 +1233,7 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 	/* BSP 0177: before the sensor mode, the MIPI calibration and the CIL */
+ 	ret = tegra_argus_sensor_precheck(ac, "precheck", &repaired);
+ 	if (ret < 0) {
++		tegra_argus_repair_result(ac, ret, false);	/* BSP 0186 */
+ 		dev_err(vi->dev, "argus: sensor stream on: %d\n", ret);
+ 		goto put_csi;
+ 	}
+@@ -1204,6 +1277,8 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 	if (ret == -EALREADY && !tegra_argus_sensor_precheck(ac, "s_stream", &repaired) &&
+ 	    READ_ONCE(argus_wedge_repair))
+ 		ret = v4l2_subdev_call(ac->sensor, video, s_stream, true);
++	/* BSP 0186: the sensor's own result (-ENOIOCTLCMD: no stream to check) */
++	tegra_argus_repair_result(ac, ret, false);
+ 	if (mipi) {
+ 		/* Results latch when the lanes reach LP-11 at sensor stream-on. */
+ 		err = tegra_mipi_finish_calibration(mipi);
+@@ -1253,6 +1328,15 @@ void tegra_argus_raw_check(struct tegra_vi_channel *chan, bool start)
+ 		tegra_argus_sensor_stop_check(ac);
+ }
+ 
++/* BSP 0186: the result of the raw capture stream-on that followed tegra_argus_raw_check(). */
++void tegra_argus_raw_result(struct tegra_vi_channel *chan, int ret)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++
++	if (ac && ac->ready && ac->sensor)
++		tegra_argus_repair_result(ac, ret, true);
++}
++
+ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan)
+ {
+ 	struct tegra_argus_chan *ac = chan->argus;
+--- a/drivers/staging/media/tegra-video/argus.h
++++ b/drivers/staging/media/tegra-video/argus.h
+@@ -24,5 +24,6 @@ bool tegra_argus_streaming(struct tegra_vi_channel *chan);
+ int tegra_argus_start_streaming(struct tegra_vi_channel *chan);
+ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan);
+ void tegra_argus_raw_check(struct tegra_vi_channel *chan, bool start);
++void tegra_argus_raw_result(struct tegra_vi_channel *chan, int ret);
+ 
+ #endif
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -505,6 +505,7 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 	tegra_channel_bw_start(chan);
+ 
+ 	ret = chan->vi->ops->vi_start_streaming(vq, count);
++	tegra_argus_raw_result(chan, ret);	/* BSP 0186 */
+ 	if (ret < 0) {
+ 		tegra_channel_bw_stop(chan);
+ 		pm_runtime_put(chan->vi->dev);

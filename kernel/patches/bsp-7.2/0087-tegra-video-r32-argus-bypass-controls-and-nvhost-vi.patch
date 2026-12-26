@@ -1,0 +1,2015 @@
+media: tegra-video: L4T R32 Argus kernel interface on Tegra210
+
+The L4T R32 kernel lets user space (nvargus-daemon) program VI, CSI and ISP
+itself. Its V4L2 video node has a "bypass" mode for this: STREAMON starts
+only the sensor (vi2_fops.c vi2_channel_start_streaming bypass branch; CSI
+s_stream returns at once), the sensor mode tables are published in the
+TEGRA_CAMERA_CID_SENSOR_*_PROPERTIES controls, and mode, gain, exposure and
+frame rate are tegracam controls (tegra-v4l2-camera.h, tegracam_ctrls.c,
+vi/channel.c). Implement that published control set on the upstream driver:
+
+- argus.c: tegra_video.argus (-1 auto: enabled when /tegra-camera-platform
+  is available in the DT, 0 off, 1 on).
+- R32 channel controls on the video node: Bypass Mode (default 0, -EBUSY
+  while the queue is busy), Override Enable, Height/Size Align, Low Latency,
+  Preferred Stride, Sensor Modes (read-only, number of DT modes) and the
+  four property arrays (signal, image, control, DV timings; dims
+  {num_modes, size/4}, same payload as R32 elems = num_modes * size).
+- tegracam controls of nv_imx219: Gain, Exposure, Frame Rate (INTEGER64,
+  mode ranges), Sensor Mode, Group Hold (accepted no-op; upstream imx219
+  applies each control at once). Values are converted to the upstream
+  sensor controls with the R32 nv_imx219 formulas: analogue gain
+  256 - 256 * gain_factor / gain, vblank = pix_clk * framerate_factor /
+  (line_length * fps) - height, exposure lines = us * pix_clk /
+  (exposure_factor * line_length), hblank = line_length - width.
+- r32-sensor-props.c / r32-camera.h: R32 sensor_common.c mode parsing
+  (modeN children of the sensor node) and the R32 UAPI structs, with
+  static_assert on their sizes (72/64/144/64) and the camera_ctrl ioctls.
+- Bypass STREAMON: VI and CSI powered, the sensor set to the selected mode
+  (sensor mode id, else matching width/height, else mode 0) and streamed,
+  CSI MIPI pads calibrated around sensor stream-on as upstream CSI does.
+  min_queued_buffers is 0 in bypass (R32 has no minimum); queued buffers
+  are returned at stream off. VB2_USERPTR is added to io_modes as R32.
+- /dev/nvhost-vi through the BSP 0085 shim: R32 class 0x30, module id 2,
+  module mutex 8, keepalive, REGRDWR over the R32 VI aperture (0x40000
+  bytes at 0x54080000, an extra mapping; the upstream VI and CSI nodes map
+  0x700/0x1300 of it), power_get = VI + CSI runtime PM and VI second-level
+  clock gating on (R32 tegra_vi2_power_on).
+- /dev/tegra_camera_ctrl: SET_BW recorded only (EMC stays with the
+  tegra210-emc policy), GET_BW reports the EMC rate * 16 bytes,
+  GET_CURR_REQ_ISO_BW returns the recorded ISO request.
+- The video node is renamed "vi-output, <sensor>" as on R32.
+
+With Argus off (no /tegra-camera-platform, the default DTB) nothing
+changes. With it on and bypass 0, raw V4L2 capture on the same node is
+unchanged. Failures in the Argus setup are logged and leave raw capture
+working.
+
+--- a/drivers/staging/media/tegra-video/Makefile
++++ b/drivers/staging/media/tegra-video/Makefile
+@@ -3,7 +3,9 @@ tegra-video-objs := \
+ 		video.o \
+ 		vi.o \
+ 		vip.o \
+-		csi.o
++		csi.o \
++		argus.o \
++		r32-sensor-props.o
+ 
+ tegra-video-$(CONFIG_ARCH_TEGRA_2x_SOC)  += tegra20.o
+ tegra-video-$(CONFIG_ARCH_TEGRA_3x_SOC)  += tegra20.o
+--- /dev/null
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -0,0 +1,1006 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T R32 Argus support for tegra-video on Tegra210, BSP 0087.
++ *
++ * The L4T R32 kernel lets user space (nvargus-daemon) program VI, CSI and
++ * ISP: the VI/CSI aperture through the /dev/nvhost-vi
++ * channel (MODULE_REGRDWR, SUBMIT, syncpoints), the ISP through
++ * /dev/nvhost-isp, the MIPI pads through the MIPI calibration node and the
++ * memory bandwidth through /dev/tegra_camera_ctrl. The V4L2 video node
++ * has a "bypass" mode for this (channel.c, tegracam_ctrls.c): the sensor
++ * mode tables are in the TEGRA_CAMERA_CID_SENSOR_*_PROPERTIES controls,
++ * mode, gain, exposure and frame rate are the tegracam controls, and
++ * STREAMON starts only the sensor (R32 vi2_channel_start_streaming bypass
++ * branch: tegra_channel_set_stream + write_blobs; CSI s_stream returns at
++ * once for a bypassed real sensor).
++ *
++ * This file reproduces that kernel contract on the upstream driver:
++ * - R32 channel controls (bypass, override, alignment, low latency,
++ *   preferred stride, sensor modes, the four property arrays) and the
++ *   tegracam controls of nv_imx219 (gain, exposure, frame rate, sensor
++ *   mode, group hold) on the video node. Values are converted to the
++ *   upstream sensor controls (analogue gain, vertical/horizontal blanking,
++ *   exposure lines) with the R32 nv_imx219 formulas and the mode tables.
++ * - Bypass STREAMON: VI and CSI powered, the source sensor set to the
++ *   selected mode and streamed, MIPI pads calibrated as upstream CSI does
++ *   around sensor stream-on. VI capture, CSI programming and ISP are left
++ *   to user space, as on R32.
++ * - /dev/nvhost-vi (R32 class 0x30, module id 2, modmutex 8, keepalive)
++ *   via the tegra-drm nvhost channel (BSP 0085) and /dev/tegra_camera_ctrl.
++ *
++ * Enabled with tegra_video.argus=1, or by default (-1) when the device
++ * tree has an available /tegra-camera-platform node (the Argus DTB of
++ * nvmap-integration 0021). Bypass defaults to 0, so raw V4L2 capture on
++ * the same node is unchanged unless a client selects bypass.
++ */
++
++#include <linux/clk.h>
++#include <linux/fs.h>
++#include <linux/host1x.h>
++#include <linux/io.h>
++#include <linux/math64.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/slab.h>
++#include <linux/tegra-mipi-cal.h>
++#include <linux/uaccess.h>
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-subdev.h>
++
++#include "argus.h"
++#include "csi.h"
++#include "r32-camera.h"
++#include "vi.h"
++#include "video.h"
++
++#if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL) && IS_REACHABLE(CONFIG_DRM_TEGRA)
++#include "../../../gpu/drm/tegra/nvhost_channel.h"
++#define TEGRA_ARGUS_NVHOST 1
++#else
++#define TEGRA_ARGUS_NVHOST 0
++#endif
++
++static int argus = -1;
++module_param(argus, int, 0444);
++MODULE_PARM_DESC(argus,
++		 "R32 Argus support: -1 auto (/tegra-camera-platform in DT), 0 off, 1 on");
++
++#define R32_VI_CLASS		0x30
++#define R32_VI_MODULEID		2
++#define R32_VI_MODMUTEX		8
++/*
++ * R32 VI module aperture (tegra210-soc-base.dtsi vi@54080000 reg size):
++ * VI2 channel and CSI/CIL/TPG registers, all reachable by user space through
++ * MODULE_REGRDWR. The upstream VI and CSI nodes map 0x700 and 0x1300 bytes
++ * of it; the R32 view is an additional mapping that claims no region.
++ */
++#define R32_VI_APERTURE_SIZE	0x40000
++#define VI_CFG_CG_CTRL		0x0b8
++#define VI_CG_2ND_LEVEL_EN	0x1
++
++/* bwmgr_bw_to_freq() / bwmgr_freq_to_bw() on T210 (16 bytes per EMC clock). */
++#define EMC_BYTES_PER_CLK	16
++
++struct tegra_vi_argus {
++	struct tegra_vi *vi;
++	struct tegra_video_device *vid;
++	struct miscdevice camctrl;
++	bool camctrl_registered;
++	struct mutex lock;		/* bw records */
++	u64 bw_noniso;
++	u64 bw_iso;
++	struct clk *emc;
++	void __iomem *r32_regs;
++	struct host1x_channel *channel;
++	struct nvhost_chan_dev *nvhost;
++	unsigned int vi_power;		/* nvhost keepalive users, under lock */
++};
++
++struct tegra_argus_chan {
++	struct tegra_vi_channel *chan;
++	struct v4l2_subdev *sensor;
++	struct tegra_csi_channel *csi_chan;
++	struct sensor_mode_properties *modes;
++	unsigned int num_modes;
++	bool ready;
++
++	/* R32 channel state (recorded; user space owns the capture layout) */
++	bool bypass;
++	bool override;
++	u32 height_align;
++	u32 size_align;
++	bool low_latency;
++	u32 preferred_stride;
++
++	/* tegracam state, in R32 units */
++	s64 mode_id;
++	s64 gain;
++	s64 exposure;
++	s64 framerate;
++	unsigned int cur_mode;
++
++	struct v4l2_ctrl *ctrl_gain;
++	struct v4l2_ctrl *ctrl_exposure;
++	struct v4l2_ctrl *ctrl_framerate;
++
++	/* upstream sensor controls the R32 values are converted to */
++	struct v4l2_ctrl *sd_again;
++	struct v4l2_ctrl *sd_exposure;
++	struct v4l2_ctrl *sd_vblank;
++	struct v4l2_ctrl *sd_hblank;
++
++	bool streaming;
++	bool mipi_on;
++};
++
++/* --------------------------------------------------------------------- */
++/* Power for the R32 VI module (nvhost-vi keepalive and REGRDWR).          */
++
++static int tegra_argus_power_get(void *data)
++{
++	struct tegra_vi_argus *va = data;
++	struct tegra_vi *vi = va->vi;
++	struct tegra_csi *csi = va->vid ? va->vid->csi : NULL;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(vi->dev);
++	if (ret < 0)
++		return ret;
++	if (csi) {
++		ret = pm_runtime_resume_and_get(csi->dev);
++		if (ret < 0) {
++			pm_runtime_put(vi->dev);
++			return ret;
++		}
++	}
++	/* R32 tegra_vi2_power_on(): second level clock gating on. */
++	writel(VI_CG_2ND_LEVEL_EN, vi->iomem + VI_CFG_CG_CTRL);
++	mutex_lock(&va->lock);
++	va->vi_power++;
++	mutex_unlock(&va->lock);
++	return 0;
++}
++
++static void tegra_argus_power_put(void *data)
++{
++	struct tegra_vi_argus *va = data;
++	struct tegra_csi *csi = va->vid ? va->vid->csi : NULL;
++
++	mutex_lock(&va->lock);
++	va->vi_power--;
++	mutex_unlock(&va->lock);
++	if (csi)
++		pm_runtime_put(csi->dev);
++	pm_runtime_put(va->vi->dev);
++}
++
++/* --------------------------------------------------------------------- */
++/* /dev/tegra_camera_ctrl (R32 tegra_camera_platform.c ioctls).           */
++
++static int tegra_camctrl_open(struct inode *inode, struct file *file)
++{
++	struct miscdevice *mdev = file->private_data;
++
++	file->private_data = container_of(mdev, struct tegra_vi_argus, camctrl);
++	return 0;
++}
++
++static long tegra_camctrl_ioctl(struct file *file, unsigned int cmd,
++				unsigned long arg)
++{
++	struct tegra_vi_argus *va = file->private_data;
++	void __user *uarg = (void __user *)arg;
++	u64 bw;
++
++	/* R32 dispatches on _IOC_NR only; unknown numbers return 0. */
++	switch (_IOC_NR(cmd)) {
++	case _IOC_NR(TEGRA_CAMERA_IOCTL_SET_BW): {
++		struct bw_info kcopy;
++
++		memset(&kcopy, 0, sizeof(kcopy));
++		if (copy_from_user(&kcopy, uarg, sizeof(kcopy)))
++			return -EFAULT;
++		mutex_lock(&va->lock);
++		if (kcopy.is_iso)
++			va->bw_iso = kcopy.bw;
++		else
++			va->bw_noniso = kcopy.bw;
++		mutex_unlock(&va->lock);
++		/*
++		 * R32 sets the EMC rate ((bw + 15) / 16 kHz) or the ISO
++		 * bandwidth. Here the request is recorded only: EMC is owned
++		 * by the tegra210-emc driver and its scaling policy.
++		 */
++		dev_dbg(va->vi->dev, "camera_ctrl: %s bw %llu (%llu kHz) recorded\n",
++			kcopy.is_iso ? "iso" : "non-iso", kcopy.bw,
++			div_u64(kcopy.bw + EMC_BYTES_PER_CLK - 1, EMC_BYTES_PER_CLK));
++		return 0;
++	}
++	case _IOC_NR(TEGRA_CAMERA_IOCTL_GET_BW):
++		bw = va->emc ? div_u64(clk_get_rate(va->emc), 1000) * EMC_BYTES_PER_CLK : 0;
++		if (copy_to_user(uarg, &bw, sizeof(bw)))
++			return -EFAULT;
++		return 0;
++	case _IOC_NR(TEGRA_CAMERA_IOCTL_GET_CURR_REQ_ISO_BW):
++		mutex_lock(&va->lock);
++		bw = va->bw_iso;
++		mutex_unlock(&va->lock);
++		if (copy_to_user(uarg, &bw, sizeof(bw)))
++			return -EFAULT;
++		return 0;
++	default:
++		return 0;
++	}
++}
++
++static const struct file_operations tegra_camctrl_fops = {
++	.owner = THIS_MODULE,
++	.open = tegra_camctrl_open,
++	.unlocked_ioctl = tegra_camctrl_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++};
++
++/* --------------------------------------------------------------------- */
++/* VI-level init/exit.                                                    */
++
++static bool tegra_argus_wanted(void)
++{
++	struct device_node *np;
++	bool avail;
++
++	if (argus >= 0)
++		return argus > 0;
++	np = of_find_node_by_path("/tegra-camera-platform");
++	avail = np && of_device_is_available(np);
++	of_node_put(np);
++	return avail;
++}
++
++static struct clk *tegra_argus_get_emc(struct device *dev)
++{
++	struct device_node *np;
++	struct clk *clk;
++
++	np = of_find_compatible_node(NULL, NULL, "nvidia,tegra210-emc");
++	if (!np)
++		return NULL;
++	clk = of_clk_get_by_name(np, "emc");
++	of_node_put(np);
++	if (IS_ERR(clk)) {
++		dev_info(dev, "argus: no EMC clock (%ld), GET_BW reports 0\n",
++			 PTR_ERR(clk));
++		return NULL;
++	}
++	return clk;
++}
++
++#if TEGRA_ARGUS_NVHOST
++static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
++{
++	struct tegra_vi *vi = va->vi;
++	struct resource *res;
++	struct tegra_nvhost_chan_desc desc = {
++		.client = &vi->client,
++		.clk = vi->clk,
++		.engine_class = R32_VI_CLASS,
++		.engine = "vi",
++		.drm = false,
++		.r32_moduleid = R32_VI_MODULEID,
++		.modmutexes = { R32_VI_MODMUTEX },
++		.num_modmutexes = 1,
++		.keepalive = true,
++		.power_get = tegra_argus_power_get,
++		.power_put = tegra_argus_power_put,
++		.power_data = va,
++	};
++	struct nvhost_chan_dev *nv;
++
++	res = platform_get_resource(to_platform_device(vi->dev), IORESOURCE_MEM, 0);
++	if (!res) {
++		dev_warn(vi->dev, "argus: no VI aperture, /dev/nvhost-vi not created\n");
++		return;
++	}
++	va->r32_regs = ioremap(res->start, R32_VI_APERTURE_SIZE);
++	if (!va->r32_regs) {
++		dev_warn(vi->dev, "argus: R32 VI aperture map failed, /dev/nvhost-vi not created\n");
++		return;
++	}
++	desc.regs = va->r32_regs;
++	desc.regs_size = R32_VI_APERTURE_SIZE;
++
++	va->channel = host1x_channel_request(&vi->client);
++	if (!va->channel) {
++		dev_warn(vi->dev, "argus: no host1x channel, /dev/nvhost-vi not created\n");
++		goto unmap;
++	}
++	desc.channel = va->channel;
++
++	nv = tegra_nvhost_channel_register_ext(&desc);
++	if (IS_ERR_OR_NULL(nv)) {
++		dev_warn(vi->dev, "argus: /dev/nvhost-vi registration failed: %ld\n",
++			 PTR_ERR(nv));
++		host1x_channel_put(va->channel);
++		va->channel = NULL;
++		goto unmap;
++	}
++	va->nvhost = nv;
++	dev_info(vi->dev, "argus: /dev/nvhost-vi (class 0x%x, module %u, aperture %pa+%#x)\n",
++		 R32_VI_CLASS, R32_VI_MODULEID, &res->start, R32_VI_APERTURE_SIZE);
++	return;
++
++unmap:
++	iounmap(va->r32_regs);
++	va->r32_regs = NULL;
++}
++
++static void tegra_argus_nvhost_exit(struct tegra_vi_argus *va)
++{
++	if (va->nvhost)
++		tegra_nvhost_channel_unregister(va->nvhost);
++	va->nvhost = NULL;
++	if (va->channel)
++		host1x_channel_put(va->channel);
++	va->channel = NULL;
++	if (va->r32_regs)
++		iounmap(va->r32_regs);
++	va->r32_regs = NULL;
++}
++#else
++static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
++{
++	dev_warn(va->vi->dev,
++		 "argus: built without the tegra-drm nvhost channel, /dev/nvhost-vi not created\n");
++}
++
++static void tegra_argus_nvhost_exit(struct tegra_vi_argus *va) {}
++#endif
++
++int tegra_vi_argus_init(struct tegra_vi *vi)
++{
++	struct tegra_vi_argus *va;
++	int ret;
++
++	vi->argus = NULL;
++	if (!tegra_argus_wanted())
++		return 0;
++
++	va = kzalloc(sizeof(*va), GFP_KERNEL);
++	if (!va)
++		return -ENOMEM;
++	va->vi = vi;
++	va->vid = dev_get_drvdata(vi->client.host);
++	mutex_init(&va->lock);
++	va->emc = tegra_argus_get_emc(vi->dev);
++
++	va->camctrl.minor = MISC_DYNAMIC_MINOR;
++	va->camctrl.name = "tegra_camera_ctrl";
++	va->camctrl.fops = &tegra_camctrl_fops;
++	va->camctrl.parent = vi->dev;
++	ret = misc_register(&va->camctrl);
++	if (ret)
++		dev_warn(vi->dev, "argus: /dev/tegra_camera_ctrl failed: %d\n", ret);
++	else
++		va->camctrl_registered = true;
++
++	tegra_argus_nvhost_init(va);
++	vi->argus = va;
++	dev_info(vi->dev, "argus: R32 Argus support enabled (bypass default off)\n");
++	return 0;
++}
++
++void tegra_vi_argus_exit(struct tegra_vi *vi)
++{
++	struct tegra_vi_argus *va = vi->argus;
++
++	if (!va)
++		return;
++	tegra_argus_nvhost_exit(va);
++	if (va->camctrl_registered)
++		misc_deregister(&va->camctrl);
++	clk_put(va->emc);
++	vi->argus = NULL;
++	kfree(va);
++}
++
++/* --------------------------------------------------------------------- */
++/* Conversions to the upstream sensor controls (R32 nv_imx219 formulas).  */
++
++static const struct sensor_mode_properties *
++tegra_argus_mode(struct tegra_argus_chan *ac)
++{
++	return &ac->modes[ac->cur_mode];
++}
++
++static s64 tegra_argus_clamp(struct v4l2_ctrl *ctrl, s64 v)
++{
++	return clamp_t(s64, v, ctrl->minimum, ctrl->maximum);
++}
++
++/* nv_imx219 set_gain: reg = 256 - 256 * gain_factor / gain. */
++static int tegra_argus_apply_gain(struct tegra_argus_chan *ac)
++{
++	const struct sensor_control_properties *cp =
++		&tegra_argus_mode(ac)->control_properties;
++	s64 gain = READ_ONCE(ac->gain);
++	s64 reg;
++
++	if (!ac->sd_again || gain <= 0)
++		return 0;
++	reg = 256 - div64_s64(256LL * cp->gain_factor, gain);
++	return v4l2_ctrl_s_ctrl(ac->sd_again, tegra_argus_clamp(ac->sd_again, reg));
++}
++
++/*
++ * nv_imx219 set_frame_rate: frame_length = pix_clk * framerate_factor /
++ * line_length / framerate; upstream vblank = frame_length - height.
++ */
++static int tegra_argus_apply_framerate(struct tegra_argus_chan *ac)
++{
++	const struct sensor_mode_properties *m = tegra_argus_mode(ac);
++	u64 pix_clk = m->signal_properties.pixel_clock.val;
++	u32 llp = m->image_properties.line_length;
++	s64 fr = READ_ONCE(ac->framerate);
++	u64 fl;
++
++	if (!ac->sd_vblank || fr <= 0 || !llp)
++		return 0;
++	fl = div64_u64(pix_clk * m->control_properties.framerate_factor,
++		       (u64)llp * fr);
++	return v4l2_ctrl_s_ctrl(ac->sd_vblank,
++				tegra_argus_clamp(ac->sd_vblank,
++						  (s64)fl - m->image_properties.height));
++}
++
++/*
++ * nv_imx219 set_exposure: coarse_time = exposure * pix_clk /
++ * exposure_factor / line_length (lines); clamped to the sensor range,
++ * which the vblank written before it determines.
++ */
++static int tegra_argus_apply_exposure(struct tegra_argus_chan *ac)
++{
++	const struct sensor_mode_properties *m = tegra_argus_mode(ac);
++	u64 pix_clk = m->signal_properties.pixel_clock.val;
++	u32 llp = m->image_properties.line_length;
++	u32 ef = m->control_properties.exposure_factor;
++	s64 exp = READ_ONCE(ac->exposure);
++	u64 lines;
++
++	if (!ac->sd_exposure || exp <= 0 || !llp || !ef)
++		return 0;
++	lines = div64_u64((u64)exp * pix_clk, (u64)ef * llp);
++	return v4l2_ctrl_s_ctrl(ac->sd_exposure,
++				tegra_argus_clamp(ac->sd_exposure, lines));
++}
++
++/* Mode line length on the upstream sensor: hblank = line_length - width. */
++static int tegra_argus_apply_hblank(struct tegra_argus_chan *ac)
++{
++	const struct sensor_mode_properties *m = tegra_argus_mode(ac);
++	s64 hb = (s64)m->image_properties.line_length - m->image_properties.width;
++
++	if (!ac->sd_hblank || (ac->sd_hblank->flags & V4L2_CTRL_FLAG_READ_ONLY))
++		return 0;
++	if (hb < ac->sd_hblank->minimum || hb > ac->sd_hblank->maximum) {
++		dev_warn(ac->chan->vi->dev,
++			 "argus: mode %u line_length %u outside the sensor hblank range [%lld, %lld]\n",
++			 ac->cur_mode, m->image_properties.line_length,
++			 ac->sd_hblank->minimum, ac->sd_hblank->maximum);
++		return 0;
++	}
++	return v4l2_ctrl_s_ctrl(ac->sd_hblank, hb);
++}
++
++/* tegracam_init_ctrl_ranges_by_mode() */
++static void tegra_argus_ranges_by_mode(struct tegra_argus_chan *ac)
++{
++	const struct sensor_control_properties *cp =
++		&tegra_argus_mode(ac)->control_properties;
++	int err = 0;
++
++	if (ac->ctrl_gain)
++		err |= v4l2_ctrl_modify_range(ac->ctrl_gain, cp->min_gain_val,
++					      cp->max_gain_val, cp->step_gain_val,
++					      cp->default_gain);
++	if (ac->ctrl_framerate)
++		err |= v4l2_ctrl_modify_range(ac->ctrl_framerate, cp->min_framerate,
++					      cp->max_framerate, cp->step_framerate,
++					      cp->default_framerate);
++	if (ac->ctrl_exposure)
++		err |= v4l2_ctrl_modify_range(ac->ctrl_exposure, cp->min_exp_time.val,
++					      cp->max_exp_time.val, cp->step_exp_time.val,
++					      cp->default_exp_time.val);
++	if (err)
++		dev_warn(ac->chan->vi->dev, "argus: mode %u control range update failed\n",
++			 ac->cur_mode);
++}
++
++/* --------------------------------------------------------------------- */
++/* Video node controls.                                                   */
++
++static const s64 switch_ctrl_qmenu[] = { 0, 1 };
++static const s64 size_align_ctrl_qmenu[] = { 1, 64 * 1024, 128 * 1024 };
++
++static int tegra_argus_s_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct tegra_vi_channel *chan = container_of(ctrl->handler,
++						     struct tegra_vi_channel,
++						     ctrl_handler);
++	struct tegra_argus_chan *ac = chan->argus;
++
++	if (!ac || !ac->ready)
++		return -ENODEV;
++
++	switch (ctrl->id) {
++	case TEGRA_CAMERA_CID_VI_BYPASS_MODE:
++		/* R32: no bypass change while the queue is busy. */
++		if (vb2_is_busy(&chan->queue))
++			return -EBUSY;
++		WRITE_ONCE(ac->bypass, switch_ctrl_qmenu[ctrl->val] != 0);
++		/*
++		 * Bypass STREAMON starts the sensor without queued buffers
++		 * (R32 has no minimum); raw capture keeps the upstream two.
++		 */
++		chan->queue.min_queued_buffers = ac->bypass ? 0 : 2;
++		chan->queue.min_reqbufs_allocation = ac->bypass ? 1 : 3;
++		return 0;
++	case TEGRA_CAMERA_CID_OVERRIDE_ENABLE:
++		ac->override = switch_ctrl_qmenu[ctrl->val] != 0;
++		return 0;
++	case TEGRA_CAMERA_CID_VI_HEIGHT_ALIGN:
++		ac->height_align = ctrl->val;
++		return 0;
++	case TEGRA_CAMERA_CID_VI_SIZE_ALIGN:
++		ac->size_align = size_align_ctrl_qmenu[ctrl->val];
++		return 0;
++	case TEGRA_CAMERA_CID_LOW_LATENCY:
++		ac->low_latency = ctrl->val;
++		return 0;
++	case TEGRA_CAMERA_CID_VI_PREFERRED_STRIDE:
++		ac->preferred_stride = ctrl->val;
++		return 0;
++	case TEGRA_CAMERA_CID_SENSOR_MODE_ID:
++		WRITE_ONCE(ac->mode_id, *ctrl->p_new.p_s64);
++		return 0;
++	case TEGRA_CAMERA_CID_GROUP_HOLD:
++		/* Upstream imx219 applies each control at once. */
++		return 0;
++	case TEGRA_CAMERA_CID_GAIN:
++		WRITE_ONCE(ac->gain, *ctrl->p_new.p_s64);
++		return tegra_argus_apply_gain(ac);
++	case TEGRA_CAMERA_CID_EXPOSURE:
++		WRITE_ONCE(ac->exposure, *ctrl->p_new.p_s64);
++		return tegra_argus_apply_exposure(ac);
++	case TEGRA_CAMERA_CID_FRAME_RATE:
++		WRITE_ONCE(ac->framerate, *ctrl->p_new.p_s64);
++		/* A new frame length changes the exposure limit. */
++		return tegra_argus_apply_framerate(ac) ?: tegra_argus_apply_exposure(ac);
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct v4l2_ctrl_ops tegra_argus_ctrl_ops = {
++	.s_ctrl = tegra_argus_s_ctrl,
++};
++
++static const struct v4l2_ctrl_config tegra_argus_common_ctrls[] = {
++	{
++		.ops = &tegra_argus_ctrl_ops,
++		.id = TEGRA_CAMERA_CID_VI_BYPASS_MODE,
++		.name = "Bypass Mode",
++		.type = V4L2_CTRL_TYPE_INTEGER_MENU,
++		.def = 0,
++		.min = 0,
++		.max = ARRAY_SIZE(switch_ctrl_qmenu) - 1,
++		.qmenu_int = switch_ctrl_qmenu,
++	}, {
++		.ops = &tegra_argus_ctrl_ops,
++		.id = TEGRA_CAMERA_CID_OVERRIDE_ENABLE,
++		.name = "Override Enable",
++		.type = V4L2_CTRL_TYPE_INTEGER_MENU,
++		.def = 0,
++		.min = 0,
++		.max = ARRAY_SIZE(switch_ctrl_qmenu) - 1,
++		.qmenu_int = switch_ctrl_qmenu,
++	}, {
++		.ops = &tegra_argus_ctrl_ops,
++		.id = TEGRA_CAMERA_CID_VI_HEIGHT_ALIGN,
++		.name = "Height Align",
++		.type = V4L2_CTRL_TYPE_INTEGER,
++		.min = 1,
++		.max = 16,
++		.step = 1,
++		.def = 1,
++	}, {
++		.ops = &tegra_argus_ctrl_ops,
++		.id = TEGRA_CAMERA_CID_VI_SIZE_ALIGN,
++		.name = "Size Align",
++		.type = V4L2_CTRL_TYPE_INTEGER_MENU,
++		.def = 0,
++		.min = 0,
++		.max = ARRAY_SIZE(size_align_ctrl_qmenu) - 1,
++		.qmenu_int = size_align_ctrl_qmenu,
++	}, {
++		.ops = &tegra_argus_ctrl_ops,
++		.id = TEGRA_CAMERA_CID_LOW_LATENCY,
++		.name = "Low Latency Mode",
++		.type = V4L2_CTRL_TYPE_BOOLEAN,
++		.min = 0,
++		.max = 1,
++		.step = 1,
++		.def = 0,
++	}, {
++		.ops = &tegra_argus_ctrl_ops,
++		.id = TEGRA_CAMERA_CID_VI_PREFERRED_STRIDE,
++		.name = "Preferred Stride",
++		.type = V4L2_CTRL_TYPE_INTEGER,
++		.min = 0,
++		.max = 65535,
++		.step = 1,
++		.def = 0,
++	}, {
++		.ops = &tegra_argus_ctrl_ops,
++		.id = TEGRA_CAMERA_CID_GROUP_HOLD,
++		.name = "Group Hold",
++		.type = V4L2_CTRL_TYPE_BOOLEAN,
++		.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
++		.min = 0,
++		.max = 1,
++		.step = 1,
++		.def = 0,
++	},
++};
++
++struct tegra_argus_array {
++	u32 id;
++	const char *name;
++	size_t size;
++	size_t offset;
++};
++
++#define ARGUS_ARRAY(cid, nm, field, type) {				\
++	.id = cid, .name = nm, .size = sizeof(type),			\
++	.offset = offsetof(struct sensor_mode_properties, field) }
++
++static const struct tegra_argus_array tegra_argus_arrays[] = {
++	ARGUS_ARRAY(TEGRA_CAMERA_CID_SENSOR_SIGNAL_PROPERTIES,
++		    "Sensor Signal Properties", signal_properties,
++		    struct sensor_signal_properties),
++	ARGUS_ARRAY(TEGRA_CAMERA_CID_SENSOR_IMAGE_PROPERTIES,
++		    "Sensor Image Properties", image_properties,
++		    struct sensor_image_properties),
++	ARGUS_ARRAY(TEGRA_CAMERA_CID_SENSOR_CONTROL_PROPERTIES,
++		    "Sensor Control Properties", control_properties,
++		    struct sensor_control_properties),
++	ARGUS_ARRAY(TEGRA_CAMERA_CID_SENSOR_DV_TIMINGS,
++		    "Sensor DV Timings", dv_timings,
++		    struct sensor_dv_timings),
++};
++
++static struct v4l2_ctrl *
++tegra_argus_new_s64(struct v4l2_ctrl_handler *hdl, u32 id, const char *name,
++		    s64 min, s64 max, u64 step, s64 def)
++{
++	struct v4l2_ctrl_config cfg = {
++		.ops = &tegra_argus_ctrl_ops,
++		.id = id,
++		.name = name,
++		.type = V4L2_CTRL_TYPE_INTEGER64,
++		.flags = V4L2_CTRL_FLAG_SLIDER,
++		.min = min,
++		.max = max,
++		.step = step ?: 1,
++		.def = clamp_t(s64, def, min, max),
++	};
++
++	return v4l2_ctrl_new_custom(hdl, &cfg, NULL);
++}
++
++static int tegra_argus_add_ctrls(struct tegra_argus_chan *ac)
++{
++	struct v4l2_ctrl_handler *hdl = &ac->chan->ctrl_handler;
++	const struct sensor_control_properties *cp = &ac->modes[0].control_properties;
++	struct v4l2_ctrl_config cfg;
++	struct v4l2_ctrl *ctrl;
++	unsigned int i, m;
++
++	for (i = 0; i < ARRAY_SIZE(tegra_argus_common_ctrls); i++)
++		v4l2_ctrl_new_custom(hdl, &tegra_argus_common_ctrls[i], NULL);
++
++	/* R32 "Sensor Modes": READ_ONLY, value = number of DT modes. */
++	memset(&cfg, 0, sizeof(cfg));
++	cfg.ops = &tegra_argus_ctrl_ops;
++	cfg.id = TEGRA_CAMERA_CID_SENSOR_MODES;
++	cfg.name = "Sensor Modes";
++	cfg.type = V4L2_CTRL_TYPE_INTEGER;
++	cfg.flags = V4L2_CTRL_FLAG_READ_ONLY;
++	cfg.min = 0;
++	cfg.max = MAX_NUM_SENSOR_MODES;
++	cfg.step = 1;
++	cfg.def = ac->num_modes;
++	v4l2_ctrl_new_custom(hdl, &cfg, NULL);
++
++	/*
++	 * The four property arrays: R32 declares dims {30, size} and then
++	 * sets elems to num_modes * size; here dims are {num_modes, size},
++	 * which gives the same elems and payload.
++	 */
++	for (i = 0; i < ARRAY_SIZE(tegra_argus_arrays); i++) {
++		const struct tegra_argus_array *a = &tegra_argus_arrays[i];
++
++		memset(&cfg, 0, sizeof(cfg));
++		cfg.ops = &tegra_argus_ctrl_ops;
++		cfg.id = a->id;
++		cfg.name = a->name;
++		cfg.type = V4L2_CTRL_TYPE_U32;
++		cfg.flags = V4L2_CTRL_FLAG_HAS_PAYLOAD | V4L2_CTRL_FLAG_READ_ONLY;
++		cfg.min = 0;
++		cfg.max = 0xffffffff;
++		cfg.step = 1;
++		cfg.def = 0;
++		cfg.dims[0] = ac->num_modes;
++		cfg.dims[1] = a->size / sizeof(u32);
++		ctrl = v4l2_ctrl_new_custom(hdl, &cfg, NULL);
++		if (!ctrl)
++			continue;
++		for (m = 0; m < ac->num_modes; m++) {
++			const void *src = (const u8 *)&ac->modes[m] + a->offset;
++
++			memcpy((u8 *)ctrl->p_cur.p + m * a->size, src, a->size);
++			memcpy((u8 *)ctrl->p_new.p + m * a->size, src, a->size);
++		}
++	}
++
++	/* tegracam controls of nv_imx219, mode 0 ranges (tegracam_init_ctrl_ranges). */
++	ac->ctrl_gain = tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_GAIN, "Gain",
++					    cp->min_gain_val, cp->max_gain_val,
++					    cp->step_gain_val, cp->default_gain);
++	ac->ctrl_exposure = tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_EXPOSURE, "Exposure",
++						cp->min_exp_time.val, cp->max_exp_time.val,
++						cp->step_exp_time.val,
++						cp->default_exp_time.val);
++	ac->ctrl_framerate = tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_FRAME_RATE,
++						 "Frame Rate", cp->min_framerate,
++						 cp->max_framerate, cp->step_framerate,
++						 cp->default_framerate);
++	tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_SENSOR_MODE_ID, "Sensor Mode",
++			    0, ac->num_modes, 1, 0);
++
++	return hdl->error;
++}
++
++/* --------------------------------------------------------------------- */
++/* Channel hooks.                                                         */
++
++void tegra_argus_channel_init(struct tegra_vi_channel *chan)
++{
++	if (!chan->vi->argus)
++		return;
++	/* R32 io_modes (vi/channel.c), user pointers included. */
++	chan->queue.io_modes |= VB2_USERPTR;
++}
++
++int tegra_argus_channel_setup(struct tegra_vi_channel *chan)
++{
++	struct tegra_vi_argus *va = chan->vi->argus;
++	struct tegra_argus_chan *ac;
++	struct v4l2_subdev *sensor, *bridge;
++	struct media_pad *pad;
++	int n, ret;
++
++	if (!va)
++		return 0;
++
++	pad = media_pad_remote_pad_first(&chan->pad);
++	bridge = pad ? media_entity_to_v4l2_subdev(pad->entity) : NULL;
++	sensor = tegra_channel_get_remote_source_subdev(chan);
++	if (!sensor || sensor == bridge || !sensor->dev || !sensor->dev->of_node)
++		return 0;
++
++	ac = kzalloc(sizeof(*ac), GFP_KERNEL);
++	if (!ac)
++		return -ENOMEM;
++	ac->chan = chan;
++	ac->sensor = sensor;
++	if (bridge && va->vid && va->vid->csi && bridge->dev == va->vid->csi->dev)
++		ac->csi_chan = to_csi_chan(bridge);
++
++	n = tegra_r32_parse_sensor_modes(sensor->dev, sensor->dev->of_node, &ac->modes);
++	if (n <= 0) {
++		dev_info(chan->vi->dev,
++			 "argus: %s has no R32 mode nodes (%d), Argus controls not added\n",
++			 sensor->name, n);
++		kfree(ac);
++		return 0;
++	}
++	ac->num_modes = n;
++	ac->height_align = 1;
++	ac->size_align = 1;
++	ac->gain = ac->modes[0].control_properties.default_gain;
++	ac->exposure = ac->modes[0].control_properties.default_exp_time.val;
++	ac->framerate = ac->modes[0].control_properties.default_framerate;
++
++	ac->sd_again = v4l2_ctrl_find(sensor->ctrl_handler, V4L2_CID_ANALOGUE_GAIN);
++	ac->sd_exposure = v4l2_ctrl_find(sensor->ctrl_handler, V4L2_CID_EXPOSURE);
++	ac->sd_vblank = v4l2_ctrl_find(sensor->ctrl_handler, V4L2_CID_VBLANK);
++	ac->sd_hblank = v4l2_ctrl_find(sensor->ctrl_handler, V4L2_CID_HBLANK);
++
++	chan->argus = ac;
++	ret = tegra_argus_add_ctrls(ac);
++	if (ret) {
++		/* Raw capture keeps working; the Argus controls refuse. */
++		dev_err(chan->vi->dev, "argus: control setup failed: %d\n", ret);
++		return 0;
++	}
++	ac->ready = true;
++
++	/* R32 video node name (vi/channel.c). */
++	snprintf(chan->video.name, sizeof(chan->video.name), "vi-output, %s",
++		 sensor->name);
++	dev_info(chan->vi->dev, "argus: %s: %u sensor modes, bypass control on %s\n",
++		 sensor->name, ac->num_modes, video_device_node_name(&chan->video));
++	return 0;
++}
++
++void tegra_argus_channel_cleanup(struct tegra_vi_channel *chan)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++
++	if (!ac)
++		return;
++	chan->argus = NULL;
++	kfree(ac->modes);
++	kfree(ac);
++}
++
++bool tegra_argus_bypass(struct tegra_vi_channel *chan)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++
++	return ac && ac->ready && READ_ONCE(ac->bypass);
++}
++
++bool tegra_argus_streaming(struct tegra_vi_channel *chan)
++{
++	return chan->argus && chan->argus->streaming;
++}
++
++static unsigned int tegra_argus_pick_mode(struct tegra_argus_chan *ac)
++{
++	s64 id = READ_ONCE(ac->mode_id);
++	unsigned int i;
++
++	/* R32: the sensor mode control wins when it names a DT mode. */
++	if (id >= 0 && id < ac->num_modes)
++		return id;
++	for (i = 0; i < ac->num_modes; i++)
++		if (ac->modes[i].image_properties.width == ac->chan->format.width &&
++		    ac->modes[i].image_properties.height == ac->chan->format.height)
++			return i;
++	return 0;
++}
++
++static int tegra_argus_set_sensor_mode(struct tegra_argus_chan *ac)
++{
++	const struct sensor_image_properties *ip =
++		&tegra_argus_mode(ac)->image_properties;
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = 0,
++	};
++	int ret;
++
++	ret = v4l2_subdev_call_state_active(ac->sensor, pad, get_fmt, &fmt);
++	if (ret < 0)
++		return ret;
++	if (fmt.format.width == ip->width && fmt.format.height == ip->height &&
++	    fmt.format.code == ac->chan->fmtinfo->code)
++		return 0;
++
++	fmt.format.width = ip->width;
++	fmt.format.height = ip->height;
++	fmt.format.code = ac->chan->fmtinfo->code;
++	ret = v4l2_subdev_call_state_active(ac->sensor, pad, set_fmt, &fmt);
++	if (ret < 0)
++		return ret;
++	if (fmt.format.width != ip->width || fmt.format.height != ip->height)
++		dev_warn(ac->chan->vi->dev,
++			 "argus: mode %u %ux%u not a sensor mode, sensor runs %ux%u\n",
++			 ac->cur_mode, ip->width, ip->height,
++			 fmt.format.width, fmt.format.height);
++	return 0;
++}
++
++int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++	struct tegra_vi *vi = chan->vi;
++	struct tegra_csi *csi = vi->argus && vi->argus->vid ? vi->argus->vid->csi : NULL;
++	struct tegra_mipi_device *mipi = ac->csi_chan ? ac->csi_chan->mipi : NULL;
++	int ret, err;
++
++	ret = pm_runtime_resume_and_get(vi->dev);
++	if (ret < 0)
++		return ret;
++	if (csi) {
++		ret = pm_runtime_resume_and_get(csi->dev);
++		if (ret < 0)
++			goto put_vi;
++	}
++
++	ac->cur_mode = tegra_argus_pick_mode(ac);
++	ret = tegra_argus_set_sensor_mode(ac);
++	if (ret < 0) {
++		dev_err(vi->dev, "argus: sensor mode %u: %d\n", ac->cur_mode, ret);
++		goto put_csi;
++	}
++	tegra_argus_ranges_by_mode(ac);
++	/* set_fmt reset the blanking: line length, frame rate, exposure, gain. */
++	tegra_argus_apply_hblank(ac);
++	tegra_argus_apply_framerate(ac);
++	tegra_argus_apply_exposure(ac);
++	tegra_argus_apply_gain(ac);
++
++	if (mipi) {
++		ret = tegra_mipi_enable(mipi);
++		if (ret < 0)
++			goto put_csi;
++		ac->mipi_on = true;
++		ret = tegra_mipi_start_calibration(mipi);
++		if (ret < 0)
++			goto mipi_off;
++	}
++
++	ret = v4l2_subdev_call(ac->sensor, video, s_stream, true);
++	if (mipi) {
++		/* Results latch when the lanes reach LP-11 at sensor stream-on. */
++		err = tegra_mipi_finish_calibration(mipi);
++		if (err < 0 && ret >= 0)
++			dev_warn(vi->dev, "argus: MIPI calibration: %d\n", err);
++	}
++	if (ret < 0 && ret != -ENOIOCTLCMD) {
++		dev_err(vi->dev, "argus: sensor stream on: %d\n", ret);
++		goto mipi_off;
++	}
++
++	ac->streaming = true;
++	dev_dbg(vi->dev, "argus: bypass stream on, mode %u\n", ac->cur_mode);
++	return 0;
++
++mipi_off:
++	if (ac->mipi_on)
++		tegra_mipi_disable(mipi);
++	ac->mipi_on = false;
++put_csi:
++	if (csi)
++		pm_runtime_put(csi->dev);
++put_vi:
++	pm_runtime_put(vi->dev);
++	return ret;
++}
++
++void tegra_argus_stop_streaming(struct tegra_vi_channel *chan)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++	struct tegra_vi *vi = chan->vi;
++	struct tegra_csi *csi = vi->argus && vi->argus->vid ? vi->argus->vid->csi : NULL;
++	int ret;
++
++	if (!ac->streaming)
++		return;
++	ret = v4l2_subdev_call(ac->sensor, video, s_stream, false);
++	if (ret < 0 && ret != -ENOIOCTLCMD)
++		dev_err(vi->dev, "argus: sensor stream off: %d\n", ret);
++	if (ac->mipi_on)
++		tegra_mipi_disable(ac->csi_chan->mipi);
++	ac->mipi_on = false;
++	ac->streaming = false;
++	if (csi)
++		pm_runtime_put(csi->dev);
++	pm_runtime_put(vi->dev);
++}
+--- /dev/null
++++ b/drivers/staging/media/tegra-video/argus.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * L4T R32 Argus (nvargus-daemon) support for tegra-video,
++ * BSP 0087. See argus.c.
++ */
++#ifndef __TEGRA_VIDEO_ARGUS_H__
++#define __TEGRA_VIDEO_ARGUS_H__
++
++#include <linux/types.h>
++
++struct tegra_vi;
++struct tegra_vi_channel;
++
++int tegra_vi_argus_init(struct tegra_vi *vi);
++void tegra_vi_argus_exit(struct tegra_vi *vi);
++void tegra_argus_channel_init(struct tegra_vi_channel *chan);
++int tegra_argus_channel_setup(struct tegra_vi_channel *chan);
++void tegra_argus_channel_cleanup(struct tegra_vi_channel *chan);
++bool tegra_argus_bypass(struct tegra_vi_channel *chan);
++bool tegra_argus_streaming(struct tegra_vi_channel *chan);
++int tegra_argus_start_streaming(struct tegra_vi_channel *chan);
++void tegra_argus_stop_streaming(struct tegra_vi_channel *chan);
++
++#endif
+--- /dev/null
++++ b/drivers/staging/media/tegra-video/r32-camera.h
+@@ -0,0 +1,177 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * L4T R32 camera user ABI (nvargus-daemon) of the
++ * VI video node and /dev/tegra_camera_ctrl, BSP 0087.
++ *
++ * Control ids and the sensor property structs are copied verbatim from L4T
++ * R32.7.6 include/media/tegra-v4l2-camera.h (Copyright (c) 2017-2020 NVIDIA
++ * Corporation, GPL-2.0): the union __u64val members give the structs 8-byte
++ * alignment with implicit padding, which is part of that user ABI, so the
++ * layout must not be repacked. Kernel internal only; nothing here is exported
++ * as uapi.
++ */
++#ifndef __TEGRA_VIDEO_R32_CAMERA_H__
++#define __TEGRA_VIDEO_R32_CAMERA_H__
++
++#include <linux/types.h>
++#include <linux/v4l2-controls.h>
++
++#define TEGRA_CAMERA_CID_BASE	(V4L2_CTRL_CLASS_CAMERA | 0x2000)
++
++#define TEGRA_CAMERA_CID_FRAME_LENGTH		(TEGRA_CAMERA_CID_BASE+0)
++#define TEGRA_CAMERA_CID_COARSE_TIME		(TEGRA_CAMERA_CID_BASE+1)
++#define TEGRA_CAMERA_CID_COARSE_TIME_SHORT	(TEGRA_CAMERA_CID_BASE+2)
++#define TEGRA_CAMERA_CID_GROUP_HOLD		(TEGRA_CAMERA_CID_BASE+3)
++#define TEGRA_CAMERA_CID_HDR_EN			(TEGRA_CAMERA_CID_BASE+4)
++#define TEGRA_CAMERA_CID_EEPROM_DATA		(TEGRA_CAMERA_CID_BASE+5)
++#define TEGRA_CAMERA_CID_OTP_DATA		(TEGRA_CAMERA_CID_BASE+6)
++#define TEGRA_CAMERA_CID_FUSE_ID		(TEGRA_CAMERA_CID_BASE+7)
++#define TEGRA_CAMERA_CID_SENSOR_MODE_ID		(TEGRA_CAMERA_CID_BASE+8)
++
++#define TEGRA_CAMERA_CID_GAIN			(TEGRA_CAMERA_CID_BASE+9)
++#define TEGRA_CAMERA_CID_EXPOSURE		(TEGRA_CAMERA_CID_BASE+10)
++#define TEGRA_CAMERA_CID_FRAME_RATE		(TEGRA_CAMERA_CID_BASE+11)
++#define TEGRA_CAMERA_CID_EXPOSURE_SHORT		(TEGRA_CAMERA_CID_BASE+12)
++
++#define TEGRA_CAMERA_CID_VI_BYPASS_MODE		(TEGRA_CAMERA_CID_BASE+100)
++#define TEGRA_CAMERA_CID_OVERRIDE_ENABLE	(TEGRA_CAMERA_CID_BASE+101)
++#define TEGRA_CAMERA_CID_VI_HEIGHT_ALIGN	(TEGRA_CAMERA_CID_BASE+102)
++#define TEGRA_CAMERA_CID_VI_SIZE_ALIGN		(TEGRA_CAMERA_CID_BASE+103)
++#define TEGRA_CAMERA_CID_WRITE_ISPFORMAT	(TEGRA_CAMERA_CID_BASE+104)
++
++#define TEGRA_CAMERA_CID_SENSOR_SIGNAL_PROPERTIES  (TEGRA_CAMERA_CID_BASE+105)
++#define TEGRA_CAMERA_CID_SENSOR_IMAGE_PROPERTIES   (TEGRA_CAMERA_CID_BASE+106)
++#define TEGRA_CAMERA_CID_SENSOR_CONTROL_PROPERTIES (TEGRA_CAMERA_CID_BASE+107)
++#define TEGRA_CAMERA_CID_SENSOR_DV_TIMINGS         (TEGRA_CAMERA_CID_BASE+108)
++#define TEGRA_CAMERA_CID_LOW_LATENCY         (TEGRA_CAMERA_CID_BASE+109)
++#define TEGRA_CAMERA_CID_VI_PREFERRED_STRIDE (TEGRA_CAMERA_CID_BASE+110)
++
++#define TEGRA_CAMERA_CID_SENSOR_MODES		(TEGRA_CAMERA_CID_BASE + 130)
++
++#define MAX_NUM_SENSOR_MODES		30
++#define OF_MAX_STR_LEN			256
++#define OF_SENSORMODE_PREFIX ("mode")
++
++#define	CSI_PHY_MODE_DPHY	0
++#define	CSI_PHY_MODE_CPHY	1
++#define	SLVS_EC			2
++
++struct unpackedU64 {
++	__u32 high;
++	__u32 low;
++};
++
++union __u64val {
++	struct unpackedU64 unpacked;
++	__u64 val;
++};
++
++struct sensor_signal_properties {
++	__u32 readout_orientation;
++	__u32 num_lanes;
++	__u32 mclk_freq;
++	union __u64val pixel_clock;
++	__u32 cil_settletime;
++	__u32 discontinuous_clk;
++	__u32 dpcm_enable;
++	__u32 tegra_sinterface;
++	__u32 phy_mode;
++	__u32 deskew_initial_enable;
++	__u32 deskew_periodic_enable;
++	union __u64val serdes_pixel_clock;
++	__u32 reserved[2];
++};
++
++struct sensor_image_properties {
++	__u32 width;
++	__u32 height;
++	__u32 line_length;
++	__u32 pixel_format;
++	__u32 embedded_metadata_height;
++	__u32 reserved[11];
++};
++
++struct sensor_dv_timings {
++	__u32 hfrontporch;
++	__u32 hsync;
++	__u32 hbackporch;
++	__u32 vfrontporch;
++	__u32 vsync;
++	__u32 vbackporch;
++	__u32 reserved[10];
++};
++
++struct sensor_control_properties {
++	__u32 gain_factor;
++	__u32 framerate_factor;
++	__u32 inherent_gain;
++	__u32 min_gain_val;
++	__u32 max_gain_val;
++	__u32 min_hdr_ratio;
++	__u32 max_hdr_ratio;
++	__u32 min_framerate;
++	__u32 max_framerate;
++	union __u64val min_exp_time;
++	union __u64val max_exp_time;
++	__u32 step_gain_val;
++	__u32 step_framerate;
++	__u32 exposure_factor;
++	union __u64val step_exp_time;
++	__u32 default_gain;
++	__u32 default_framerate;
++	union __u64val default_exp_time;
++	__u32 is_interlaced;
++	__u32 interlace_type;
++	__u32 reserved[10];
++};
++
++struct sensor_mode_properties {
++	struct sensor_signal_properties signal_properties;
++	struct sensor_image_properties image_properties;
++	struct sensor_control_properties control_properties;
++	struct sensor_dv_timings dv_timings;
++};
++
++#define SENSOR_SIGNAL_PROPERTIES_CID_SIZE \
++	(sizeof(struct sensor_signal_properties) / sizeof(__u32))
++#define SENSOR_IMAGE_PROPERTIES_CID_SIZE \
++	(sizeof(struct sensor_image_properties) / sizeof(__u32))
++#define SENSOR_CONTROL_PROPERTIES_CID_SIZE \
++	(sizeof(struct sensor_control_properties) / sizeof(__u32))
++#define SENSOR_DV_TIMINGS_CID_SIZE \
++	(sizeof(struct sensor_dv_timings) / sizeof(__u32))
++
++/* aarch64 R32 layout. */
++static_assert(sizeof(struct sensor_signal_properties) == 72);
++static_assert(sizeof(struct sensor_image_properties) == 64);
++static_assert(sizeof(struct sensor_control_properties) == 144);
++static_assert(sizeof(struct sensor_dv_timings) == 64);
++
++/* R32 kernel-4.9 uapi videodev2.h vendor fourccs (sensor_common.c). */
++#ifndef V4L2_PIX_FMT_XBGGR10P
++#define V4L2_PIX_FMT_XBGGR10P	v4l2_fourcc('X', 'B', 'G', 'P')
++#endif
++#ifndef V4L2_PIX_FMT_XRGGB10P
++#define V4L2_PIX_FMT_XRGGB10P	v4l2_fourcc('X', 'R', 'G', 'P')
++#endif
++
++struct device;
++struct device_node;
++int tegra_r32_parse_sensor_modes(struct device *dev, struct device_node *np,
++				 struct sensor_mode_properties **out);
++
++/* R32 uapi linux/tegra-camera.h (/dev/tegra_camera_ctrl). */
++struct bw_info {
++	__u8 is_iso;
++	__u64 bw;
++};
++
++#define TEGRA_CAMERA_IOCTL_SET_BW		_IOW('o', 1, struct bw_info)
++#define TEGRA_CAMERA_IOCTL_GET_BW		_IOR('o', 2, __u64)
++#define TEGRA_CAMERA_IOCTL_GET_CURR_REQ_ISO_BW	_IOR('o', 3, __u64)
++
++static_assert(TEGRA_CAMERA_IOCTL_SET_BW == 0x40106f01);
++static_assert(TEGRA_CAMERA_IOCTL_GET_BW == 0x80086f02);
++static_assert(TEGRA_CAMERA_IOCTL_GET_CURR_REQ_ISO_BW == 0x80086f03);
++
++#endif
+--- /dev/null
++++ b/drivers/staging/media/tegra-video/r32-sensor-props.c
+@@ -0,0 +1,608 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * R32 sensor mode properties from the device tree, BSP 0087.
++ *
++ * The property parsers below are copied verbatim from L4T R32.7.6
++ * drivers/media/platform/tegra/camera/sensor_common.c (Copyright (c)
++ * 2017-2019, NVIDIA CORPORATION, GPL-2.0) so that the mode tables that
++ * user space reads through the TEGRA_CAMERA_CID_SENSOR_*_PROPERTIES
++ * controls are built from the stock string-valued "modeN" nodes exactly
++ * as the R32 kernel did. Only the device-config part (sensor_cfg, unused
++ * by the T210 Argus path) is left out. Deviations from the R32 text:
++ * "depth" is u32 (R32 passed an int * as u32 *, an error with current
++ * compilers) and the alternate pixel_t string uses snprintf (R32 sprintf
++ * could overrun its 24-byte buffer with long DT strings); the R32
++ * misindented unconditional min_exp_time store keeps its behaviour.
++ */
++#include <linux/device.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/videodev2.h>
++
++#include "r32-camera.h"
++
++static int read_property_u32(
++	struct device_node *node, const char *name, u32 *value)
++{
++	const char *str;
++	int err = 0;
++
++	err = of_property_read_string(node, name, &str);
++	if (err)
++		return -ENODATA;
++
++	err = kstrtou32(str, 10, value);
++	if (err)
++		return -EFAULT;
++
++	return 0;
++}
++
++static int read_property_u64(
++	struct device_node *node, const char *name, u64 *value)
++{
++	const char *str;
++	int err = 0;
++
++	err = of_property_read_string(node, name, &str);
++	if (err)
++		return -ENODATA;
++
++	err = kstrtou64(str, 10, value);
++	if (err)
++		return -EFAULT;
++
++	return 0;
++}
++
++static int sensor_common_parse_signal_props(
++	struct device *dev, struct device_node *node,
++	struct sensor_signal_properties *signal)
++{
++	const char *temp_str;
++	int err = 0;
++	u32 value = 0;
++	u64 val64 = 0;
++
++	/* Do not report error for these properties yet */
++	err = read_property_u32(node, "readout_orientation", &value);
++	if (err)
++		signal->readout_orientation = 0;
++	else
++		signal->readout_orientation = value;
++
++	err = read_property_u32(node, "num_lanes", &value);
++	if (err)
++		signal->num_lanes = 0;
++	else
++		signal->num_lanes = value;
++
++	err = read_property_u32(node, "mclk_khz", &value);
++	if (err)
++		signal->mclk_freq = 0;
++	else
++		signal->mclk_freq = value;
++
++	err = read_property_u64(node, "pix_clk_hz", &val64);
++	if (err) {
++		dev_err(dev, "%s:pix_clk_hz property missing\n", __func__);
++		return err;
++	}
++	signal->pixel_clock.val = val64;
++
++	err = read_property_u64(node, "serdes_pix_clk_hz", &val64);
++	if (err)
++		signal->serdes_pixel_clock.val = 0;
++	else
++		signal->serdes_pixel_clock.val = val64;
++
++	if (signal->serdes_pixel_clock.val != 0ULL &&
++		signal->serdes_pixel_clock.val < signal->pixel_clock.val) {
++		dev_err(dev, "%s: serdes_pix_clk_hz is lower than pix_clk_hz!\n",
++				__func__);
++		return -EINVAL;
++	}
++
++	err = read_property_u32(node, "cil_settletime", &value);
++	if (err)
++		signal->cil_settletime = 0;
++	else
++		signal->cil_settletime = value;
++
++	/* initialize default if this prop not available */
++	err = of_property_read_string(node, "discontinuous_clk", &temp_str);
++	if (!err)
++		signal->discontinuous_clk =
++			!strncmp(temp_str, "yes", sizeof("yes"));
++	else
++		signal->discontinuous_clk = 1;
++
++	/* initialize default if this prop not available */
++	err = of_property_read_string(node, "dpcm_enable", &temp_str);
++	if (!err)
++		signal->dpcm_enable =
++			!strncmp(temp_str, "true", sizeof("true"));
++	else
++		signal->dpcm_enable = 0;
++
++	/* initialize default if this prop not available */
++	err = of_property_read_string(node,
++					"deskew_initial_enable", &temp_str);
++	if (!err)
++		signal->deskew_initial_enable =
++				!strncmp(temp_str, "true", sizeof("true"));
++	else
++		signal->deskew_initial_enable = 0;
++	err = of_property_read_string(node,
++					"deskew_periodic_enable", &temp_str);
++	if (!err)
++		signal->deskew_periodic_enable =
++				!strncmp(temp_str, "true", sizeof("true"));
++	else
++		signal->deskew_periodic_enable = 0;
++
++	err = of_property_read_string(node, "tegra_sinterface", &temp_str);
++	if (err) {
++		dev_err(dev,
++			"%s: tegra_sinterface property missing\n", __func__);
++		return err;
++	}
++
++	if (strcmp(temp_str, "serial_a") == 0)
++		signal->tegra_sinterface = 0;
++	else if (strcmp(temp_str, "serial_b") == 0)
++		signal->tegra_sinterface = 1;
++	else if (strcmp(temp_str, "serial_c") == 0)
++		signal->tegra_sinterface = 2;
++	else if (strcmp(temp_str, "serial_d") == 0)
++		signal->tegra_sinterface = 3;
++	else if (strcmp(temp_str, "serial_e") == 0)
++		signal->tegra_sinterface = 4;
++	else if (strcmp(temp_str, "serial_f") == 0)
++		signal->tegra_sinterface = 5;
++	else if (strcmp(temp_str, "serial_g") == 0)
++		signal->tegra_sinterface = 6;
++	else if (strcmp(temp_str, "serial_h") == 0)
++		signal->tegra_sinterface = 7;
++	else if (strcmp(temp_str, "host") == 0)
++		signal->tegra_sinterface = 0; /* for vivid driver */
++	else {
++		dev_err(dev,
++			"%s: tegra_sinterface property out of range\n",
++			__func__);
++		return -EINVAL;
++	}
++
++	err = of_property_read_string(node, "phy_mode", &temp_str);
++	if (err) {
++		dev_dbg(dev, "%s: use default phy mode DPHY\n", __func__);
++		signal->phy_mode = CSI_PHY_MODE_DPHY;
++	} else {
++		if (strcmp(temp_str, "CPHY") == 0)
++			signal->phy_mode = CSI_PHY_MODE_CPHY;
++		else if (strcmp(temp_str, "DPHY") == 0)
++			signal->phy_mode = CSI_PHY_MODE_DPHY;
++		else if (strcmp(temp_str, "SLVS") == 0)
++			signal->phy_mode = SLVS_EC;
++		else {
++			dev_err(dev, "%s: Invalid Phy mode\n", __func__);
++			return -EINVAL;
++		}
++	}
++
++	return 0;
++}
++
++static int extract_pixel_format(
++	const char *pixel_t, u32 *format)
++{
++	size_t size = strnlen(pixel_t, OF_MAX_STR_LEN);
++
++	if (strncmp(pixel_t, "bayer_bggr10", size) == 0)
++		*format = V4L2_PIX_FMT_SBGGR10;
++	else if (strncmp(pixel_t, "bayer_rggb10", size) == 0)
++		*format = V4L2_PIX_FMT_SRGGB10;
++	else if (strncmp(pixel_t, "bayer_grbg10", size) == 0)
++		*format = V4L2_PIX_FMT_SGRBG10;
++	else if (strncmp(pixel_t, "bayer_gbrg10", size) == 0)
++		*format = V4L2_PIX_FMT_SGBRG10;
++	else if (strncmp(pixel_t, "bayer_bggr12", size) == 0)
++		*format = V4L2_PIX_FMT_SBGGR12;
++	else if (strncmp(pixel_t, "bayer_rggb12", size) == 0)
++		*format = V4L2_PIX_FMT_SRGGB12;
++	else if (strncmp(pixel_t, "bayer_gbrg12", size) == 0)
++		*format = V4L2_PIX_FMT_SGBRG12;
++	else if (strncmp(pixel_t, "bayer_grbg12", size) == 0)
++		*format = V4L2_PIX_FMT_SGRBG12;
++	else if (strncmp(pixel_t, "rgb_rgb88824", size) == 0)
++		*format = V4L2_PIX_FMT_RGB24;
++	else if (strncmp(pixel_t, "bayer_wdr_pwl_rggb12", size) == 0)
++		*format = V4L2_PIX_FMT_SRGGB12;
++	else if (strncmp(pixel_t, "bayer_wdr_pwl_gbrg12", size) == 0)
++		*format = V4L2_PIX_FMT_SGBRG12;
++	else if (strncmp(pixel_t, "bayer_wdr_pwl_grbg12", size) == 0)
++		*format = V4L2_PIX_FMT_SGRBG12;
++	else if (strncmp(pixel_t, "bayer_wdr_dol_rggb10", size) == 0)
++		*format = V4L2_PIX_FMT_SRGGB10;
++	else if (strncmp(pixel_t, "bayer_xbggr10p", size) == 0)
++		*format = V4L2_PIX_FMT_XBGGR10P;
++	else if (strncmp(pixel_t, "bayer_xrggb10p", size) == 0)
++		*format = V4L2_PIX_FMT_XRGGB10P;
++	else if (strncmp(pixel_t, "yuv_yuyv16", size) == 0)
++		*format = V4L2_PIX_FMT_YUYV;
++	else if (strncmp(pixel_t, "yuv_yvyu16", size) == 0)
++		*format = V4L2_PIX_FMT_YVYU;
++	else if (strncmp(pixel_t, "yuv_uyvy16", size) == 0)
++		*format = V4L2_PIX_FMT_UYVY;
++	else if (strncmp(pixel_t, "yuv_vyuy16", size) == 0)
++		*format = V4L2_PIX_FMT_VYUY;
++	else {
++		pr_err("%s: Need to extend format%s\n", __func__, pixel_t);
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int sensor_common_parse_image_props(
++	struct device *dev, struct device_node *node,
++	struct sensor_image_properties *image)
++{
++	const char *temp_str;
++	int err = 0;
++	const char *phase_str, *mode_str;
++	u32 depth;
++	char pix_format[24];
++	u32 value = 0;
++
++	err = read_property_u32(node, "active_w",
++		&image->width);
++	if (err) {
++		dev_err(dev, "%s:active_w property missing\n", __func__);
++		goto fail;
++	}
++
++	err = read_property_u32(node, "active_h",
++		&image->height);
++	if (err) {
++		dev_err(dev, "%s:active_h property missing\n", __func__);
++		goto fail;
++	}
++
++	err = read_property_u32(node, "line_length",
++		&image->line_length);
++	if (err) {
++		dev_err(dev, "%s:Line length property missing\n", __func__);
++		goto fail;
++	}
++
++	/* embedded_metadata_height is optional */
++	err = read_property_u32(node, "embedded_metadata_height", &value);
++	if (err)
++		image->embedded_metadata_height = 0;
++	else
++		image->embedded_metadata_height = value;
++
++	err = of_property_read_string(node, "pixel_t", &temp_str);
++	if (err) {
++		/* pixel_t missing is only an error if alternate not provided */
++
++		/* check for alternative format string */
++		err = of_property_read_string(node, "pixel_phase", &phase_str);
++		if (err) {
++			dev_err(dev,
++				"%s:pixel_phase property missing.\n",
++				__func__);
++			dev_err(dev,
++				"%s:Either pixel_t or alternate must be present.\n",
++				__func__);
++			goto fail;
++		}
++		err = of_property_read_string(node, "mode_type", &mode_str);
++		if (err) {
++			dev_err(dev,
++				"%s:mode_type property missing.\n",
++				__func__);
++			dev_err(dev,
++				"%s:Either pixel_t or alternate must be present.\n",
++				__func__);
++			goto fail;
++		}
++		err = read_property_u32(node, "csi_pixel_bit_depth", &depth);
++		if (err) {
++			dev_err(dev,
++				"%s:csi_pixel_bit_depth property missing.\n",
++				__func__);
++			dev_err(dev,
++				"%s:Either pixel_t or alternate must be present.\n",
++				__func__);
++			goto fail;
++		}
++		snprintf(pix_format, sizeof(pix_format), "%s_%s%u",
++			 mode_str, phase_str, depth);
++		temp_str = pix_format;
++	}
++
++	err = extract_pixel_format(temp_str, &image->pixel_format);
++	if (err) {
++		dev_err(dev, "Unsupported pixel format\n");
++		goto fail;
++	}
++
++fail:
++	return err;
++}
++
++static int sensor_common_parse_dv_timings(
++	struct device *dev, struct device_node *node,
++	struct sensor_dv_timings *timings)
++{
++	int err = 0;
++	u32 value = 0;
++
++	/* Do not report error for these properties yet */
++	err = read_property_u32(node, "horz_front_porch", &value);
++	if (err)
++		timings->hfrontporch = 0;
++	else
++		timings->hfrontporch = value;
++
++	err = read_property_u32(node, "horz_sync", &value);
++	if (err)
++		timings->hsync = 0;
++	else
++		timings->hsync = value;
++
++	err = read_property_u32(node, "horz_back_porch", &value);
++	if (err)
++		timings->hbackporch = 0;
++	else
++		timings->hbackporch = value;
++
++	err = read_property_u32(node, "vert_front_porch", &value);
++	if (err)
++		timings->vfrontporch = 0;
++	else
++		timings->vfrontporch = value;
++
++	err = read_property_u32(node, "vert_sync", &value);
++	if (err)
++		timings->vsync = 0;
++	else
++		timings->vsync = value;
++
++	err = read_property_u32(node, "vert_back_porch", &value);
++	if (err)
++		timings->vbackporch = 0;
++	else
++		timings->vbackporch = value;
++
++	return 0;
++}
++
++static int sensor_common_parse_control_props(
++	struct device *dev, struct device_node *node,
++	struct sensor_control_properties *control)
++{
++	int err = 0;
++	u32 value = 0;
++	u64 val64 = 0;
++
++	err = read_property_u32(node, "gain_factor", &value);
++	if (err) {
++		dev_dbg(dev, "%s:%s:property missing\n",
++			__func__, "gain_factor");
++		control->gain_factor = 1;
++		return 0;
++	} else
++		control->gain_factor = value;
++
++	err = read_property_u32(node, "framerate_factor", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "framerate_factor");
++		control->framerate_factor = 1;
++	} else
++		control->framerate_factor = value;
++
++	err = read_property_u32(node, "exposure_factor", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "exposure_factor");
++		control->exposure_factor = 1;
++	} else
++		control->exposure_factor = value;
++
++	/* ignore err for this prop */
++	err = read_property_u32(node, "inherent_gain", &value);
++	if (err)
++		control->inherent_gain = 0;
++	else
++		control->inherent_gain = value;
++
++	err = read_property_u32(node, "min_gain_val", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "min_gain_val");
++		control->min_gain_val = 0;
++	} else
++		control->min_gain_val = value;
++
++	err = read_property_u32(node, "max_gain_val", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "max_gain_val");
++		control->max_gain_val = 0;
++	} else
++		control->max_gain_val = value;
++
++	err = read_property_u32(node, "step_gain_val", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "step_gain_val");
++		control->step_gain_val = 0;
++	} else
++		control->step_gain_val = value;
++
++	/* ignore err for this prop */
++	err = read_property_u32(node, "min_hdr_ratio", &value);
++	if (err)
++		control->min_hdr_ratio = 1;
++	else
++		control->min_hdr_ratio = value;
++
++	err = read_property_u32(node, "max_hdr_ratio", &value);
++	if (err)
++		control->max_hdr_ratio = 1;
++	else
++		control->max_hdr_ratio = value;
++
++	err = read_property_u32(node, "min_framerate", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "min_framerate");
++		control->min_framerate = 0;
++	} else
++		control->min_framerate = value;
++
++	err = read_property_u32(node, "max_framerate", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "max_framerate");
++		control->max_framerate = 0;
++	} else
++		control->max_framerate = value;
++
++	err = read_property_u32(node, "step_framerate", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "step_framerate");
++		control->step_framerate = 0;
++	} else
++		control->step_framerate = value;
++
++	err = read_property_u64(node, "min_exp_time", &val64);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "min_exp_time");
++		control->min_exp_time.val = 0;
++	}
++	/* R32 assigns unconditionally (val64 is still 0 on a miss). */
++	control->min_exp_time.val = val64;
++
++	err = read_property_u64(node, "max_exp_time", &val64);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "max_exp_time");
++		control->max_exp_time.val = 0;
++	} else
++		control->max_exp_time.val = val64;
++
++	err = read_property_u64(node, "step_exp_time", &val64);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "step_exp_time");
++		control->step_exp_time.val = 0;
++	} else
++		control->step_exp_time.val = val64;
++
++	err = read_property_u32(node, "default_gain", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "default_gain");
++		control->default_gain = 0;
++	} else
++		control->default_gain = value;
++
++	err = read_property_u32(node, "default_framerate", &value);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "default_framerate");
++		control->default_framerate = 0;
++	} else
++		control->default_framerate = value;
++
++	err = read_property_u64(node, "default_exp_time", &val64);
++	if (err) {
++		dev_err(dev, "%s:%s:property missing\n",
++			__func__, "default_exp_time");
++		control->default_exp_time.val = 0;
++	} else
++		control->default_exp_time.val = val64;
++
++	err = read_property_u32(node, "is_interlaced", &value);
++	if (err)
++		control->is_interlaced = 0;
++	else
++		control->is_interlaced = value;
++
++	err = read_property_u32(node, "interlaced_type", &value);
++	if (err)
++		control->interlace_type = 0;
++	else
++		control->interlace_type = value;
++
++	return 0;
++}
++
++/* R32 sensor_common_init_sensor_properties(), mode part. */
++int tegra_r32_parse_sensor_modes(struct device *dev, struct device_node *np,
++				 struct sensor_mode_properties **out)
++{
++	char temp_str[OF_MAX_STR_LEN];
++	struct sensor_mode_properties *modes;
++	struct device_node *node;
++	int num_modes = 0;
++	int err = 0, i;
++
++	*out = NULL;
++	for (i = 0; num_modes < MAX_NUM_SENSOR_MODES; i++) {
++		snprintf(temp_str, sizeof(temp_str), "%s%d",
++			OF_SENSORMODE_PREFIX, i);
++		node = of_get_child_by_name(np, temp_str);
++		of_node_put(node);
++		if (node == NULL)
++			break;
++		num_modes++;
++	}
++	if (!num_modes)
++		return 0;
++
++	modes = kcalloc(num_modes, sizeof(*modes), GFP_KERNEL);
++	if (!modes)
++		return -ENOMEM;
++
++	for (i = 0; i < num_modes; i++) {
++		snprintf(temp_str, sizeof(temp_str), "%s%d",
++			OF_SENSORMODE_PREFIX, i);
++		node = of_get_child_by_name(np, temp_str);
++		if (node == NULL) {
++			err = -ENODATA;
++			break;
++		}
++		err = sensor_common_parse_signal_props(dev, node,
++			&modes[i].signal_properties);
++		if (!err)
++			err = sensor_common_parse_image_props(dev, node,
++				&modes[i].image_properties);
++		if (!err)
++			err = sensor_common_parse_dv_timings(dev, node,
++				&modes[i].dv_timings);
++		if (!err)
++			err = sensor_common_parse_control_props(dev, node,
++				&modes[i].control_properties);
++		of_node_put(node);
++		if (err) {
++			dev_err(dev, "Failed to read %s props: %d\n",
++				temp_str, err);
++			break;
++		}
++	}
++	if (err) {
++		kfree(modes);
++		return err;
++	}
++	*out = modes;
++	return num_modes;
++}
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -27,6 +27,7 @@
+ 
+ #include <soc/tegra/pmc.h>
+ 
++#include "argus.h"
+ #include "vi.h"
+ #include "video.h"
+ 
+@@ -262,6 +263,18 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 	struct tegra_vi_channel *chan = vb2_get_drv_priv(vq);
+ 	int ret;
+ 
++	/*
++	 * R32 bypass (Argus): only the sensor is started; VI and CSI are
++	 * programmed by user space through /dev/nvhost-vi. Queued buffers
++	 * are not filled and return at stream off.
++	 */
++	if (tegra_argus_bypass(chan)) {
++		ret = tegra_argus_start_streaming(chan);
++		if (ret < 0)
++			tegra_channel_release_buffers(chan, VB2_BUF_STATE_QUEUED);
++		return ret;
++	}
++
+ 	ret = pm_runtime_resume_and_get(chan->vi->dev);
+ 	if (ret < 0) {
+ 		dev_err(chan->vi->dev, "failed to get runtime PM: %d\n", ret);
+@@ -279,6 +292,12 @@ static void tegra_channel_stop_streaming(struct vb2_queue *vq)
+ {
+ 	struct tegra_vi_channel *chan = vb2_get_drv_priv(vq);
+ 
++	if (tegra_argus_streaming(chan)) {
++		tegra_argus_stop_streaming(chan);
++		tegra_channel_release_buffers(chan, VB2_BUF_STATE_ERROR);
++		return;
++	}
++
+ 	chan->vi->ops->vi_stop_streaming(vq);
+ 	pm_runtime_put(chan->vi->dev);
+ }
+@@ -1083,6 +1102,7 @@ static int vi_fmts_bitmap_init(struct tegra_vi_channel *chan)
+ static void tegra_channel_cleanup(struct tegra_vi_channel *chan)
+ {
+ 	v4l2_ctrl_handler_free(&chan->ctrl_handler);
++	tegra_argus_channel_cleanup(chan);
+ 	media_entity_cleanup(&chan->video.entity);
+ 	chan->vi->ops->channel_host1x_syncpt_free(chan);
+ 	mutex_destroy(&chan->video_lock);
+@@ -1174,6 +1194,7 @@ static int tegra_channel_init(struct tegra_vi_channel *chan)
+ 	chan->queue.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+ 	chan->queue.min_queued_buffers = 2;
+ 	chan->queue.dev = vi->dev;
++	tegra_argus_channel_init(chan);
+ 	ret = vb2_queue_init(&chan->queue);
+ 	if (ret < 0) {
+ 		dev_err(vi->dev, "failed to initialize vb2 queue: %d\n", ret);
+@@ -1633,6 +1654,11 @@ static int tegra_vi_graph_notify_complete(struct v4l2_async_notifier *notifier)
+ 	subdev = tegra_channel_get_remote_source_subdev(chan);
+ 	v4l2_set_subdev_hostdata(subdev, chan);
+ 
++	/* R32 Argus controls; failure leaves raw capture unchanged. */
++	ret = tegra_argus_channel_setup(chan);
++	if (ret < 0)
++		dev_warn(vi->dev, "argus: channel setup failed: %d\n", ret);
++
+ 	return 0;
+ 
+ unregister_video:
+@@ -1807,6 +1833,10 @@ static int tegra_vi_init(struct host1x_client *client)
+ 
+ 	INIT_LIST_HEAD(&vi->vi_chans);
+ 
++	ret = tegra_vi_argus_init(vi);
++	if (ret < 0)
++		return ret;
++
+ 	if (IS_ENABLED(CONFIG_VIDEO_TEGRA_TPG))
+ 		ret = tegra_vi_tpg_channels_alloc(vi);
+ 	else
+@@ -1836,6 +1866,7 @@ free_chans:
+ 		list_del(&chan->list);
+ 		kfree(chan);
+ 	}
++	tegra_vi_argus_exit(vi);
+ 
+ 	return ret;
+ }
+@@ -1853,6 +1884,7 @@ static int tegra_vi_exit(struct host1x_client *client)
+ 
+ 	if (!IS_ENABLED(CONFIG_VIDEO_TEGRA_TPG))
+ 		tegra_vi_graph_cleanup(vi);
++	tegra_vi_argus_exit(vi);
+ 
+ 	return 0;
+ }
+--- a/drivers/staging/media/tegra-video/vi.h
++++ b/drivers/staging/media/tegra-video/vi.h
+@@ -98,6 +98,9 @@ struct tegra_vi_soc {
+  * @ops: vi operations
+  * @vi_chans: list head for VI channels
+  */
++struct tegra_vi_argus;
++struct tegra_argus_chan;
++
+ struct tegra_vi {
+ 	struct device *dev;
+ 	struct host1x_client client;
+@@ -106,6 +109,8 @@ struct tegra_vi {
+ 	const struct tegra_vi_soc *soc;
+ 	const struct tegra_vi_ops *ops;
+ 	struct list_head vi_chans;
++	/* L4T R32 Argus support (argus.c), NULL when disabled */
++	struct tegra_vi_argus *argus;
+ };
+ 
+ /**
+@@ -226,6 +231,9 @@ struct tegra_vi_channel {
+ 
+ 	bool hflip:1;
+ 	bool vflip:1;
++
++	/* L4T R32 Argus channel state (argus.c), NULL when not used */
++	struct tegra_argus_chan *argus;
+ };
+ 
+ /**

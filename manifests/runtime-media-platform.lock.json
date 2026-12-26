@@ -1,0 +1,42 @@
+{
+  "layer": "media-platform",
+  "provenance": "Versions, sizes and SHA-256 from Ubuntu's signed arm64 package indexes. The packages are unpacked, not installed.",
+  "packages": [
+    {
+      "package": "libmount1",
+      "version": "2.39.3-9ubuntu6.6",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/u/util-linux/libmount1_2.39.3-9ubuntu6.6_arm64.deb",
+      "filename": "libmount1_2.39.3-9ubuntu6.6_arm64.deb",
+      "bytes": 133662,
+      "sha256": "7c1a65b7f2b61e8bb4fa48ece49f065a88d2f1559a1b1b5be85f4898a2d818fe"
+    },
+    {
+      "package": "libblkid1",
+      "version": "2.39.3-9ubuntu6.6",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/u/util-linux/libblkid1_2.39.3-9ubuntu6.6_arm64.deb",
+      "filename": "libblkid1_2.39.3-9ubuntu6.6_arm64.deb",
+      "bytes": 124240,
+      "sha256": "a1750e39d8e446267f6334562e993795c25030c320852fba2fb589a0dc9e52d3"
+    },
+    {
+      "package": "libselinux1",
+      "version": "3.5-2ubuntu2.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2.1_arm64.deb",
+      "filename": "libselinux1_3.5-2ubuntu2.1_arm64.deb",
+      "bytes": 79946,
+      "sha256": "56630c4f009754e76808bf755072e634f8785a4dfbc8b1445213149e682f1502"
+    },
+    {
+      "package": "libuuid1",
+      "version": "2.39.3-9ubuntu6.6",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/u/util-linux/libuuid1_2.39.3-9ubuntu6.6_arm64.deb",
+      "filename": "libuuid1_2.39.3-9ubuntu6.6_arm64.deb",
+      "bytes": 36754,
+      "sha256": "5b567480e96bd683e3d03609d9129ba57ece4b486ce67b81a06aee28e4a87146"
+    }
+  ]
+}

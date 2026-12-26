@@ -1,0 +1,2291 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""jnr-argus-watchdog: restart nvargus-daemon after a wedged Argus capture session.
+
+Everything here acts on lines that the daemon, its clients, systemd and our kernel print, and on kernel counters.
+Basis: every daemon and client line matched here was read in the journal of our own Nano, where the programs print it in
+ordinary use (the file and function names are part of the printed text). The kernel lines, the syncpoint names,
+/dev/nvhost-ctrl and the tegra_video parameters come from our published kernel patches or from mainline Linux; the socket
+states are those of /proc/net/unix (proc(5), linux/net.h); the exit facts and message ids are systemd's (systemd.exec(5),
+systemd.service(5), sd-messages.h). The durations are settings chosen for this watchdog, not known limits of the daemon; most
+have an environment variable (list below). DRAIN_QUIET_S is longer than the 10 s after which our kernel times a host1x job out.
+
+Wedge seen on the Nano: after a stalled consumer (e.g. a VIC timeout) the daemon logs
+"SCF_AutocontrolACSync ... Sending critical error event", later "waitForIdle() timed out" in abortCaptures(); from then
+on it serves no session (no frames, provider or capture-session creation fails) until it is restarted, while
+host1x/VI/ISP are idle and complete.
+
+Triggers (lines of the CURRENT nvargus-daemon invocation; never client command lines):
+  * "Sending critical error event", "waitForIdle() timed out", and the propagating
+    "CaptureSessionImpl.cpp, function waitForIdle()" timeouts;
+  * a burst of BURST_N or more "Invalid socket" / "Broken pipe" lines within BURST_S seconds, when an
+    "Error Timeout" line was logged within TIMEOUT_WINDOW_S seconds before.
+  Bare "SCF: Error" is not used: the daemon logs "SCF: Error BadValue: NvPHSSendThroughputHints" at every healthy start.
+
+Armed detector. Camera progress is read per VI syncpoint (one capture channel per sensor stream).
+A syncpoint that advances after the trigger is a live stream. Disarm only when, SETTLE_S or more after the trigger,
+every live stream seen since the trigger advanced within the last STALL_S seconds, continuously for CONFIRM_S seconds.
+A syncpoint that disappears (its session closed and freed it) leaves the set. Restart when no VI syncpoint advanced for
+STALL_S seconds, or when ARM_MAX_S after the trigger a live stream is still stopped for STALL_S or more (partial stall).
+Outside an arming the known VI syncpoints are sampled every BG_S seconds; at a trigger every syncpoint that advanced
+within ACTIVE_S seconds before it is a live stream of the set.
+A partial stall (a live stream stopped while another still advances) with a sensor-side refusal ("sensor stream on: -N",
+a wedge line, imx219 -121) from SCOPE_S seconds before the arming trigger up to the decision is STEP restart SKIPPED: a
+restart of the daemon cannot make the refusing sensor stream, and it ends the healthy session.
+
+Liveness probe: a provider request is a daemon "Connection established" line; a provider failure is a client
+report "Cannot create camera provider" / "Failed to create CameraProvider" (journal identifier CLIENT_IDENT) or a daemon
+"createCaptureSessionInternal" error. When a failure was seen and LIVE_S seconds passed since the first unanswered
+request with no VI progress -> restart.
+
+Restart job. Every restart RECORD carries its trigger kind, its reason and the outcomes of these gates:
+  1. Drain gate before the stop: DRAIN_QUIET_S seconds with no VI/ISP timeout or reset line in the kernel log and no
+     VI/ISP syncpoint pending (max == min; for a raw V4L2 pair the rule below), at most DRAIN_MAX_S seconds; at the
+     deadline the restart goes on, logged queue_not_drained.
+  2. Stop, not restart: `systemctl stop`, then the unit's cgroup.procs must be empty within EMPTY_MAX_S, else
+     BLOCKED old_daemon_in_teardown and HOLD (no start).
+  3. Sensor gate before the start: within SENSOR_S every SENSOR_GLOB runtime_status is "suspended" and the
+     WEDGE_GLOB counters did not move since the stop; else BLOCKED sensor_gate and HOLD (no start).
+  4. Start, then a probation of PROBATION_S seconds; its result is a STEP of its own.
+SIGUSR1 runs one restart job with kind `injected`, under the same HOLD and rate-limit rules.
+
+Probation outcomes:
+  * A sensor event ("stream on: -N", wedge line, imx219 -121) that is not quarantined (see below): stop the daemon,
+    STEP restart FAIL, STEP sensor_fault BLOCKED reason fixture_<device>, permanent HOLD.
+  * 2 or more VI/ISP timeouts and no such sensor event: STEP restart FAIL and a temporary HOLD. The daemon is left running
+    (the recovery is the kernel's); triggers are ignored. The HOLD ends when the drain gate has been clean for
+    HOLD_CLEAN_S seconds; normal arming then resumes.
+  * HOLD_REPEAT_N temporary HOLDs within HOLD_REPEAT_S seconds: an expiring HOLD, STEP restart BLOCKED
+    repeated_recovery_chain. Its cool-down is COOL_S seconds, doubled for each failed trial up to COOL_MAX_S.
+    It is released when the cool-down is over, no VI/ISP timeout or reset line was seen for HOLD_CLEAN_S, and the VI/ISP
+    syncpoints are drained or advancing (checked for at most CHAIN_SYNC_S); otherwise the release is deferred and the next
+    cool-down is longer (STEP chain_hold DEFERRED). A poisoned daemon is restarted in the release tick. The first restart
+    after a release is the trial (STEP chain_trial). A failed trial starts the HOLD again at the next level. The level is
+    reset only after a trial probation PASS in which a VI syncpoint advanced in at least CHAIN_LIVE_N samples, followed by
+    LEVEL_QUIET_S quiet seconds. A wedge or -121 line of a sensor without quarantine or quarantine history, seen within
+    the last HOLD_REPEAT_S or while the cool-down runs, makes the HOLD permanent (STEP chain_hold CANCELLED). A text
+    ..._no_further_automatic_restarts always means a permanent HOLD.
+
+Deferred restart: a restart that the rate limit refuses is kept as one request (STEP restart DEFERRED), due when the
+oldest restart leaves the WINDOW_S window. At the due time it arms (kind deferred_<kind>) on a fresh baseline and the
+armed detector decides: a confirmed stall restarts through the job above, confirmed progress -> STEP deferred CLEARED,
+a HOLD -> STEP deferred DROPPED.
+
+Sensor quarantine (one sensor that refuses to stream must not end the session of another one):
+  * Attribution: a "sensor stream on: -N" line belongs to sensor X (i2c name, e.g. 8-0010) only when the kernel's
+    line "argus: sensor <model> X still streaming at stream-on (precheck)" came within 1 s before it; -121 and wedge
+    lines name X themselves. The label from last_sensor() is only used in reason texts.
+  * Configured sensors: SENSOR_GLOB device names, kernel "argus: <model> X: N sensor modes, bypass control on videoK"
+    lines (live: read once at start from the boot's kernel journal) and SENSORS (K:X,...); the same lines map the
+    Argus index K (client "sensor=K") to X.
+  * In probation, a sensor event is quarantined (STEP sensor_fault QUARANTINED, the daemon is not stopped, no HOLD,
+    probation goes on) only when it is a stream-on refusal attributed to a configured X, X had a sensor event within
+    WINDOW_S before the restart (recurring), X had no -121/wedge event (hardware fault) in that window or in probation,
+    and another configured sensor is not quarantined. Otherwise STEP quarantine REFUSED and the first outcome above.
+  * A quarantined X's kernel events are not probation evidence and its client provider failures are not liveness
+    evidence. Every other rule is unchanged.
+  * It is released only on X's own evidence: a client line "sensor=K ... frames=F" with F >= 1 (STEP sensor_fault
+    RELEASED). The kernel logs no successful stream-on, so nothing else releases it.
+  * At each restart of the daemon by this watchdog the quarantine moves to a history (STEP quarantine RECORD
+    rejudge_at_restart_*). A sensor of the history counts as recurring. Its wedge and -121 lines are logged (STEP
+    sensor_fault IGNORED) and ignored, its client provider failures stay ignored for liveness, and its stream-on refusal
+    quarantines it again. It leaves the history on its own frames= client line.
+
+Poisoned daemon (seen on the Nano: a forced provider destruction left the daemon accepting no new client while the
+old session kept streaming, so no "Connection established" line came and the liveness probe saw nothing):
+  * A daemon line of the current invocation with "Forced destruction will now proceed" -> STEP poisoned RECORD. A
+    waitForIdle timeout alone, after which the daemon can still accept clients, is only STEP poisoned SUSPECT, and
+    poisoned when the next rule confirms it; POISON_WFI=1 makes it poisoned at once.
+  * Live only: /proc/net/unix lines of SOCKET every BG_S; a queued, not accepted connection (St 02) present in every
+    sample for ACCEPT_S -> poisoned, kind unaccepted_client. An accepted connection (St 03 count up) with no "Connection
+    established" text within LIVE_S is only recorded. No process or argv data is read.
+  * Recovery: restart at once through the restart job, kind poisoned_<kind>; this comes before the SKIPPED rule for
+    partial stalls. The rate limit defers it (DEFERRED); a still poisoned deferral restarts at its due time without a
+    stall re-check (CLEARED if the poison is gone); it waits for GRACE_S and for a temporary HOLD to end; another HOLD
+    blocks it (BLOCKED, once). A restart RECORD clears the poison (STEP poisoned CLEARED); live, an invocation change
+    clears it too.
+
+Crash records of the daemon (logging only: no restart, quarantine, probation or HOLD comes from a crash; it clears only
+the suspect/poison state of the old invocation, STEP poisoned CLEARED reason crash_of_old_invocation):
+  * Three sources can report one crash; the first gives STEP crash RECORD, the others confirm it (no second RECORD):
+      shim  a daemon line "JNR_ARGUS_CRASH v=2 ..." (jnr-argus-crash.so);
+      pid1  systemd's process-exit record of the unit (MESSAGE_ID 98e32220...) with EXIT_CODE=dumped or killed by a fault
+            signal (ILL/TRAP/ABRT/BUS/FPE/SEGV);
+      exit  the line "JNR_ARGUS_EXIT v=1 result=$SERVICE_RESULT code=$EXIT_CODE status=$EXIT_STATUS inv=$INVOCATION_ID"
+            of the unit's ExecStopPost=- helper (56-jnr-argus-exit.conf, jnr-argus-exit), with the same two conditions.
+            It also works when the image boots with systemd.log_target=console and PID1 writes no journal record.
+            Missing/garbage fields -> STEP exit IGNORED (never a crash).
+    An exit inside the watchdog's own stop window -> STEP crash IGNORED. That window ends 5 s after its start of the daemon,
+    or when its restart job ends BLOCKED.
+  * One window matches a shim line and a stop record of the same crash: stop record time - shim time in
+    [-DEDUP_EARLY_S 5, DEDUP_LATE_S 60]. A shim line processed after the stop record, and a second shim line of the same pid
+    within 5 s, are STEP crash ATTRIBUTED, not a new crash.
+  * STEP crash RECOVERED outage_s: the first source that sees the new start closes the crash.
+      recovered_pid1       the restart-scheduled (5eb03494...) and then the first unit-started (39f53479...) record at or
+                           after the crash time;
+      recovered_unitstate  live: `systemctl show` finds the unit active with a MainPID in a new invocation (or, without an
+                           invocation id, a higher NRestarts or another MainPID). outage_s =
+                           ExecMainStartTimestampMonotonic - the crash time, both CLOCK_MONOTONIC (journal
+                           __MONOTONIC_TIMESTAMP and time.monotonic, checked at start; otherwise the poll time is used, the
+                           reason says start_poll, and a start counts only after a real restart since the RECORD).
+  * `systemctl show` runs only while a crash is open (every UNIT_FAST_S), for UNIT_WATCH_S after a stop marker (exit line,
+    PID1 unit record, crash RECORD) or while an NRestarts rise is pending (every UNIT_POLL_S), else once per UNIT_IDLE_S; one
+    call is bounded by UNIT_TIMEOUT_S.
+  * Other ends of an open crash: a failed/dead unit for UNRECOVERED_S -> UNRECOVERED (not counted while the watchdog's own
+    job keeps the unit down); a crash of a later invocation -> RECOVERED from that invocation's start, else SUPERSEDED; no
+    state can close it -> STALE (after UNIT_STALE_S; at once when the crashed pid is not the MainPID of the same invocation,
+    or when a new invocation started before the crash record's time). A late stop record of a STALE crash is ATTRIBUTED
+    late_stop. An NRestarts rise with no crash RECORD in the 60 s before and none within 5 s -> STEP unit RECORD
+    auto_restart_without_crash_record.
+
+Raw V4L2 captures. The tegra-video driver has a pair of client-managed syncpoints (names like 7-54080000.vi, RAW_VI). Their
+max counts only software reservations, and the end of a raw capture leaves min and max apart by an offset that depends on
+timing. Such a pair with min != max is pending when ANY of these is true:
+  * a raw capture kernel thread exists (/proc/PID/comm matches RAW_KTHREAD and PF_KTHREAD is set in /proc/PID/stat or ppid
+    is 2; one fresh PROC scan per gate evaluation, shared by the ids of that evaluation);
+  * a SENSOR_GLOB runtime_status is not "suspended";
+  * its min changed within RAW_IDLE_S or was never sampled before;
+  * a value or PROC is unreadable.
+Otherwise the static offset is idle, and the texts of the drain gate, hold_end and chain_hold_end name it:
+_raw_vi_idle_<id:min/max.>_k0. Every other VI/ISP id is pending when min != max; an unreadable value of such an id is skipped
+by the drain gate and is UNKNOWN at the chain HOLD release.
+Known limit: the client-managed syncpoints of an Argus channel, N-vi_<user> / N-isp_<user>, match neither VI nor ISP.
+
+Syncpoint reads: values come from the /dev/nvhost-ctrl SYNCPT_READ / READ_MAX ioctls. The host1x debugfs `status` file is read
+only to learn the VI/ISP syncpoint ids: at start, SCAN_DELAY_S after a provider request, at an arming, at the start of the drain
+gate and at a chain HOLD release with an unknown syncpoint; a read over 200 ms is logged.
+
+Saved state: STATE (json) keeps the HOLDs, the chain level, the quarantine history and a running trial, so they survive a
+restart of this process (restore_state()). Its times are CLOCK_MONOTONIC values.
+
+Replay: REPLAY=<journal text> runs the state machine over an archived journal (short-monotonic, short-precise or
+short-iso lines; REPLAY_PROGRESS=<file> of "<seconds> <sensor> <frames>" lines stands in for VI progress) with
+simulated time and no system action, printing the decision trace. A replay never polls the unit state.
+  * REPLAY_ANCHOR=<file with the original restart lines> logs the replay's own restart decisions (STEP decision RECORD ...
+    anchored_decision_only) without acting, and runs one gated restart job (kind anchored) at each original restart time, so
+    probation sees the recorded post-restart events. A replay cannot test the reaction to its own (differently timed) restart.
+  * REPLAY_PID1=1 adds the unit's systemd text lines. REPLAY_TAIL adds seconds after the last line.
+DRY=1 logs and takes no action. DRAIN_PROBE=1 runs one read-only diagnostic of the drain rule (drain_probe()).
+
+Rate limit: at most MAX restarts per WINDOW_S seconds, GRACE_S seconds of ignored triggers and liveness failures after each
+restart. Every decision is one STEP line on stdout (the journal).
+
+Environment (JNR_ARGWD_*, defaults in brackets):
+  detector     STALL_S (8), SETTLE_S (12), CONFIRM_S (20), ARM_MAX_S (90), BG_S (2), ACTIVE_S (10), LIVE_S (30), BURST_N (4),
+               BURST_S (5), TIMEOUT_WINDOW_S (120), SCOPE_S (120)
+  restart      MAX (3), WINDOW_S (600), GRACE_S (20), DRAIN_QUIET_S (12), DRAIN_MAX_S (60), EMPTY_MAX_S (120), SENSOR_S (3),
+               PROBATION_S (60), SCAN_DELAY_S (5), RAW_IDLE_S (2)
+  HOLD         HOLD_CLEAN_S (120), HOLD_REPEAT_N (3), HOLD_REPEAT_S (1800), COOL_S (600), COOL_MAX_S (3600), CHAIN_SYNC_S (30),
+               CHAIN_LIVE_N (5), LEVEL_QUIET_S (120)
+  poisoned     ACCEPT_S (10), POISON_WFI (0), SOCKET (/tmp/argus_socket), PROC_UNIX (/proc/net/unix)
+  unit state   UNIT_POLL_S (1, 0 = off), UNIT_FAST_S (0.2), UNRECOVERED_S (5), UNIT_IDLE_S (60, 0 = no idle poll),
+               UNIT_WATCH_S (15), UNIT_STALE_S (60, 0 = off), UNIT_TIMEOUT_S (3)
+  names        SENSORS, UNIT (nvargus-daemon.service), CLIENT_IDENT (jnr-argus-client),
+               STATUS (/sys/kernel/debug/tegra-host1x/status), CTRL (/dev/nvhost-ctrl),
+               CGROUP (/sys/fs/cgroup/system.slice/<UNIT>/cgroup.procs),
+               SENSOR_GLOB (/sys/bus/i2c/devices/*-0010/power/runtime_status),
+               WEDGE_GLOB (/sys/module/tegra_video/parameters/argus_sensor_wedged*),
+               STATE (/run/jnr-argus-watchdog/state.json), PROC (/proc)
+  replay       REPLAY, REPLAY_PROGRESS, REPLAY_DAEMON_IDENTS (script,nvargus-daemon), REPLAY_ANCHOR, REPLAY_PID1 (0),
+               REPLAY_TAIL (0)
+  diagnostics  DRY (0), DRAIN_PROBE (0), PROBE_SAMPLES (2), PROBE_INTERVAL_S (0 = RAW_IDLE_S + 0.5)
+"""
+import datetime
+import fcntl
+import glob
+import io
+import json
+import math
+import os
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+VERSION = '1.0.18'
+P15 = 1                                                       # format version of the 'p15' block of state.json
+HW_KINDS = ('wedge', 'i2c_m121')                                                  # sensor hardware lines
+TRIG = re.compile(r'(Sending critical error event)|(waitForIdle\(\) timed out)|'
+                  r'(CaptureSessionImpl\.cpp, function waitForIdle\(\))')
+KINDS = ('critical_error', 'waitforidle_timeout', 'waitforidle_propagating')
+SOCK = re.compile(r'Invalid socket|Broken pipe')
+TIMEOUT = re.compile(r'Error Timeout')
+REQUEST = re.compile(r'Connection established')
+FORCED = re.compile(r'Forced destruction will now proceed')
+WFI_LINE = re.compile(r'waitForIdle\(\) timed out')
+FAILURE = re.compile(r'Cannot create camera provider|Failed to create CameraProvider|'
+                     r'function createCaptureSessionInternal\(\)')
+SPLINE = re.compile(r'^id (\d+) \((\d+-[^)]*)\) min (\d+) max (\d+)')
+VI = re.compile(r'(^|[-.])vi(\.\d+)?$')
+ISP = re.compile(r'(^|[-.])isp(\.\d+)?$')
+# the tegra-video probe pair (tegra210.c host1x_syncpt_request(..., HOST1X_SYNCPT_CLIENT_MANAGED), name "%u-%s"
+# from the device name, e.g. 7-54080000.vi); not 31-nvhost-vi / N-nvhost-isp (host-managed) and not N-vi_<user>
+RAW_VI = re.compile(r'^\d+-[0-9a-f]+\.vi$')
+# its capture kthreads "%s:0" / "%s:1" of video.name: "vi-output, <sensor>" after Argus channel setup, else the vi.c default
+# "<dev>.vi-output-<port>"; /proc/PID/comm of a kthread is the full name in 7.2.8 (get_kthread_comm)
+RAW_KTHREAD = re.compile(r'^(vi-output, .+|[0-9a-f]+\.vi-output-\d+):[01]$')
+PF_KTHREAD = 0x00200000
+# kernel lines
+K_TMO = re.compile(r'timeout: channel (\d+) \((54080000\.vi|54600000\.isp|54680000\.isp)\)')
+K_STAGE = re.compile(r'timeout owed: channel (\d+) stage (engine_reset|resume)\b')
+# the kernel line (kernel/patches/bsp-7.2/0177, tegra_argus_sensor_stop_check) is "argus: sensor %s wedged after stream-off
+# (enabled_pads=...)" with sd->name = "<driver> <i2c dev>", e.g. "imx219 8-0010" (with a space)
+K_WEDGE = re.compile(r'argus: sensor (\S+ \d+-[0-9a-f]{4}) wedged after stream-off')
+K_STREAMON = re.compile(r'sensor stream on: (-\d+)')
+K_121 = re.compile(r'(imx219 \S+):.*-121\b')
+K_PRE = re.compile(r'argus: sensor \S+ (\d+-[0-9a-f]{4}) still streaming at stream-on')
+K_MAP = re.compile(r'argus: \S+ (\d+-[0-9a-f]{4}): \d+ sensor modes, bypass control on video(\d+)')
+DEV = re.compile(r'\d+-[0-9a-f]{4}')
+C_SENSOR = re.compile(r'\bsensor=(\d+)\b')
+C_FRAMES = re.compile(r'\bsensor=(\d+)\b.*\bframes=(\d+)\b')
+# crash records
+CRASH = re.compile(r'JNR_ARGUS_CRASH v=2 sig=(\w+) signo=(\d+) code=(-?\d+) pid=(\d+) policy=(\w+)')
+MID_EXIT = '98e322203f7a4ed290d09fe03c09fe15'        # unit process exited (EXIT_CODE, EXIT_STATUS)
+MID_SCHED = '5eb03494b6584870a536b337290809b3'       # restart job scheduled (N_RESTARTS)
+MID_STARTED = '39f53479d3a045ac8e11786248231fbf'     # unit started
+FAULT_SIGS = {4: 'ILL', 5: 'TRAP', 6: 'ABRT', 7: 'BUS', 8: 'FPE', 11: 'SEGV'}
+P1_EXIT = re.compile(r'^(\S+): Main process exited, code=(\w+), status=(\d+)/')
+P1_SCHED = re.compile(r'^(\S+): Scheduled restart job, restart counter is at (\d+)\.')
+P1_STARTED = re.compile(r'^Started (\S+)')
+# exit line and unit state
+EXIT_LINE = re.compile(r'JNR_ARGUS_EXIT v=1\b(.*)$')
+EXIT_FIELD = re.compile(r'\b(result|code|status|inv)=(\S*)')
+TOKEN = re.compile(r'[A-Za-z0-9_.+-]{1,64}')
+SIG_NO = {'HUP': 1, 'INT': 2, 'QUIT': 3, 'ILL': 4, 'TRAP': 5, 'ABRT': 6, 'BUS': 7, 'FPE': 8, 'KILL': 9, 'USR1': 10,
+          'SEGV': 11, 'USR2': 12, 'PIPE': 13, 'ALRM': 14, 'TERM': 15, 'SYS': 31}
+# one window for every "same crash" match of a shim line and a stop record (ExecStopPost exit
+# line or PID1 exit record): the stop record's time minus the shim line's time is in [-DEDUP_EARLY_S, DEDUP_LATE_S]
+# (journald receive times of two streams can be a few ms out of order; a stop follows the crash line within 60 s)
+DEDUP_EARLY_S, DEDUP_LATE_S = 5.0, 60.0
+UNIT_PROPS = ('NRestarts', 'InvocationID', 'MainPID', 'ActiveState', 'SubState', 'Result', 'ExecMainStartTimestampMonotonic')
+IOC_READ = 0xC0084801       # _IOWR('H', 1, struct nvhost_ctrl_syncpt_read_args)
+IOC_READ_MAX = 0xC0084808   # _IOWR('H', 8, ...)
+
+
+def env_num(name, default):
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return float(default)
+
+
+class Config:
+    def __init__(self):
+        g = lambda n, d: env_num('JNR_ARGWD_' + n, d)
+        self.stall, self.settle, self.confirm, self.arm_max = g('STALL_S', 8), g('SETTLE_S', 12), g('CONFIRM_S', 20), g('ARM_MAX_S', 90)
+        self.bg, self.active, self.live = g('BG_S', 2), g('ACTIVE_S', 10), g('LIVE_S', 30)
+        self.burst_n, self.burst_s, self.timeout_window = int(g('BURST_N', 4)), g('BURST_S', 5), g('TIMEOUT_WINDOW_S', 120)
+        self.max, self.window, self.grace = int(g('MAX', 3)), g('WINDOW_S', 600), g('GRACE_S', 20)
+        self.drain_quiet, self.drain_max, self.empty_max = g('DRAIN_QUIET_S', 12), g('DRAIN_MAX_S', 60), g('EMPTY_MAX_S', 120)
+        self.sensor_s, self.probation, self.scan_delay = g('SENSOR_S', 3), g('PROBATION_S', 60), g('SCAN_DELAY_S', 5)
+        self.hold_clean, self.hold_repeat_n, self.hold_repeat_s = g('HOLD_CLEAN_S', 120), int(g('HOLD_REPEAT_N', 3)), g('HOLD_REPEAT_S', 1800)
+        self.scope = g('SCOPE_S', 120)
+        self.cool, self.cool_max = g('COOL_S', 600), g('COOL_MAX_S', 3600)
+        self.chain_sync, self.chain_live_n = g('CHAIN_SYNC_S', 30), int(g('CHAIN_LIVE_N', 5))
+        self.level_quiet = g('LEVEL_QUIET_S', 120)                                          # quiet window before a level reset
+        self.replay_tail = g('REPLAY_TAIL', 0)
+        self.raw_idle = g('RAW_IDLE_S', 2)
+        self.probe_samples = max(1, int(g('PROBE_SAMPLES', 2)))                             # drain probe only
+        self.probe_interval = g('PROBE_INTERVAL_S', 0) or self.raw_idle + 0.5               # 0 = RAW_IDLE_S + 0.5
+        self.accept = g('ACCEPT_S', 10)
+        self.poison_wfi = os.environ.get('JNR_ARGWD_POISON_WFI') == '1'
+        self.socket = os.environ.get('JNR_ARGWD_SOCKET', '/tmp/argus_socket')
+        self.proc_unix = os.environ.get('JNR_ARGWD_PROC_UNIX', '/proc/net/unix')
+        self.proc = os.environ.get('JNR_ARGWD_PROC', '/proc')
+        e = os.environ.get
+        self.unit = e('JNR_ARGWD_UNIT', 'nvargus-daemon.service')
+        self.client_ident = e('JNR_ARGWD_CLIENT_IDENT', 'jnr-argus-client')
+        self.status = e('JNR_ARGWD_STATUS', '/sys/kernel/debug/tegra-host1x/status')
+        self.ctrl = e('JNR_ARGWD_CTRL', '/dev/nvhost-ctrl')
+        self.cgroup = e('JNR_ARGWD_CGROUP', '/sys/fs/cgroup/system.slice/%s/cgroup.procs' % self.unit)
+        self.sensor_glob = e('JNR_ARGWD_SENSOR_GLOB', '/sys/bus/i2c/devices/*-0010/power/runtime_status')
+        self.wedge_glob = e('JNR_ARGWD_WEDGE_GLOB', '/sys/module/tegra_video/parameters/argus_sensor_wedged*')
+        self.state = e('JNR_ARGWD_STATE', '/run/jnr-argus-watchdog/state.json')
+        self.dry = e('JNR_ARGWD_DRY') == '1'
+        self.replay = e('JNR_ARGWD_REPLAY')
+        self.replay_progress = e('JNR_ARGWD_REPLAY_PROGRESS')
+        self.replay_idents = e('JNR_ARGWD_REPLAY_DAEMON_IDENTS', 'script,nvargus-daemon').split(',')
+        self.replay_anchor = e('JNR_ARGWD_REPLAY_ANCHOR')
+        self.replay_pid1 = e('JNR_ARGWD_REPLAY_PID1') == '1'
+        self.unit_slow, self.unit_fast, self.unrecovered = g('UNIT_POLL_S', 1), g('UNIT_FAST_S', 0.2), g('UNRECOVERED_S', 5)
+        # the slow poll only in a watch window after a stop marker (exit line, PID1 unit
+        # record, crash RECORD) or while an NRestarts rise is pending; otherwise one idle poll per UNIT_IDLE_S; an open
+        # crash is closed STALE after UNIT_STALE_S; one systemctl show call is bounded by UNIT_TIMEOUT_S
+        self.unit_idle, self.unit_watch = g('UNIT_IDLE_S', 60), g('UNIT_WATCH_S', 15)
+        self.unit_stale, self.unit_timeout = g('UNIT_STALE_S', 60), g('UNIT_TIMEOUT_S', 3)
+        self.sensors = {}                                    # Argus index -> i2c name
+        for x in e('JNR_ARGWD_SENSORS', '').split(','):
+            k, _, v = x.partition(':')
+            if k.strip().isdigit() and DEV.fullmatch(v.strip()):
+                self.sensors[int(k)] = v.strip()
+
+
+def parse_status(text):
+    """{id: (name, min, max)} of the VI and ISP syncpoints of host1x `status`."""
+    out = {}
+    for line in text.splitlines():
+        m = SPLINE.match(line)
+        if m and (VI.search(m.group(2)) or ISP.search(m.group(2))):
+            out[int(m.group(1))] = (m.group(2), int(m.group(3)), int(m.group(4)))
+    return out
+
+
+def vi_progress(path):
+    """{syncpoint id: min} of the VI syncpoints of host1x `status`; None when unreadable."""
+    try:
+        with open(path, errors='replace') as f:
+            text = f.read()
+    except OSError:
+        return None
+    return {i: v[1] for i, v in parse_status(text).items() if VI.search(v[0])}
+
+
+def scan_raw_kthreads(proc):
+    """([(pid, comm)] counted raw capture kthreads, [(pid, comm, why)] RAW_KTHREAD names not counted), or None
+    when PROC is unreadable. A task that exits during the scan is skipped; a matching comm whose stat is unreadable or
+    malformed is counted (fail closed). The stat comm field can hold spaces and ')' : fields are taken after the last ')'."""
+    try:
+        pids = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return None
+    counted, rejected = [], []
+    for d in pids:
+        try:
+            with open(os.path.join(proc, d, 'comm'), errors='replace') as f:
+                comm = f.read().rstrip('\n')
+        except OSError:
+            continue
+        if not RAW_KTHREAD.fullmatch(comm):
+            continue
+        try:
+            with open(os.path.join(proc, d, 'stat'), errors='replace') as f:
+                st = f.read()
+            rest = st[st.rindex(')') + 2:].split()
+            ppid, flags = int(rest[1]), int(rest[6])
+        except (OSError, ValueError, IndexError):
+            counted.append((int(d), comm))
+            continue
+        if flags & PF_KTHREAD or ppid == 2:
+            counted.append((int(d), comm))
+        else:
+            rejected.append((int(d), comm, 'userspace_ppid_%d_flags_0x%x' % (ppid, flags)))
+    return counted, rejected
+
+
+def message(rec):
+    m = rec.get('MESSAGE', '')
+    if isinstance(m, list):
+        try:
+            m = bytes(m).decode('utf-8', 'replace')
+        except (TypeError, ValueError):          # a field sent more than once: a list of strings
+            m = ''
+    return m if isinstance(m, str) else ''       # null: journalctl prints no field over 4096 bytes
+
+
+class System:
+    """The system side: debugfs status, nvhost-ctrl ioctls, systemctl, cgroup, sensor sysfs."""
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.fd = None
+        self.slow = None
+
+    def status(self):
+        t = time.monotonic()
+        try:
+            with open(self.cfg.status, errors='replace') as f:
+                text = f.read()
+        except OSError:
+            return None
+        dt = time.monotonic() - t
+        self.slow = dt if dt > 0.2 else None
+        return parse_status(text)
+
+    def read(self, i, mx=False):
+        try:
+            if self.fd is None:
+                self.fd = os.open(self.cfg.ctrl, os.O_RDONLY)
+            b = fcntl.ioctl(self.fd, IOC_READ_MAX if mx else IOC_READ, struct.pack('II', i, 0))
+            return struct.unpack('II', b)[1]
+        except OSError:
+            return None
+
+    def _sc(self, verb):
+        try:
+            return subprocess.run(['systemctl', verb, self.cfg.unit], timeout=120).returncode
+        except (OSError, subprocess.SubprocessError):
+            return -1
+
+    def stop(self):
+        return self._sc('stop')
+
+    def start(self):
+        return self._sc('start')
+
+    def cgroup_procs(self):
+        try:
+            with open(self.cfg.cgroup) as f:
+                return len([l for l in f if l.strip()])
+        except OSError:
+            return None
+
+    def sensors(self):
+        out = {}
+        for p in sorted(glob.glob(self.cfg.sensor_glob)):
+            try:
+                out[p.split('/')[-3]] = open(p).read().strip()
+            except OSError:
+                out[p.split('/')[-3]] = 'unreadable'
+        return out
+
+    def wedge_counters(self):
+        out = {}
+        for p in sorted(glob.glob(self.cfg.wedge_glob)):
+            try:
+                out[os.path.basename(p)] = open(p).read().strip()
+            except OSError:
+                pass
+        return out
+
+    def unix_sockets(self):
+        """(queued, accepted) counts of the SOCKET lines of /proc/net/unix (St 02 / St 03); None if unreadable."""
+        try:
+            with open(self.cfg.proc_unix, errors='replace') as f:
+                q = a = 0
+                for line in f:
+                    p = line.split()
+                    if len(p) >= 8 and p[7] == self.cfg.socket:
+                        q += p[5] == '02'
+                        a += p[5] == '03'
+                return q, a
+        except OSError:
+            return None
+
+    def raw_kthreads(self):
+        """[(pid, comm)] of the raw capture kthreads (a fresh /proc scan per call); None = unreadable."""
+        r = scan_raw_kthreads(self.cfg.proc)
+        return None if r is None else r[0]
+
+    def invocation(self):
+        try:
+            r = subprocess.run(['systemctl', 'show', '-p', 'InvocationID', '--value', self.cfg.unit],
+                               capture_output=True, text=True, timeout=10)
+            return r.stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    def unit_state(self):
+        """{property: value} of UNIT_PROPS (key=value lines: --value would print them in bus order), or None."""
+        try:
+            r = subprocess.run(['systemctl', 'show', '-p', ','.join(UNIT_PROPS), self.cfg.unit],
+                               capture_output=True, text=True, timeout=self.cfg.unit_timeout)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return parse_unit_state(r.stdout) if r.returncode == 0 else None
+
+
+def parse_unit_state(text):
+    out = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition('=')
+        if sep and k in UNIT_PROPS:
+            out[k] = v.strip()
+    return out or None
+
+
+def as_int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+class Watchdog:
+    def __init__(self, cfg, clock=time.monotonic, progress=None, restart=None, invocation=None, out=sys.stdout, system=None):
+        self.cfg = cfg
+        self.clock = clock
+        self.sys = system or System(cfg)
+        if progress is None and system is None:
+            progress = self._ioctl_progress
+        self.progress = progress or self._ioctl_progress
+        self.legacy_restart = restart          # given by tests: restart() replaces stop+start
+        self.invocation = invocation or self.sys.invocation
+        self.out = out
+        self.armed = None
+        self.prev = None
+        self.last_change = None
+        self.lastch = {}
+        self.bg_prev = None
+        self.bg_lastch = {}
+        self.bg_next = -1.0
+        self.ok_since = None
+        self.grace_until = -1.0
+        self.restarts = []
+        self.nostatus_logged = False
+        self.decisions = []
+        self.sock = []
+        self.last_timeout = None
+        self.pending = None
+        self.failures = 0
+        self.lprev = None
+        self.ids = {}                # id -> (name, min, max) from the last status read
+        self.scan_at = None
+        self.k_last = None           # last VI/ISP timeout or engine_reset line
+        self.k_events = []           # (t, kind, name, device)
+        self.k_dropped = 0           # events removed from the head by the age prune (probation slice index)
+        self.job = None              # restart job in progress
+        self.prob = None             # probation after a start
+        self.hold = None
+        self.temp = None             # temporary HOLD: {'t': start, 'clean': since}
+        self.temps = []              # start times of temporary HOLDs
+        self.status_reads = 0
+        self.deferred = None         # a restart that the rate limit refused: {'t', 'kind', 'why', 'due'}
+        self.anchored = False        # replay acts only at the original restart times
+        self.smap = dict(cfg.sensors)  # Argus index -> i2c name
+        self.known = set(cfg.sensors.values())
+        self.pre_k = None            # (t, dev) of the last precheck line
+        self.quar = {}               # quarantine: dev -> {'t', 'ign', 'liveness'}
+        self.poison = None           # {'t', 'kind', 'inv', 'noted'}
+        self.suspect = None          # time of an unconfirmed waitForIdle timeout
+        self.u_next = -1.0           # next socket-table sample
+        self.u_since = None          # first sample of the current queued (St 02) run
+        self.u_prev = None           # last accepted (St 03) count
+        self.u_watch = []            # times an accepted count rose
+        self.last_request = None
+        self.inv_next = -1.0
+        # crash records (logging only)
+        self.crash = None            # the open crash awaiting RECOVERED
+        self.last_crash = None       # the last crash, saved in state.json
+        self.own_stops = []          # [t_stop, t_started_or_blocked or None] of this watchdog's own restart jobs
+        self.p1_seen = []            # recent PID1 (kind, t, n_restarts_or_inv) scheduled/started records
+        # unit state (logging only)
+        self.unit_poll = False       # set by main() (live); tests enable it with a stub system
+        self.unit_next = -1.0
+        self.unit_watch_until = -1.0  # slow polls until then (a stop marker was seen)
+        self.unit_last = None        # last unit state
+        self.unit_last_t = None      # time of the last successful poll
+        self.unit_pend = None        # (t, n_restarts) of an NRestarts rise with no crash RECORD yet
+        self.unit_unread = False
+        self.last_exit = None        # the last JNR_ARGUS_EXIT facts
+        # chain HOLD
+        self.hold_until = None       # expiry of the chain HOLD (None = permanent or no chain HOLD)
+        self.hold_cause = None
+        self.chain_level = 0         # failed trials in the open streak
+        self.chain_open = False      # a latch happened and no live-stream PASS reset it since
+        self.chain_trial = False     # released, the trial restart has not started yet
+        self.chain_cool = 0.0
+        self.chain_snap = None       # first busy syncpoint snapshot of the release gate
+        self.lvl_win = None          # {'t': probation end, 'n': live samples, 'level': L} quiet window before the level reset
+        self.hold_wait_t = None      # last 'hold_waiting' STEP (rate limit 600 s)
+        self.chain_defers = 0        # DEFERRED releases of the current HOLD (escalate the cool-down, never the level)
+        self.hw_lines = []           # (t, kind, device) of wedge/-121 lines of the last HOLD_REPEAT_S
+        self.qhist = {}              # dev -> {'t', 'hw', 'liveness'} sensors quarantined before a restart by this watchdog
+        # raw V4L2 syncpoint pairs
+        self.raw_seen = {}           # raw-pair id -> (min, time that min was first seen)
+        self.raw_note = []           # 'id:min/max' of the raw offsets exempted in the current gate evaluation
+        self.raw_pass = None         # {'k': kthreads, 's': sensors} shared by the ids of ONE gate evaluation, else None
+        sc = getattr(self.sys, 'same_clock', None)
+        self.same_clock = sc if sc is not None else (
+            clock is time.monotonic and 'CLOCK_MONOTONIC' in time.get_clock_info('monotonic').implementation)
+
+    # ---- records
+    def step(self, name, result, reason):
+        line = 'STEP name=ARGWD.%s result=%s reason=%s' % (name, result, reason)
+        print(('[%12.6f] ' % self.clock() if self.cfg.replay else '') + line, file=self.out, flush=True)
+        self.decisions.append(line)
+        self.save()
+
+    def save(self):
+        if self.cfg.replay:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.cfg.state), exist_ok=True)
+            tmp = self.cfg.state + '.tmp'
+            with open(tmp, 'w') as f:
+                json.dump({'version': VERSION, 'restarts_monotonic': self.restarts, 'armed': self.armed,
+                           'pending': self.pending, 'failures': self.failures, 'deferred': self.deferred, 'quarantined': sorted(self.quar), 'poisoned': self.poison and self.poison['kind'], 'hold': self.hold, 'temporary_hold': self.temp is not None, 'hold_cause': self.hold_cause,
+                           'hold_expires_in_s': None if self.hold_until is None else round(self.hold_until - self.clock(), 1),
+                           'chain_level': self.chain_level if self.chain_open else None, 'quarantine_history': sorted(self.qhist),
+                           'job': self.job and self.job.get('phase'), 'probation': self.prob is not None, 'last_crash': self.last_crash,
+                           'last': self.decisions[-1] if self.decisions else None, 'time': time.time(), 'p15': self.state15()}, f)
+            os.replace(tmp, self.cfg.state)
+        except OSError:
+            pass
+
+    # ---- the persisted state (read back by restore_state at start)
+    def state15(self):
+        """The 'p15' block of state.json. Times are CLOCK_MONOTONIC values (valid across a restart of this process within one boot;
+        the RTC is battery-less, so wall time is never used for ages)."""
+        pr = self.prob
+        return {'v': P15, 'mono': self.clock(), 'hold': self.hold, 'hold_cause': self.hold_cause, 'hold_until': self.hold_until,
+                'temp': None if self.temp is None else {'t': self.temp['t']},
+                'chain_open': self.chain_open, 'chain_level': self.chain_level, 'chain_cool': self.chain_cool,
+                'chain_defers': self.chain_defers, 'chain_trial': self.chain_trial,
+                'trial': None if pr is None or pr.get('trial') is None else {'level': pr['trial'], 't': pr['t'], 'live': pr.get('live', 0)},
+                'lvl_win': None if self.lvl_win is None else dict(self.lvl_win),
+                'qhist': self.qhist, 'quar': {d: {'t': q['t'], 'liveness': q.get('liveness', 0), 'hw': q.get('hw', 0)} for d, q in self.quar.items()},
+                'temps': self.temps[-20:], 'hw_lines': self.hw_lines[-200:], 'restarts': self.restarts[-20:]}
+
+    def read_state(self):
+        """('missing'|'corrupt'|'old_format'|'unsupported'|'ok', detail, block). Reads only; call BEFORE the first STEP (a STEP rewrites the file)."""
+        try:
+            with open(self.cfg.state) as f:
+                st = json.load(f)
+        except FileNotFoundError:
+            return 'missing', '', None
+        except (OSError, ValueError) as e:
+            return 'corrupt', type(e).__name__, None
+        if not isinstance(st, dict):
+            return 'corrupt', 'not_an_object', None
+        if 'p15' not in st:
+            return 'old_format', 'version_%s' % str(st.get('version'))[:12], None
+        b = st['p15']
+        if not isinstance(b, dict) or b.get('v') != P15:
+            return 'unsupported', 'p15_v_%s' % str(b.get('v') if isinstance(b, dict) else type(b).__name__)[:12], None
+        return 'ok', '', b
+
+    @staticmethod
+    def _num(x, lo=None):
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or (lo is not None and x < lo):
+            raise ValueError('number')
+        return float(x)
+
+    def parse15(self, b, now):
+        """Validate the block into a plain dict (ValueError on anything unexpected: the whole file is then treated as corrupt)."""
+        n, o = self._num, {}
+        m = n(b['mono'], 0)
+        if m > now + 1.0:
+            raise ValueError('mono_in_the_future_other_boot')
+        o['age'] = now - m
+        o['hold'] = b.get('hold')
+        o['hold_cause'] = b.get('hold_cause')
+        if o['hold'] is not None and not isinstance(o['hold'], str) or o['hold_cause'] is not None and not isinstance(o['hold_cause'], str):
+            raise ValueError('hold')
+        o['hold_until'] = None if b.get('hold_until') is None else n(b['hold_until'], 0)
+        o['temp'] = None if not b.get('temp') else n(b['temp']['t'], 0)
+        o['chain_open'], o['chain_trial'] = bool(b.get('chain_open', False)), bool(b.get('chain_trial', False))
+        o['chain_level'], o['chain_defers'] = int(n(b.get('chain_level', 0), 0)), int(n(b.get('chain_defers', 0), 0))
+        o['chain_cool'] = n(b.get('chain_cool', 0.0), 0)
+        t = b.get('trial')
+        o['trial'] = None if not t else {'level': int(n(t['level'], 0)), 't': n(t['t'], 0), 'live': int(n(t.get('live', 0), 0))}
+        w = b.get('lvl_win')
+        o['lvl_win'] = None if not w else {'n': int(n(w['n'], 0)), 'level': int(n(w['level'], 0))}
+        o['qhist'], o['quar'] = {}, {}
+        for key in ('qhist', 'quar'):
+            for d, q in (b.get(key) or {}).items():
+                if not DEV.fullmatch(d):
+                    raise ValueError('device_key')
+                o[key][d] = {'t': n(q.get('t', 0), 0), 'hw': int(n(q.get('hw', 0), 0)), 'liveness': int(n(q.get('liveness', 0), 0))}
+        o['temps'] = [n(x, 0) for x in b.get('temps', [])]
+        o['restarts'] = [n(x, 0) for x in b.get('restarts', [])]
+        o['hw_lines'] = [(n(h[0], 0), str(h[1])[:32], str(h[2])[:32]) for h in b.get('hw_lines', [])]
+        return o
+
+    def restore_state(self, loaded=None):
+        """Read the state back at start. Missing/corrupt/unsupported/old-format files give the defaults (no state) and one STEP.
+        Rules: holds, the chain level, the cool-down deadline, the quarantine history and a still-running trial probation
+        survive a restart of this process; anything bound to a window of HOLD_REPEAT_S (temporary HOLD, counts, hardware lines, a trial
+        verdict, the level-reset quiet window) is dropped when the file is older than that window. Lines logged while this process was
+        down are unseen: a restored chain HOLD therefore needs a full HOLD_CLEAN_S of quiet from the restore, and a level-reset window restarts."""
+        kind, why, b = loaded if loaded is not None else self.read_state()
+        now = self.clock()
+        if kind == 'ok':
+            try:
+                o = self.parse15(b, now)
+            except Exception as e:                      # any shape error (also IndexError of a short row): the file is corrupt, never a crash at start
+                kind, why = 'corrupt', 'invalid_%s_%s' % (type(e).__name__, str(e)[:40])
+        if kind != 'ok':
+            if kind == 'corrupt':
+                try:
+                    os.replace(self.cfg.state, self.cfg.state + '.corrupt')       # keep the file; the next STEP rewrites the state
+                except OSError:
+                    pass
+            self.step('state', 'RECORD', 'no_state_restored_%s_%s_defaults' % (kind, why or 'none'))
+            return False
+        win = self.cfg.hold_repeat_s
+        stale = o['age'] > win
+        self.hold, self.hold_cause, self.hold_until = o['hold'], o['hold_cause'], o['hold_until']
+        self.chain_open, self.chain_level, self.chain_cool = o['chain_open'], o['chain_level'], o['chain_cool']
+        self.chain_defers, self.chain_trial = o['chain_defers'], o['chain_trial']
+        for key, dst in (('qhist', self.qhist), ('quar', self.qhist)):             # a quarantined sensor comes back as history
+            for d, q in o[key].items():
+                h = dst.setdefault(d, {'t': q['t'], 'hw': 0, 'liveness': 0})
+                h['hw'] += q['hw']
+                h['liveness'] += q['liveness']
+        self.restarts = [t for t in o['restarts'] if 0 <= now - t <= self.cfg.window]
+        dropped = []
+        if stale:
+            dropped = [k for k in ('temp', 'temps', 'hw_lines', 'trial', 'lvl_win') if o[k]]
+        else:
+            self.temps = [t for t in o['temps'] if 0 <= now - t <= win]
+            self.hw_lines = [h for h in o['hw_lines'] if 0 <= now - h[0] <= win]
+            if o['temp'] is not None:
+                self.temp = {'t': o['temp'], 'clean': None}
+            if o['lvl_win'] is not None:
+                self.lvl_win = {'t': now, 'n': o['lvl_win']['n'], 'level': o['lvl_win']['level']}
+        if self.hold == 'repeated_recovery_chain' and self.hold_until is not None:
+            self.k_last = now                                  # lines of the downtime are unseen: a full quiet period from the restore
+        t, trial_step = o['trial'], None                       # the trial probation is restored BEFORE the first STEP (a STEP saves the state)
+        if t is not None and not stale and now - t['t'] < self.cfg.probation:
+            self.prob = {'t': t['t'], 'k_from': self.k_dropped + len(self.k_events), 'pre': [], 'trial': t['level'], 'live': t['live']}
+            trial_step = 'probation_restored_level_%d_remaining_%.0fs_live_samples_%d_downtime_lines_unseen' % (
+                t['level'], self.cfg.probation - (now - t['t']), t['live'])
+        elif t is not None:
+            trial_step = 'verdict_lost_probation_unobserved_level_%d_kept_open_%d_no_reset' % (self.chain_level, int(self.chain_open))
+        self.step('state', 'RECORD', 'restored_age_%.0fs_hold_%s_%s_level_%d_open_%d_cooldown_%.0fs_quarantine_history_%s_%s%s' % (
+            o['age'], self.hold or 'none', 'permanent' if self.hold and self.hold_until is None else (
+                'expiry_in_%.0fs' % (self.hold_until - now) if self.hold_until is not None else 'no_hold'),
+            self.chain_level, int(self.chain_open), self.chain_cool, '.'.join(sorted(self.qhist)) or 'none',
+            'stale_window_%.0fs_dropped_%s' % (win, '.'.join(dropped) or 'nothing') if stale else 'fresh',
+            '_chain_trial_pending' if self.chain_trial else ''))
+        if trial_step:
+            self.step('chain_trial', 'RECORD', trial_step)
+        return True
+
+    # ---- progress (6)
+    def scan(self, why):
+        s = self.sys.status()
+        self.status_reads += 1
+        if s is None:
+            return None
+        self.ids = s
+        if getattr(self.sys, 'slow', None):
+            self.step('progress', 'RECORD', 'slow_status_read_%dms_at_%s' % (self.sys.slow * 1000, why))
+        return s
+
+    def _ioctl_progress(self):
+        vi = [i for i, v in self.ids.items() if VI.search(v[0])]
+        if not vi:
+            return None if not self.ids else {}
+        out = {}
+        for i in vi:
+            x = self.sys.read(i)
+            if x is not None:
+                out[i] = x
+        return out
+
+    # ---- journal input
+    def client_record(self, rec):
+        ident = rec.get('SYSLOG_IDENTIFIER')     # any user may write it, also more than once (a list)
+        return ident == self.cfg.client_ident or isinstance(ident, list) and self.cfg.client_ident in ident
+
+    def on_kernel(self, msg, now):
+        m = K_MAP.search(msg)
+        if m:                                                   # sensor index -> i2c name
+            self.smap[int(m.group(2))] = m.group(1)
+            self.known.add(m.group(1))
+            return
+        m = K_PRE.search(msg)
+        if m:                                                   # the precheck line names the sensor
+            self.pre_k = (now, m.group(1))
+            return
+        n_before = self.k_dropped + len(self.k_events)
+        m = K_TMO.search(msg)
+        if m:
+            self.k_last = now
+            self.k_events.append((now, 'timeout', m.group(2), None))
+        elif K_STAGE.search(msg) and K_STAGE.search(msg).group(2) == 'engine_reset':
+            self.k_last = now
+        else:
+            m = K_WEDGE.search(msg) or K_STREAMON.search(msg) or K_121.search(msg)
+            if not m:
+                return
+            if m.re is K_WEDGE:
+                d = DEV.search(msg[m.start():])
+                self.k_events.append((now, 'wedge', m.group(1).replace(' ', '_'), d.group(0) if d else None))
+            elif m.re is K_STREAMON:
+                d = self.pre_k[1] if self.pre_k and 0 <= now - self.pre_k[0] <= 1.0 else None
+                self.pre_k = None
+                self.k_events.append((now, 'streamon_%s' % m.group(1).replace('-', 'm'), self.last_sensor(), d))
+            else:
+                d = DEV.search(m.group(1))
+                self.k_events.append((now, 'i2c_m121', m.group(1).replace(' ', '_'), d.group(0) if d else None))
+        new = self.k_events[-1] if self.k_dropped + len(self.k_events) > n_before else None
+        if self.k_events and self.k_events[-1][0] == now and self.k_events[-1][3] in self.quar:
+            self.quar[self.k_events[-1][3]]['ign'] += 1
+        if new is not None and new[1] in HW_KINDS:
+            self.hw_event(now, new)
+        n0 = len(self.k_events)
+        self.k_events = [e for e in self.k_events if now - e[0] <= self.cfg.window + self.cfg.probation]
+        self.k_dropped += n0 - len(self.k_events)
+        if self.prob is not None:
+            self.check_probation(now)
+
+    def hw_event(self, now, e):
+        """A wedge / -121 line. A line of a quarantined or quarantine-history sensor is logged (one STEP per line,
+        the first 10 per sensor) and IGNORED for the chain-HOLD decisions: it neither counts in
+        hw_lines (permanent latch at the next chain latch) nor withdraws the expiry of an expiring HOLD. A line of any other
+        sensor, or with no attributable device, counts."""
+        dev = e[3]
+        rec = (self.quar.get(dev) or self.qhist.get(dev)) if dev else None
+        if rec is not None:
+            rec['hw'] = rec.get('hw', 0) + 1
+            if rec['hw'] <= 10:
+                self.step('sensor_fault', 'IGNORED', 'hardware_event_%s_%s_%s_n_%d' % (
+                    e[1], dev, 'quarantined' if dev in self.quar else 'quarantine_history', rec['hw']))
+            return
+        self.hw_lines = [h for h in self.hw_lines if now - h[0] <= self.cfg.hold_repeat_s][-200:] + [(now, e[1], dev or e[2])]
+        if self.hold == 'repeated_recovery_chain' and self.hold_until is not None:
+            self.hold_until = None
+            self.step('chain_hold', 'CANCELLED', 'hardware_line_%s_%s_cooldown_expiry_withdrawn_level_%d' % (e[1], dev or e[2], self.chain_level))
+            self.hold_cause = 'recovery_chain_hardware_line'
+            self.step('hold', 'RECORD', 'repeated_recovery_chain_no_further_automatic_restarts')
+
+    def ignored_event(self, e):
+        """A kernel sensor event that is not probation evidence: all kinds of a quarantined sensor, the
+        hardware kinds of a quarantine-history sensor."""
+        d = e[3]
+        return d is not None and (d in self.quar or (d in self.qhist and e[1] in HW_KINDS))
+
+    def last_sensor(self):
+        for e in reversed(self.k_events):
+            if e[1] in ('wedge', 'i2c_m121'):
+                return e[2]
+        return 'vi'
+
+    def on_line(self, rec):
+        msg = message(rec)
+        now = self.clock()
+        if rec.get('_TRANSPORT') == 'kernel' or rec.get('SYSLOG_IDENTIFIER') == 'kernel':
+            self.on_kernel(msg, now)
+            return
+        client = self.client_record(rec)
+        if not client and self.on_crash(rec, msg, now):
+            return
+        if not client:
+            inv = rec.get('_SYSTEMD_INVOCATION_ID')
+            if inv and (TRIG.search(msg) or SOCK.search(msg) or FAILURE.search(msg) or REQUEST.search(msg) or FORCED.search(msg)):
+                cur = self.invocation()
+                if cur and inv != cur:
+                    m = TRIG.search(msg)
+                    if m:
+                        self.step('trigger', 'IGNORED', 'kind_%s_old_invocation' % KINDS[m.lastindex - 1])
+                    return
+            if TIMEOUT.search(msg):
+                self.last_timeout = now
+            if FORCED.search(msg):
+                self.set_poison(now, 'forced_destruction', inv)
+            elif WFI_LINE.search(msg) and self.poison is None:
+                if self.cfg.poison_wfi:
+                    self.set_poison(now, 'waitforidle_timeout', inv)
+                elif self.suspect is None:
+                    self.suspect = now
+                    self.step('poisoned', 'SUSPECT', 'waitforidle_timeout_unconfirmed_needs_unaccepted_client_%.0fs' % self.cfg.accept)
+            if REQUEST.search(msg):
+                self.last_request = now
+                if self.suspect is not None and self.poison is None:
+                    self.step('poisoned', 'RECORD', 'suspect_cleared_connection_established_%.0fs_after_waitforidle_timeout' % (now - self.suspect))
+                    self.suspect = None
+                if self.scan_at is None:
+                    self.scan_at = now + self.cfg.scan_delay
+                if self.pending is None and now >= self.grace_until:
+                    self.pending = now
+                    self.lprev = self.progress()
+        if client and (self.quar or self.qhist):
+            m = C_FRAMES.search(msg)
+            d = self.smap.get(int(m.group(1))) if m else None
+            if d in self.quar and int(m.group(2)) >= 1:          # the sensor's own frames
+                q = self.quar.pop(d)
+                self.qhist.pop(d, None)
+                self.step('sensor_fault', 'RELEASED', '%s_frames_%s_quarantined_%.0fs_events_ignored_%d_liveness_ignored_%d' % (
+                    d, m.group(2), now - q['t'], q['ign'], q['liveness']))
+            elif d in self.qhist and int(m.group(2)) >= 1:       # the history sensor's own frames
+                q = self.qhist.pop(d)
+                self.step('sensor_fault', 'RELEASED', '%s_frames_%s_quarantine_history_%.0fs_hardware_ignored_%d_liveness_ignored_%d' % (
+                    d, m.group(2), now - q['t'], q['hw'], q['liveness']))
+            m = C_SENSOR.search(msg)
+            d = self.smap.get(int(m.group(1))) if m else None
+            if (d in self.quar or d in self.qhist) and FAILURE.search(msg):              # not liveness evidence
+                q = self.quar.get(d) or self.qhist[d]
+                q['liveness'] += 1
+                if q['liveness'] == 1:
+                    self.step('liveness', 'IGNORED', 'provider_failure_client_sensor_%s_%s_%s' % (
+                        m.group(1), d, 'quarantined' if d in self.quar else 'quarantine_history'))
+                return
+        if FAILURE.search(msg):
+            if now < self.grace_until:
+                return
+            if self.pending is None:
+                self.pending = now
+                self.lprev = self.progress()
+            self.failures += 1
+            if self.failures == 1:
+                self.step('liveness', 'RECORD', 'provider_failure_%s_pending_%.0fs' % (
+                    'client' if client else 'daemon', now - self.pending))
+        if client:
+            return
+        m = TRIG.search(msg)
+        kind = KINDS[m.lastindex - 1] if m else None
+        if not m and SOCK.search(msg):
+            self.sock = [t for t in self.sock if now - t < self.cfg.burst_s] + [now]
+            if (len(self.sock) >= self.cfg.burst_n and self.last_timeout is not None
+                    and now - self.last_timeout <= self.cfg.timeout_window):
+                kind = 'socket_burst'
+                self.sock = []
+        if not kind:
+            return
+        if now < self.grace_until:
+            self.step('trigger', 'IGNORED', 'kind_%s_grace_%.0fs_left' % (kind, self.grace_until - now))
+            return
+        if self.armed or self.job:
+            return
+        if self.hold or self.temp:
+            self.step('trigger', 'IGNORED', 'kind_%s_hold_%s' % (kind, self.hold or 'temporary'))
+            return
+        self.arm(now, kind)
+
+    def arm(self, now, kind, name='trigger'):
+        self.armed = (now, kind)
+        if self.progress == self._ioctl_progress:
+            self.scan('arming')
+        self.prev = self.progress()
+        self.last_change = now
+        new = [i for i in (self.prev or {}) if i not in (self.bg_prev or {})]
+        self.lastch = {i: t for i, t in self.bg_lastch.items()
+                       if now - t <= self.cfg.active and (self.prev is None or i in self.prev)}
+        for i in new:                                       # an id unknown before the arming counts as live
+            if self.bg_prev is not None:
+                self.lastch[i] = now
+        self.ok_since = None
+        if self.prev is None and not self.nostatus_logged:
+            self.nostatus_logged = True
+            self.step('progress', 'RECORD', 'status_unreadable_stall_measured_from_trigger')
+        self.step(name, 'ARMED', 'kind_%s_vi_syncpts_%s_live_before_%d' % (
+            kind, 'none' if self.prev is None else len(self.prev), len(self.lastch)))
+
+    # ---- crash records (logging only)
+    def rec_time(self, rec, now):
+        t = rec.get('__MONOTONIC_TIMESTAMP')
+        if t is not None and not self.cfg.replay and (self.clock is time.monotonic or self.same_clock):
+            try:
+                return int(t) / 1e6
+            except ValueError:
+                pass
+        return now
+
+    @staticmethod
+    def same_crash_t(t_first, t_stop):
+        """The single dedup window (t_first: the shim line or the earlier stop record)."""
+        return -DEDUP_EARLY_S <= t_stop - t_first <= DEDUP_LATE_S
+
+    def stale_due(self, now):
+        """Close an open crash STALE once it is UNIT_STALE_S old (also checked before a stop record is matched,
+        so a stop record later than the window finds the crash closed STALE)."""
+        c = self.crash
+        if c is not None and self.unit_poll and self.cfg.unit_slow > 0 and self.cfg.unit_stale > 0 and \
+                now - c['t'] >= self.cfg.unit_stale:
+            self.stale('open_%.0fs_unit_%s' % (now - c['t'], '_'.join(
+                (self.unit_last or {}).get(k) or 'none' for k in ('ActiveState', 'SubState'))), kind='timeout')
+
+    def stale_match(self, t, inv, field, what):
+        """A fault stop record of the invocation whose crash was closed STALE (not for a
+        non-main process) is that crash's late stop (a long core dump): no second RECORD and no RECOVERED (the outage
+        stays unmeasured); STEP crash ATTRIBUTED. True when matched."""
+        lc = self.last_crash
+        if self.crash is not None or lc is None or lc.get('recovered') != 'stale' or lc.get('stale') == 'nonmain':
+            return False
+        if not inv or inv not in (lc.get('inv'), lc.get('unit_inv')) or t < lc['t'] - DEDUP_EARLY_S or lc.get(field):
+            return False
+        lc[field] = what
+        lc['stop_t'] = round(t, 3)
+        self.step('crash', 'ATTRIBUTED', '%s_late_stop_%.0fs_after_stale_crash_outage_unmeasured' % (what, t - lc['t']))
+        return True
+
+    def own_stop(self, t):
+        for t0, t1 in self.own_stops:
+            if t0 - 0.5 <= t and (t1 is None or t <= t1 + 5.0):
+                return True
+        return self.job is not None and self.job.get('phase') in ('stop', 'sensor')
+
+    def on_crash(self, rec, msg, now):
+        """True when rec was a crash/PID1 unit record handled here (it matches no earlier rule)."""
+        mid = rec.get('MESSAGE_ID')
+        if mid in (MID_EXIT, MID_SCHED, MID_STARTED):
+            unit = rec.get('UNIT') or rec.get('_SYSTEMD_UNIT')
+            if unit and unit != self.cfg.unit:
+                return True
+            self.unit_watch_start(now)                                  # a stop/restart marker
+            t = self.rec_time(rec, now)
+            inv = rec.get('INVOCATION_ID') or rec.get('_SYSTEMD_INVOCATION_ID')
+            if mid == MID_EXIT:
+                self.on_exit(rec, t, inv)
+            elif mid == MID_SCHED:
+                self.p1_seen = self.p1_seen[-7:] + [('sched', t, rec.get('N_RESTARTS'))]
+                if self.crash is not None and t >= self.crash['t']:
+                    self.crash['sched'] = t
+                    self.crash['n_restarts'] = rec.get('N_RESTARTS')
+            else:
+                self.p1_seen = self.p1_seen[-7:] + [('started', t, inv)]
+                if self.crash is not None and t >= self.crash['t']:
+                    self.recovered(t)
+            return True
+        m = EXIT_LINE.search(msg)
+        if m:
+            self.unit_watch_start(now)                              # every stop of the main process prints one
+            self.on_exit_line(rec, m.group(1), now)
+            return True
+        m = CRASH.search(msg)
+        if not m:
+            return False
+        sig, signo, code, pid, pol = m.groups()
+        t, inv = self.rec_time(rec, now), rec.get('_SYSTEMD_INVOCATION_ID')
+        lc = self.last_crash
+        if (lc is not None and lc['source'] in ('pid1', 'exit') and self.same_crash_t(t, lc['t']) and
+                (inv is None or lc['inv'] in (None, inv))):
+            # the daemon's line (written before it died) was processed after the PID1 exit record of the same
+            # crash: no second RECORD (likewise after the ExecStopPost exit line)
+            first = lc['source']
+            lc.update(source=first + '+shim', sig=sig, pid=int(pid))
+            if self.crash is not None and self.crash['source'] == first:
+                self.crash.update(policy=pol)
+            self.save()
+            self.step('crash', 'ATTRIBUTED', 'sig_%s_code_%s_policy_%s_source_shim_after_%s' % (sig, code, pol, first))
+            return True
+        if (lc is not None and 'shim' in lc['source'] and lc.get('pid') == int(pid) and
+                abs(t - lc['t']) <= DEDUP_EARLY_S and (inv is None or lc['inv'] in (None, inv))):
+            # a second shim line of the same process (another faulting thread, or one without the invocation
+            # field) within DEDUP_EARLY_S of the first: the same crash, no SUPERSEDED and no second RECORD
+            self.step('crash', 'ATTRIBUTED', 'sig_%s_code_%s_policy_%s_source_shim_second_line_pid_%s' % (sig, code, pol, pid))
+            return True
+        self.record_crash(self.rec_time(rec, now), 'shim', {'sig': sig, 'signo': int(signo), 'code': int(code),
+                          'pid': int(pid), 'policy': pol}, rec.get('_SYSTEMD_INVOCATION_ID'),
+                          'sig_%s_code_%s_policy_%s_source_shim' % (sig, code, pol))
+        return True
+
+    def recovered(self, t, by='pid1', n_restarts=None, extra=''):
+        """Close the open crash; `by` is the source that saw the new start first (pid1 | unitstate)."""
+        c, self.crash = self.crash, None
+        out = t - c['t']
+        if self.last_crash is not None:
+            self.last_crash['outage_s'] = round(out, 3)
+            self.last_crash['recovered'] = by
+        nr = c.get('n_restarts') if n_restarts is None else n_restarts
+        self.step('crash', 'RECOVERED', 'outage_s_%.1f_source_%s_scheduled_%s_n_restarts_%s_recovered_%s%s' % (
+            out, c['source'], 'none' if c.get('sched') is None else '%.1f' % (c['sched'] - c['t']),
+            nr or 'none', by, extra))
+
+    def on_exit(self, rec, t, inv):
+        code = rec.get('EXIT_CODE')
+        try:
+            st = int(rec.get('EXIT_STATUS', -1))
+        except ValueError:
+            st = -1
+        if not (code == 'dumped' or (code == 'killed' and st in FAULT_SIGS)):
+            return
+        what = 'pid1_exit_%s_status_%d' % (code, st)
+        if self.own_stop(t):
+            self.step('crash', 'IGNORED', '%s_argwd_own_stop' % what)
+            return
+        self.stale_due(self.clock())                                  # a crash older than UNIT_STALE_S is STALE
+        c = self.crash
+        if c is not None and c['source'] in ('shim', 'exit') and self.same_crash_t(c['t'], t) and \
+                (inv is None or c['inv'] in (None, inv)):
+            c['pid1'] = '%s_%d' % (code, st)                              # confirms the shim record, no second RECORD
+            if self.last_crash is not None:
+                self.last_crash['pid1'] = c['pid1']
+            self.save()
+            return
+        lc = self.last_crash                                     # already closed (unit state saw the restart first)
+        if c is None and lc is not None and inv and lc['inv'] == inv and self.same_crash_t(lc['t'], t) and \
+                lc.get('pid1') is None and lc.get('recovered') != 'stale':
+            lc['pid1'] = '%s_%d' % (code, st)
+            lc['stop_t'] = round(t, 3)
+            self.save()
+            return
+        if self.stale_match(t, inv, 'pid1', what):
+            return
+        self.record_crash(t, 'pid1', {'sig': FAULT_SIGS.get(st, str(st)), 'exit_code': code, 'status': st}, inv,
+                          '%s_source_pid1' % what)
+
+    def on_exit_line(self, rec, rest, now):
+        """The ExecStopPost helper's exit facts of the stopped invocation (logging only)."""
+        f = {'result': 'none', 'code': 'none', 'status': 'none', 'inv': 'none'}
+        for k, v in EXIT_FIELD.findall(rest):
+            f[k] = v if TOKEN.fullmatch(v) else 'invalid'
+        t = self.rec_time(rec, now)
+        inv = f['inv'] if f['inv'] not in ('none', 'invalid') else rec.get('_SYSTEMD_INVOCATION_ID')
+        code, st, res = f['code'], f['status'], f['result']
+        signo = SIG_NO.get(st) if code in ('killed', 'dumped') else None
+        if signo is None and code in ('killed', 'dumped') and st.isdigit():
+            signo = int(st)
+        what = 'exit_%s_status_%s_result_%s' % (code, st, res)
+        self.last_exit = {'t': t, 'code': code, 'status': st, 'result': res, 'inv': inv}
+        if code not in ('exited', 'killed', 'dumped') or (code == 'exited' and not st.isdigit()) or \
+                (code != 'exited' and signo is None):
+            self.step('exit', 'IGNORED', 'unparsed_%s' % what)
+            return
+        fault = code == 'dumped' or (code == 'killed' and signo in FAULT_SIGS)
+        self.stale_due(self.clock())                                  # a crash older than UNIT_STALE_S is STALE
+        c, lc = self.crash, self.last_crash
+        if c is not None and c['source'] in ('shim', 'pid1') and self.same_crash_t(c['t'], t) and \
+                (inv is None or c['inv'] in (None, inv)):
+            c['exit'] = what                                          # confirms the open crash, no second RECORD
+            if lc is not None:
+                lc['exit'] = what
+            self.save()
+            return
+        if c is None and lc is not None and inv and lc['inv'] == inv and self.same_crash_t(lc['t'], t) and \
+                lc.get('exit') is None and lc.get('recovered') != 'stale':
+            lc['exit'] = what                                         # the closed crash of the same invocation
+            lc['stop_t'] = round(t, 3)
+            self.save()
+            return
+        if not fault:
+            return
+        if self.stale_match(t, inv, 'exit', what):
+            return
+        if self.own_stop(t):
+            self.step('crash', 'IGNORED', '%s_argwd_own_stop' % what)
+            return
+        self.record_crash(t, 'exit', {'sig': FAULT_SIGS.get(signo, st), 'exit_code': code, 'status': st, 'result': res},
+                          inv, '%s_source_exit' % what)
+
+    def record_crash(self, t, source, info, inv, why):
+        if self.crash is not None and self.unit_poll and not (inv and self.crash['inv'] == inv):
+            self.supersede(inv)                                       # a later invocation crashed
+        ul = self.unit_last or {}
+        nr0 = as_int(ul.get('NRestarts'))
+        # the unit state at the RECORD (InvocationID, ExecMainStartTimestampMonotonic): with the
+        # poll clock a start counts only when one of them (or NRestarts) changed since, i.e. a real restart
+        self.crash = dict(info, t=t, source=source, inv=inv, sched=None, n_restarts=None, nr0=nr0, down=None,
+                          uinv0=ul.get('InvocationID') or None, start0=as_int(ul.get('ExecMainStartTimestampMonotonic')))
+        self.last_crash = {'t': round(t, 3), 'wall': time.time(), 'source': source, 'sig': info.get('sig'),
+                           'inv': inv, 'pid': info.get('pid'), 'outage_s': None, 'pid1': None, 'exit': None, 'recovered': None}
+        self.step('crash', 'RECORD', why)
+        if self.unit_poll:                                            # the fast poll starts now
+            self.unit_next = min(self.unit_next, self.clock() + self.cfg.unit_fast)
+            self.unit_watch_until = max(self.unit_watch_until, self.clock() + self.cfg.unit_watch)
+        # the restart records may have been processed before the daemon's own crash line (two journal
+        # inputs); use the first scheduled/started record at or after the crash instead of waiting for the next start
+        sc = [x for x in self.p1_seen if x[0] == 'sched' and t <= x[1] <= t + 60]
+        if sc:
+            self.crash['sched'], self.crash['n_restarts'] = sc[0][1], sc[0][2]
+        stt = [x for x in self.p1_seen if x[0] == 'started' and t <= x[1] <= t + 60 and
+               (inv is None or x[2] is None or x[2] != inv)]
+        if stt:
+            self.recovered(stt[0][1])
+        p = self.poison
+        if p is not None and (inv is None or p.get('inv') in (None, inv)):        # the old invocation only
+            self.poison = None
+            self.step('poisoned', 'CLEARED', 'crash_of_old_invocation_kind_%s' % p['kind'])
+        if self.suspect is not None and self.poison is None:
+            self.suspect = None
+            self.step('poisoned', 'RECORD', 'suspect_cleared_crash_of_old_invocation')
+        self.u_since, self.u_prev, self.u_watch = None, None, []
+
+    # ---- unit state (live; logging only)
+    def unit_watch_start(self, now):
+        """A stop marker (exit line, PID1 unit record): slow polls for UNIT_WATCH_S (the NRestarts check)."""
+        if self.unit_poll and self.cfg.unit_slow > 0:
+            self.unit_watch_until = max(self.unit_watch_until, now + self.cfg.unit_watch)
+            self.unit_next = min(self.unit_next, now + self.cfg.unit_slow)
+
+    def unit_interval(self, now):
+        """UNIT_FAST_S while a crash is open, UNIT_POLL_S in a watch window or while an NRestarts rise is pending,
+        else UNIT_IDLE_S (None: no idle poll)."""
+        if self.crash is not None:
+            return self.cfg.unit_fast
+        if now < self.unit_watch_until or self.unit_pend is not None:
+            return self.cfg.unit_slow
+        return self.cfg.unit_idle if self.cfg.unit_idle > 0 else None
+
+    def unit_tick(self, now, force=False):
+        if not self.unit_poll or self.cfg.unit_slow <= 0:
+            return
+        self.stale_due(now)
+        if now < self.unit_next and not force:
+            return
+        st = self.sys.unit_state()
+        if st is None:
+            iv = self.unit_interval(now)
+            self.unit_next = now + iv if iv is not None else float('inf')
+            if not self.unit_unread:
+                self.unit_unread = now
+                self.step('unit', 'RECORD', 'state_unreadable_crash_recovery_from_pid1_records_only')
+            return
+        if self.unit_unread:                                  # readable again; a later
+            self.step('unit', 'RECORD', 'state_readable_again_after_%.1fs' % (now - self.unit_unread))   # failure is a new STEP
+            self.unit_unread = False
+        self.on_unit_state(st, now)
+        self.unit_last_t = now
+        iv = self.unit_interval(now)
+        self.unit_next = now + iv if iv is not None else float('inf')
+
+    def stale(self, why, kind):
+        """Close an open crash that no unit state can close (a non-main process's shim line, or a
+        record timed after the next start): STEP crash STALE, outage unmeasured; the fast poll ends. Kind (timeout |
+        started_before | nonmain) and the unit's InvocationID when its MainPID is the crashed pid are kept in last_crash
+        (stale_match)."""
+        c, self.crash = self.crash, None
+        if self.last_crash is not None:
+            self.last_crash['recovered'] = 'stale'
+            self.last_crash['stale'] = kind
+            ul = self.unit_last or {}
+            if c.get('pid') is not None and as_int(ul.get('MainPID')) == c['pid'] and kind != 'nonmain':
+                self.last_crash['unit_inv'] = ul.get('InvocationID') or None
+        self.step('crash', 'STALE', '%s_source_%s_outage_unmeasured' % (why, c['source']))
+
+    def wait_s(self):
+        """The main loop's select timeout: UNIT_FAST_S while a crash is open, else 1 s."""
+        return self.cfg.unit_fast if self.unit_poll and self.crash is not None and self.cfg.unit_fast > 0 else 1.0
+
+    def start_time(self, st, now):
+        """(t, clock) of the unit's main process start on the watchdog clock: ExecMainStartTimestampMonotonic is us of
+        CLOCK_MONOTONIC (dual_timestamp), the crash time is __MONOTONIC_TIMESTAMP / time.monotonic (same clock, s)."""
+        us = as_int(st.get('ExecMainStartTimestampMonotonic'))
+        if not us or us <= 0:
+            return None, 'none'
+        return (us / 1e6, 'execmain') if self.same_clock else (now, 'poll')
+
+    def on_unit_state(self, st, now, superseded=None):
+        prev, self.unit_last = self.unit_last, dict(st)
+        nr, mp = as_int(st.get('NRestarts')), as_int(st.get('MainPID')) or 0
+        inv, act, sub = st.get('InvocationID') or None, st.get('ActiveState'), st.get('SubState')
+        c = self.crash
+        if c is not None:
+            if c['inv'] is not None:
+                fresh = inv is not None and inv != c['inv']
+            else:
+                fresh = (nr is not None and c.get('nr0') is not None and nr > c['nr0']) or \
+                        (mp != 0 and c.get('pid') is not None and mp != c['pid'])
+            if superseded is not None:                       # the crashing later invocation must be this one
+                fresh = fresh and inv == superseded
+            t0, clock = self.start_time(st, now)
+            if clock == 'poll':
+                # the poll time is always after the crash; a start counts only when the unit
+                # restarted since the RECORD (NRestarts rose, or the InvocationID / ExecMainStart changed)
+                us = as_int(st.get('ExecMainStartTimestampMonotonic'))
+                after = (nr is not None and c.get('nr0') is not None and nr > c['nr0']) or \
+                        (inv is not None and c.get('uinv0') is not None and inv != c['uinv0']) or \
+                        (us is not None and c.get('start0') is not None and us != c['start0']) or \
+                        (c.get('uinv0') is None and c['inv'] is not None and inv is not None and inv != c['inv'])
+            else:
+                after = t0 is not None and t0 > c['t']
+            if fresh and after and (superseded is not None or (act == 'active' and mp != 0)):
+                self.recovered(t0, by='unitstate', n_restarts=nr, extra='_start_%s_poll_lag_s_%.2f' % (clock, max(0.0, now - t0)))
+            elif superseded is None and fresh and c['inv'] is not None and t0 is not None and not after and \
+                    act == 'active' and mp != 0:
+                # a new invocation already ran before the crash record's own time (journald delivered it
+                # after the next start): no start after the crash can come; the outage is not measurable
+                self.stale('new_invocation_started_%.2fs_before_crash_record' % (c['t'] - t0) if clock != 'poll' else
+                           'new_invocation_before_crash_record_poll_clock', kind='started_before')
+            elif superseded is None and not fresh and c['inv'] is not None and inv == c['inv'] and act == 'active' and \
+                    mp != 0 and c.get('pid') is not None and mp != c['pid']:
+                # the crashed pid is not the unit's main process of the same invocation (a non-main
+                # process carrying the preload): the main process keeps running, nothing will restart
+                self.stale('crash_pid_%d_not_mainpid_%d_same_invocation' % (c['pid'], mp), kind='nonmain')
+            elif superseded is None and act in ('failed', 'inactive') and sub in ('failed', 'dead'):
+                if self.own_stop(now) or self.job:
+                    c['down'] = None              # this watchdog's own stop/sensor window keeps the unit down
+                elif c['down'] is None:
+                    c['down'] = now
+                elif now - c['down'] >= self.cfg.unrecovered:
+                    self.crash = None
+                    self.step('crash', 'UNRECOVERED', 'unit_%s_%s_result_%s_n_restarts_%s_%.0fs_after_crash' % (
+                        act, sub, st.get('Result') or 'none', nr if nr is not None else 'none', now - c['t']))
+            elif superseded is None:
+                c['down'] = None
+        pnr = as_int((prev or {}).get('NRestarts'))
+        lc = self.last_crash
+        # a crash RECORD in the 60 s before the previous poll (polls can be UNIT_IDLE_S apart)
+        since = min(now, self.unit_last_t if self.unit_last_t is not None else now) - 60
+        attributed = lambda: self.crash is not None or (lc is not None and max(lc['t'], lc.get('stop_t') or 0) >= since)
+        if nr is not None and pnr is not None and nr > pnr and self.unit_pend is None and not attributed():
+            self.unit_pend = (now, nr)
+        if self.unit_pend is not None:
+            if attributed():
+                self.unit_pend = None
+            elif now - self.unit_pend[0] >= 5:
+                e = self.last_exit
+                ex = 'none' if e is None or now - e['t'] > 30 else '%s_%s_%s' % (e['code'], e['status'], e['result'])
+                self.step('unit', 'RECORD', 'auto_restart_without_crash_record_n_restarts_%d_last_exit_%s' % (self.unit_pend[1], ex))
+                self.unit_pend = None
+
+    def supersede(self, inv):
+        """A crash of a later invocation while one is open: the open one recovered (that invocation ran). Its start
+        is the unit state's start only when that state is still the crashing invocation's."""
+        old = self.crash
+        st = self.sys.unit_state()
+        if st is not None and old['inv'] is not None and inv is not None and inv != old['inv']:
+            self.on_unit_state(st, self.clock(), superseded=inv)
+        if self.crash is old:
+            self.crash = None
+            self.step('crash', 'SUPERSEDED', 'next_crash_of_invocation_%s_%.1fs_after_outage_unmeasured' % (
+                'unknown' if inv is None else inv[:8], self.clock() - old['t']))
+
+    # ---- periodic
+    def background(self, now):
+        if now < self.bg_next:
+            return
+        self.bg_next = now + self.cfg.bg
+        v = self.progress()
+        if v is not None and self.bg_prev is not None:
+            for i, x in v.items():
+                if i in self.bg_prev and x != self.bg_prev[i]:
+                    self.bg_lastch[i] = now
+        self.bg_lastch = {i: t for i, t in self.bg_lastch.items() if v is not None and i in v and now - t <= 60}
+        self.bg_prev = v
+
+    def tick(self):
+        now = self.clock()
+        self.unit_tick(now)                                         # live only, logging only
+        if self.progress == self._ioctl_progress and (not self.ids and self.status_reads == 0 or
+                                                      (self.scan_at is not None and now >= self.scan_at)):
+            self.scan_at = None
+            self.scan('start' if self.status_reads == 0 else 'provider_request')
+        if self.job:
+            self.advance(now)
+            return
+        if self.prob is not None:
+            self.check_probation(now)
+        if self.temp is not None:
+            self.check_temp(now)
+        if self.lvl_win is not None:
+            self.check_level_reset(now)
+        if self.hold_until is not None:
+            self.check_hold(now)                                    # before poison_act, so a release restarts a poisoned daemon
+        if self.deferred is not None:
+            self.tick_deferred(now)
+        if not self.cfg.replay:
+            self.unix_sample(now)
+        if self.poison is not None:
+            self.poison_act(now)
+            if self.job:
+                return
+        if not self.armed:
+            self.background(now)
+        if self.armed:
+            self.tick_armed(now)
+        elif self.pending is not None:
+            self.tick_live(now)
+
+    def tick_deferred(self, now):
+        d = self.deferred
+        if d['kind'].startswith('poisoned_') and not (self.hold or self.temp) and now >= d['due'] and not self.job:
+            self.deferred = None                                # no stall re-check for a poisoned daemon
+            if self.poison is None:
+                self.step('deferred', 'CLEARED', 'poison_cleared_kind_%s_refused_%.0fs_ago' % (d['kind'], now - d['t']))
+            else:
+                self.act(now, d['kind'], now - d['t'], 'deferred_%.0fs_still_poisoned' % (now - d['t']))
+            return
+        if self.hold or self.temp:
+            self.deferred = None
+            self.step('deferred', 'DROPPED', 'hold_%s_kind_%s_%s_refused_%.0fs_ago' % (self.hold or 'temporary', d['kind'], d['why'], now - d['t']))
+        elif now >= d['due'] and not self.armed and not self.job:
+            self.deferred = None
+            self.arm(now, 'deferred_%s' % d['kind'].replace('deferred_', ''), name='deferred')
+
+    # ---- poisoned daemon
+    def set_poison(self, now, kind, inv=None):
+        if self.poison is not None:
+            return
+        if inv is None and not self.cfg.replay:
+            inv = self.invocation()
+        self.poison = {'t': now, 'kind': kind, 'inv': inv, 'noted': None}
+        self.suspect = None
+        self.step('poisoned', 'RECORD', '%s_daemon_accepts_no_new_client_restart_at_once' % kind)
+        if not self.job:
+            self.poison_act(now)
+
+    def poison_act(self, now):
+        p = self.poison
+        if p is None or self.job:
+            return
+        if p['inv'] and not self.cfg.replay and now >= self.inv_next:      # an external restart clears it
+            self.inv_next = now + 10
+            cur = self.invocation()
+            if cur and cur != p['inv']:
+                self.poison = None
+                self.step('poisoned', 'CLEARED', 'external_restart_new_invocation_%.0fs_after_detection' % (now - p['t']))
+                return
+        wait = 'hold' if self.hold else ('temporary_hold' if self.temp else ('grace' if now < self.grace_until else None))
+        if wait:
+            if p['noted'] != wait:
+                p['noted'] = wait
+                if self.hold:
+                    self.step('restart', 'BLOCKED', 'hold_%s_kind_poisoned_%s' % (self.hold, p['kind']))
+                else:
+                    self.step('poisoned', 'RECORD', 'waiting_%s_kind_%s' % (wait, p['kind']))
+            return
+        if self.deferred is not None and self.deferred['kind'].startswith('poisoned_'):
+            return                                              # waits for its due time (tick_deferred)
+        if self.anchored:
+            if p['noted'] != 'anchored':
+                p['noted'] = 'anchored'
+                self.act(now, 'poisoned_%s' % p['kind'], now - p['t'], '%.0fs_after_detection' % (now - p['t']))
+            return
+        self.act(now, 'poisoned_%s' % p['kind'], now - p['t'], '%.0fs_after_detection' % (now - p['t']))
+
+    def unix_sample(self, now):
+        f = getattr(self.sys, 'unix_sockets', None)
+        if f is None or now < self.u_next:
+            return
+        self.u_next = now + self.cfg.bg
+        r = f()
+        if r is None:
+            self.u_since = None
+            return
+        q, a = r
+        if q >= 1 and now >= self.grace_until:
+            if self.u_since is None:
+                self.u_since = now
+            elif now - self.u_since >= self.cfg.accept and self.poison is None:
+                k = 'waitforidle_timeout_confirmed_unaccepted_client' if self.suspect is not None else 'unaccepted_client'
+                self.step('poisoned', 'RECORD', 'socket_%s_queued_%d_not_accepted_for_%.0fs' % (self.cfg.socket.replace('/', '_'), q, now - self.u_since))
+                self.set_poison(now, k)
+        else:
+            self.u_since = None
+        if self.u_prev is not None and a > self.u_prev:            # RECORD only
+            self.u_watch.append(now)
+        self.u_prev = a
+        keep = []
+        for t in self.u_watch:
+            if self.last_request is not None and self.last_request >= t - self.cfg.bg:
+                continue
+            if now - t >= self.cfg.live:
+                self.step('poisoned', 'RECORD', 'accepted_client_without_connection_line_%.0fs_not_acted' % (now - t))
+                continue
+            keep.append(t)
+        self.u_watch = keep
+
+    def sensor_side(self, now, since):
+        """The latest sensor-side refusal at or after `since`: (kind, device, age) or None."""
+        for t, k, dv, _ in reversed(self.k_events):
+            if t < since:
+                break
+            if k in ('wedge', 'i2c_m121') or k.startswith('streamon_'):
+                return k, dv, now - t
+        return None
+
+    def tick_live(self, now):
+        v = self.progress()
+        if v is not None:
+            if self.lprev is None:
+                self.lprev = dict(v)
+            elif any(i in self.lprev and x != self.lprev[i] for i, x in v.items()):
+                self.pending, self.failures = None, 0
+                return
+            else:
+                self.lprev = {i: self.lprev.get(i, x) for i, x in v.items()}
+        if not self.failures:
+            if now - self.pending >= self.cfg.live:
+                self.pending = None
+            return
+        if now - self.pending >= self.cfg.live:
+            self.act(now, 'liveness', now - self.pending, 'no_session_for_%.0fs_failures_%d' % (
+                now - self.pending, self.failures))
+
+    def tick_armed(self, now):
+        v = self.progress()
+        t_armed, kind = self.armed
+        if v is not None and self.prev is not None:
+            for i in list(self.lastch):
+                if i not in v:
+                    del self.lastch[i]
+            changed = False
+            for i, x in v.items():
+                if i in self.prev and x != self.prev[i]:
+                    self.lastch[i] = now
+                    changed = True
+            if changed:
+                self.last_change = now
+                if self.pending is not None:
+                    self.pending, self.failures = None, 0
+        if v is not None:
+            self.prev = v
+        stall = now - self.last_change
+        if stall >= self.cfg.stall:
+            self.act(now, kind, stall, 'no_camera_progress_%.0fs' % stall)
+            return
+        live = self.lastch and all(now - t < self.cfg.stall for t in self.lastch.values())
+        if now - t_armed >= self.cfg.settle and live:
+            if self.ok_since is None:
+                self.ok_since = now
+            if now - self.ok_since >= self.cfg.confirm:
+                self.armed = None
+                self.step('disarm', 'RECORD', 'kind_%s_per_sensor_progress_%d_streams_%.0fs_after_trigger' % (
+                    kind, len(self.lastch), now - t_armed))
+                if kind.startswith('deferred_'):
+                    self.step('deferred', 'CLEARED', 'stall_not_confirmed_%d_streams_progress_%.0fs_after_due' % (len(self.lastch), now - t_armed))
+            return
+        self.ok_since = None
+        if now - t_armed >= self.cfg.arm_max and self.lastch:
+            worst = max(now - t for t in self.lastch.values())
+            if worst >= self.cfg.stall:
+                k = sum(1 for t in self.lastch.values() if now - t >= self.cfg.stall)
+                why = 'partial_stall_%d_of_%d_streams_%.0fs' % (k, len(self.lastch), worst)
+                ev = self.sensor_side(now, t_armed - self.cfg.scope)
+                if ev and len(self.lastch) - k > 0:            # a sensor-side refusal, a healthy stream left
+                    self.armed = None
+                    self.step('restart', 'SKIPPED', '%s_healthy_%d_sensor_side_%s_%s_%.0fs_kind_%s' % (
+                        why, len(self.lastch) - k, ev[0], ev[1], ev[2], kind))
+                    return
+                self.act(now, kind, worst, why)
+
+    # ---- restart job
+    def act(self, now, kind, stall, why):
+        self.armed = None
+        self.pending, self.failures = None, 0
+        if self.hold or self.temp:
+            self.step('restart', 'BLOCKED', 'hold_%s_kind_%s_%s' % (self.hold or 'temporary', kind, why))
+            return
+        if self.anchored and kind != 'anchored':           # the replay's own decision, not acted on
+            self.step('decision', 'RECORD', 'kind_%s_%s_anchored_decision_only' % (kind, why))
+            return
+        self.restarts = [t for t in self.restarts if now - t < self.cfg.window]
+        if len(self.restarts) >= self.cfg.max:
+            self.grace_until = now + self.cfg.grace
+            due = min(self.restarts) + self.cfg.window
+            if self.deferred is None:                          # keep the refused request
+                self.deferred = {'t': now, 'kind': kind, 'why': why, 'due': due}
+                self.step('restart', 'DEFERRED', 'rate_limited_%d_in_%.0fs_kind_%s_%s_due_in_%.0fs' % (
+                    len(self.restarts), self.cfg.window, kind, why, due - now))
+            else:
+                self.deferred.update(kind=kind, why=why)
+                self.step('restart', 'DEFERRED', 'rate_limited_%d_in_%.0fs_kind_%s_%s_pending_since_%.0fs_due_in_%.0fs' % (
+                    len(self.restarts), self.cfg.window, kind, why, now - self.deferred['t'], self.deferred['due'] - now))
+            self.save()
+            return
+        self.job = {'phase': 'drain', 't0': now, 'kind': kind, 'why': why, 'gates': []}
+        if self.progress == self._ioctl_progress and not self.cfg.replay:
+            self.scan('drain_gate')
+        self.advance(now)
+
+    def inject(self):
+        now = self.clock()
+        if self.job or self.armed:
+            self.step('inject', 'IGNORED', 'busy_%s' % ('job' if self.job else 'armed'))
+            return
+        self.step('inject', 'RECORD', 'operator_sigusr1')
+        self.act(now, 'injected', 0, 'operator_request')
+
+    def raw_verdict(self, i, lo, hi, now):
+        """(pending, reason) of syncpoint i with the values lo (min) and hi (max).
+        Not a raw pair: min != max (an unreadable value is not pending here).
+        Raw pair (RAW_VI): min == max idle; otherwise pending when a value is unreadable, its min changed within RAW_IDLE_S
+        or was never sampled, a SENSOR_GLOB runtime_status is not 'suspended', or a raw capture kthread exists (a fresh /proc
+        scan; inside one gate evaluation (raw_pass) the sensor and kthread reads are shared by its ids, never kept across
+        evaluations; unreadable or no scanner -> pending). Else a static offset: idle."""
+        if not RAW_VI.match(self.ids.get(i, ('',))[0]):
+            return (lo is not None and hi is not None and lo != hi), 'host'
+        if lo is None or hi is None:
+            return True, 'raw_unreadable'
+        seen = self.raw_seen.get(i)
+        if seen is None or seen[0] != lo:
+            seen = self.raw_seen[i] = (lo, now)
+        if lo == hi:
+            return False, 'raw_equal'
+        if now - seen[1] < self.cfg.raw_idle:
+            return True, 'raw_min_moving_or_new_%.1fs' % (now - seen[1])
+        c = self.raw_pass if self.raw_pass is not None else {}     # one fresh read per evaluation pass, never kept across passes
+        if 's' not in c:
+            c['s'] = self.sys.sensors()
+        act = sorted(k for k, v in c['s'].items() if v != 'suspended')
+        if act:
+            return True, 'raw_sensor_not_suspended_%s' % '.'.join(act)
+        if 'k' not in c:
+            f = getattr(self.sys, 'raw_kthreads', None)
+            c['k'] = f() if f else None
+        k = c['k']
+        if k is None:
+            return True, 'raw_kthreads_unknown'
+        if k:
+            return True, 'raw_kthreads_%d' % len(k)
+        return False, 'raw_static_offset_%.0fs_k0' % (now - seen[1])
+
+    def sync_pending(self, i, lo, hi, now):
+        """Is syncpoint i owed work (see raw_verdict); a raw offset exempted here is noted for the gate text."""
+        p, why = self.raw_verdict(i, lo, hi, now)
+        if not p and why.startswith('raw_static_offset'):
+            self.raw_note.append('%d:%d/%d' % (i, lo, hi))
+        return p
+
+    def raw_suffix(self):
+        return '_raw_vi_idle_%s_k0' % '.'.join(self.raw_note) if self.raw_note else ''
+
+    def drained(self, now):
+        self.raw_note = []
+        if self.k_last is not None and now - self.k_last < self.cfg.drain_quiet:
+            return False
+        if self.cfg.replay or self.progress != self._ioctl_progress:
+            return True
+        rows = [(i, self.sys.read(i), self.sys.read(i, True)) for i in self.ids]
+        # Every id is evaluated (no early return) so that each raw pair's
+        # min is sampled at every gate pass and RAW_IDLE_S runs for all pairs at once.
+        self.raw_pass = {}
+        try:
+            return not [r for r in rows if self.sync_pending(r[0], r[1], r[2], now)]
+        finally:
+            self.raw_pass = None
+
+    def advance(self, now):
+        j = self.job
+        while j:
+            ph = j['phase']
+            if ph == 'drain':
+                if self.drained(now):
+                    j['gates'].append('drain_quiet_%.0fs%s' % (now - j['t0'], self.raw_suffix()))
+                elif now - j['t0'] >= self.cfg.drain_max:
+                    j['gates'].append('drain_queue_not_drained_%.0fs' % (now - j['t0']))
+                else:
+                    return
+                j['phase'], j['t1'] = 'stop', now
+                j['wedge0'] = self.sys.wedge_counters() if not self.cfg.replay else None
+                j['k0'] = len([e for e in self.k_events if e[1] == 'wedge'])
+                self.own_stops = self.own_stops[-7:] + [[now, None]]            # this watchdog's own stop window opens
+                if self.cfg.dry or self.cfg.replay or self.legacy_restart:
+                    j['stop_rc'] = 'dry' if self.cfg.dry else ('replay' if self.cfg.replay else 'legacy')
+                else:
+                    j['stop_rc'] = self.sys.stop()
+            elif ph == 'stop':
+                n = None if (self.cfg.dry or self.cfg.replay or self.legacy_restart) else self.sys.cgroup_procs()
+                if n is None or n == 0:
+                    j['gates'].append('stop_rc_%s_cgroup_%s_%.0fs' % (j['stop_rc'], 'na' if n is None else 'empty', now - j['t1']))
+                    j['phase'], j['t2'] = 'sensor', now
+                elif now - j['t1'] >= self.cfg.empty_max:
+                    self.step('restart', 'BLOCKED', 'old_daemon_in_teardown_procs_%d_after_%.0fs_kind_%s_%s_gates_%s' % (
+                        n, now - j['t1'], j['kind'], j['why'], '.'.join(j['gates'])))
+                    self.set_hold('old_daemon_in_teardown')
+                    self.close_own_stop(now)
+                    self.job = None
+                    return
+                else:
+                    return
+            elif ph == 'sensor':
+                ok, why = self.sensor_gate(j)
+                if ok:
+                    j['gates'].append('sensor_%s' % why)
+                    self.start(now, j)
+                    self.job = None
+                    return
+                if now - j['t2'] >= self.cfg.sensor_s:
+                    self.step('restart', 'BLOCKED', 'sensor_gate_%s_kind_%s_%s_gates_%s' % (
+                        why, j['kind'], j['why'], '.'.join(j['gates'])))
+                    self.set_hold('sensor_gate')
+                    self.close_own_stop(now)
+                    self.job = None
+                    return
+                return
+            j = self.job
+
+    def sensor_gate(self, j):
+        if self.cfg.replay or self.legacy_restart and not hasattr(self.sys, 'fake'):
+            moved = len([e for e in self.k_events if e[1] == 'wedge']) != j['k0']
+            return (not moved, 'replay_wedge_moved' if moved else 'pass_na')
+        s = self.sys.sensors()
+        bad = [k for k, v in s.items() if v != 'suspended']
+        w = self.sys.wedge_counters()
+        moved = j['wedge0'] is not None and w != j['wedge0']
+        if bad or moved:
+            return False, 'not_suspended_%s_wedge_moved_%d' % ('.'.join(bad) or 'none', int(moved))
+        return True, 'pass_%d_suspended_wedge_%s' % (len(s), 'na' if not w else 'same')
+
+    def close_own_stop(self, t):
+        """The end of this watchdog's own stop window: its start, or a BLOCKED job that never starts."""
+        if self.own_stops and self.own_stops[-1][1] is None:
+            self.own_stops[-1][1] = t
+
+    def start(self, now, j):
+        if self.cfg.dry:
+            rc = 'dry'
+        elif self.cfg.replay:
+            rc = 'replay'
+        elif self.legacy_restart:
+            rc = self.legacy_restart()
+        else:
+            rc = self.sys.start()
+        self.restarts.append(now)
+        old = self.prob
+        if self.lvl_win is not None:
+            self.level_cancel('daemon_restart', now - self.lvl_win['t'])
+        self.close_own_stop(self.clock())
+        self.grace_until = self.clock() + self.cfg.grace
+        pz, self.poison = self.poison, None                     # a new daemon instance
+        self.suspect, self.u_since, self.u_prev, self.u_watch = None, None, None, []
+        self.prob = {'t': now, 'k_from': self.k_dropped + len(self.k_events), 'pre': [e for e in self.k_events if e[1] != 'timeout' and now - e[0] <= self.cfg.window]}
+        self.ids, self.bg_prev, self.bg_lastch = ({} if self.progress == self._ioctl_progress else self.ids), None, {}
+        if self.progress == self._ioctl_progress:
+            self.scan_at = now + self.cfg.scan_delay
+        self.step('restart', 'RECORD', 'kind_%s_%s_restart_rc_%s_n_%d_in_%.0fs_gates_%s' % (
+            j['kind'], j['why'], rc, len(self.restarts), self.cfg.window, '.'.join(j['gates'])))
+        if self.chain_trial:                                    # the first restart after a chain HOLD release
+            self.chain_trial = False
+            self.prob['trial'] = self.chain_level
+            self.step('chain_trial', 'RECORD', 'level_%d_restart_n_%d_kind_%s' % (self.chain_level, len(self.restarts), j['kind']))
+        elif old is not None and old.get('trial') is not None:  # a second restart inside the trial probation keeps the trial verdict
+            self.prob['trial'] = old['trial']
+            self.step('chain_trial', 'RECORD', 'inherited_level_%d_restart_n_%d_kind_%s_probation_restarted' % (old['trial'], len(self.restarts), j['kind']))
+        for d, q in sorted(self.quar.items()):                  # judge the quarantine again at every restart by this watchdog
+            h = self.qhist.setdefault(d, {'t': q['t'], 'hw': 0, 'liveness': 0})
+            h['liveness'] += q['liveness']
+            h['hw'] += q.get('hw', 0)
+            self.step('quarantine', 'RECORD', 'rejudge_at_restart_%s_quarantined_%.0fs_events_ignored_%d_liveness_ignored_%d_history_hardware_ignored_%d' % (
+                d, now - q['t'], q['ign'], q['liveness'], h['hw']))
+        self.quar = {}
+        if pz is not None:
+            self.step('poisoned', 'CLEARED', 'restart_kind_%s_%.0fs_after_detection' % (pz['kind'], now - pz['t']))
+
+    def configured(self):
+        """The configured sensors (i2c names)."""
+        out = set(self.known)
+        if not self.cfg.replay:
+            try:
+                out |= {k for k in self.sys.sensors() if DEV.fullmatch(k)}
+            except (OSError, AttributeError):
+                pass
+        return out
+
+    def quarantine(self, first, p, ev):
+        """(True, healthy) or (False, why)."""
+        x, kind = first[3], first[1]
+        if not kind.startswith('streamon_') or x is None:
+            return False, 'not_an_attributed_stream_on_refusal_%s_%s' % (first[2], kind)
+        conf = self.configured()
+        if x not in conf:
+            return False, 'sensor_%s_not_configured_%d' % (x, len(conf))
+        if x not in self.qhist and not any(q[3] == x for q in p['pre']):
+            return False, 'not_recurring_%s_%s' % (x, kind)
+        hw = [q for q in p['pre'] + ev if q[3] == x and q[1] in HW_KINDS and x not in self.qhist]      # history lines are ignored
+        if hw:
+            return False, 'hardware_fault_%s_%s' % (x, hw[0][1])
+        healthy = sorted(conf - set(self.quar) - set(self.qhist) - {x})      # a history sensor is never "the healthy one"
+        if not healthy:
+            return False, 'no_healthy_configured_sensor_left_%s_configured_%d_quarantined_%d' % (x, len(conf), len(self.quar))
+        return True, healthy
+
+    def check_probation(self, now):
+        p = self.prob
+        ev = self.k_events[max(0, p['k_from'] - self.k_dropped):]
+        allsens = [e for e in ev if e[1] != 'timeout']
+        sensor = [e for e in allsens if not self.ignored_event(e)]
+        if p.get('trial') is not None:
+            self.sample_live(p)
+        p['ign'] = len(allsens) - len(sensor) - len(p.get('qev', ()))
+        tmo = [e for e in ev if e[1] == 'timeout']
+        if sensor:
+            first = sensor[0]
+            ok, why = self.quarantine(first, p, allsens)
+            if ok:
+                self.quar[first[3]] = {'t': now, 'ign': 0, 'liveness': 0}
+                p.setdefault('qev', []).append(first)
+                self.step('sensor_fault', 'QUARANTINED', '%s_%s_recurring_%.0fs_after_start_healthy_%s_daemon_kept' % (
+                    first[3], first[1], first[0] - p['t'], '.'.join(why)))
+                self.check_probation(now)
+                return
+            self.step('quarantine', 'REFUSED', why)
+            if not (self.cfg.dry or self.cfg.replay or self.legacy_restart):
+                self.sys.stop()
+            self.prob = None
+            self.step('restart', 'FAIL', 'probation_%s_%s_%.0fs_after_start_vi_isp_timeouts_%d' % (
+                first[1], first[2], first[0] - p['t'], len(tmo)))
+            self.step('sensor_fault', 'BLOCKED', 'fixture_%s_%s%s' % (
+                first[2], first[1], '_recurring' if any(q[2] == first[2] or q[1] == first[1] for q in p['pre']) else ''))
+            self.set_hold('sensor_fault_%s' % first[2], self.hold_cause_of(first, why))
+            return
+        if len(tmo) >= 2:
+            self.prob = None
+            self.step('restart', 'FAIL', 'probation_timeout_%s_%.0fs_after_start_vi_isp_timeouts_%d' % (
+                tmo[0][2], tmo[0][0] - p['t'], len(tmo)))
+            self.temps = [t for t in self.temps if now - t < self.cfg.hold_repeat_s] + [now]
+            if p.get('trial') is not None:                      # a failed trial relatches at the next level
+                self.step('restart', 'BLOCKED', 'repeated_recovery_chain_trial_failed_at_level_%d' % p['trial'])
+                self.latch_chain(now)
+                return
+            if len(self.temps) >= self.cfg.hold_repeat_n:
+                self.step('restart', 'BLOCKED', 'repeated_recovery_chain_%d_temporary_holds_in_%.0fs' % (
+                    len(self.temps), self.cfg.hold_repeat_s))
+                self.latch_chain(now)
+                return
+            self.temp = {'t': now, 'clean': None}
+            self.armed = None
+            self.step('hold', 'RECORD', 'temporary_recovery_chain_n_%d_in_%.0fs_until_drain_clean_%.0fs' % (
+                len(self.temps), self.cfg.hold_repeat_s, self.cfg.hold_clean))
+            return
+        if now - p['t'] >= self.cfg.probation:
+            self.prob = None
+            self.step('probation', 'PASS', '%.0fs_vi_isp_timeouts_%d' % (now - p['t'], len(tmo)))
+            if p['ign']:
+                self.step('probation', 'RECORD', 'quarantined_%s_events_ignored_%d' % (
+                    '.'.join(sorted({e[3] for e in allsens if self.ignored_event(e)})), p['ign']))
+            if p.get('trial') is not None:                      # only a progressing live stream resets the level
+                n = p.get('live', 0)
+                if n >= self.cfg.chain_live_n:                  # the reset waits for a quiet window after the probation end
+                    self.lvl_win = {'t': now, 'n': n, 'level': self.chain_level}
+                    self.step('chain_level', 'RECORD', 'reset_pending_quiet_%.0fs_live_samples_%d_level_%d' % (
+                        self.cfg.level_quiet, n, self.chain_level))
+                else:
+                    self.step('chain_level', 'RECORD', 'kept_level_%d_no_progressing_live_stream_samples_%d_of_%d' % (
+                        self.chain_level, n, self.cfg.chain_live_n))
+
+    def sync_live(self):
+        """Syncpoints are read through the ioctl path (not in replay, not with an injected progress function)."""
+        return not (self.cfg.replay or self.progress != self._ioctl_progress)
+
+    def sync_busy(self, now):
+        """'id:min/max,...' of the VI/ISP syncpoints that are pending (sync_pending), or '' (drained)."""
+        out = []
+        self.raw_pass = {}
+        try:
+            for i in sorted(self.ids):
+                lo, hi = self.sys.read(i), self.sys.read(i, True)
+                if self.sync_pending(i, lo, hi, now):
+                    out.append((i, lo, hi))
+        finally:
+            self.raw_pass = None
+        return self.sync_text(out)
+
+    def check_temp(self, now):
+        t = self.temp
+        prev, t['prev'] = t.get('prev', t['t']), now
+        if self.drained(now):
+            if self.temp['clean'] is None:
+                self.temp['clean'] = now
+            if now - self.temp['clean'] >= self.cfg.hold_clean:
+                t0 = self.temp['t']
+                self.temp = None
+                sp = self.raw_suffix().lstrip('_') + '_' if self.raw_note else ''
+                sp += ('syncpoints_na' if not self.sync_live() else (
+                    'syncpoints_busy_while_kernel_quiet_%.0fs_last_%s' % (t['busy_s'], t['busy_last']) if t.get('busy_s') else
+                    'syncpoints_never_busy_while_kernel_quiet'))
+                self.step('hold_end', 'RECORD', 'temporary_%.0fs_drain_clean_%.0fs_arming_resumes_%s' % (now - t0, self.cfg.hold_clean, sp))
+        else:
+            self.temp['clean'] = None
+            if self.sync_live() and (self.k_last is None or now - self.k_last >= self.cfg.drain_quiet):
+                busy = self.sync_busy(now)                       # the kernel is quiet, so the syncpoints keep the HOLD
+                if busy:
+                    t['busy_s'], t['busy_last'] = t.get('busy_s', 0.0) + (now - prev), busy
+
+    # ---- the expiring chain HOLD
+    def cooldown(self, level):
+        return min(self.cfg.cool * (2 ** min(level, 30)), self.cfg.cool_max)
+
+    def latch_chain(self, now):
+        self.temp = None
+        if self.lvl_win is not None:
+            self.level_cancel('chain_latch', now - self.lvl_win['t'])
+        hw = [h for h in self.hw_lines if now - h[0] <= self.cfg.hold_repeat_s]
+        if hw:                                                  # a hardware line, also one seen during a temporary HOLD
+            self.step('chain_hold', 'CANCELLED', 'at_latch_hardware_line_%s_%s_%.0fs_ago' % (hw[-1][1], hw[-1][2], now - hw[-1][0]))
+            self.set_hold('repeated_recovery_chain', 'recovery_chain_hardware_line')
+            return
+        self.chain_level = self.chain_level + 1 if self.chain_open else 0
+        self.chain_open, self.chain_defers, self.hold_wait_t = True, 0, None
+        self.chain_cool = self.cooldown(self.chain_level)
+        self.hold, self.hold_cause, self.hold_until, self.chain_snap = 'repeated_recovery_chain', 'recovery_chain_expiring', now + self.chain_cool, None
+        self.step('chain_hold', 'RECORD', 'cooldown_%.0fs_level_%d_expires_after_kernel_quiet_%.0fs_and_syncpoints' % (
+            self.chain_cool, self.chain_level, self.cfg.hold_clean))
+
+    def sync_read(self):
+        """[(id, min, max)] of the VI/ISP syncpoints; None = not readable."""
+        return [(i, self.sys.read(i), self.sys.read(i, True)) for i in sorted(self.ids)]
+
+    @staticmethod
+    def sync_text(rows):
+        return ','.join('%d:%s/%s' % (i, '?' if lo is None else lo, '?' if hi is None else hi) for i, lo, hi in rows)
+
+    @staticmethod
+    def sync_unknown(rows):
+        return not rows or any(lo is None or hi is None for _, lo, hi in rows)
+
+    def chain_sync(self, now):
+        """('na'|'drained'|'advancing'|'wait'|'stuck'|'unknown', min/max of every syncpoint 'id:min/max,...', busy ids)
+        An unreadable syncpoint or an empty id list is UNKNOWN, never drained: one rescan, then 'unknown'."""
+        self.raw_note = []
+        if not self.sync_live():
+            return 'na', '', ''
+        rows = self.sync_read()
+        if self.sync_unknown(rows):
+            self.scan('chain_release')
+            rows = self.sync_read()
+            if self.sync_unknown(rows):
+                self.chain_snap = None
+                return 'unknown', self.sync_text(rows) or 'no_syncpoint_ids', ''
+        dump = self.sync_text(rows)
+        self.raw_pass = {}
+        try:
+            busy = self.sync_text([r for r in rows if self.sync_pending(r[0], r[1], r[2], now)])
+        finally:
+            self.raw_pass = None
+        if not busy:
+            self.chain_snap = None
+            return 'drained', dump, ''
+        lo = {i: a for i, a, _ in rows}
+        if self.chain_snap is None:
+            self.chain_snap = {'t0': now, 'lo': lo}
+            return 'wait', dump, busy
+        if any(lo[i] != self.chain_snap['lo'].get(i) and self.chain_snap['lo'].get(i) is not None for i in lo):
+            return 'advancing', dump, busy
+        if now - self.chain_snap['t0'] >= self.cfg.chain_sync:
+            return 'stuck', dump, busy
+        return 'wait', dump, busy
+
+    def chain_defer(self, now):
+        """A DEFERRED release escalates the cool-down (bounded starvation) but NOT chain_level: the level counts failed trials."""
+        self.chain_defers += 1
+        self.chain_cool = self.cooldown(self.chain_level + self.chain_defers)
+        self.hold_until, self.chain_snap = now + self.chain_cool, None
+
+    def check_hold(self, now):
+        if self.hold != 'repeated_recovery_chain' or self.hold_until is None or now < self.hold_until:
+            return
+        if self.k_last is not None and now - self.k_last < self.cfg.hold_clean:
+            if self.hold_wait_t is None or now - self.hold_wait_t >= 600:        # a long HOLD is never silent
+                self.hold_wait_t = now
+                self.step('hold_waiting', 'RECORD', 'kernel_noise_last_vi_isp_line_%.0fs_ago_quiet_needed_%.0fs_level_%d_expired_%.0fs_ago' % (
+                    now - self.k_last, self.cfg.hold_clean, self.chain_level, now - self.hold_until))
+            return
+        st, dump, busy = self.chain_sync(now)
+        if st == 'wait':
+            return
+        if st == 'unknown':
+            self.chain_defer(now)
+            self.step('chain_hold', 'DEFERRED', 'syncpoint_unknown_%s_min_max_%s_level_%d_defer_%d_next_cooldown_%.0fs' % (
+                'no_ids' if dump == 'no_syncpoint_ids' else 'unread', dump, self.chain_level, self.chain_defers, self.chain_cool))
+            return
+        if st == 'stuck':
+            waited = now - self.chain_snap['t0']
+            self.chain_defer(now)
+            self.step('chain_hold', 'DEFERRED', 'syncpoints_not_drained_and_not_advancing_%.0fs_busy_%s_min_max_%s_level_%d_defer_%d_next_cooldown_%.0fs' % (
+                waited, busy, dump, self.chain_level, self.chain_defers, self.chain_cool))
+            return
+        quiet = 'never_seen' if self.k_last is None else '%.0fs' % (now - self.k_last)
+        self.hold, self.hold_until, self.hold_cause, self.temps, self.chain_trial, self.chain_snap = None, None, None, [], True, None
+        self.step('chain_hold_end', 'RECORD', 'cooldown_%.0fs_level_%d_kernel_quiet_%s_syncpoints_%s%s%s_restart_allowed_on_demand' % (
+            self.chain_cool, self.chain_level, quiet, st, '' if st == 'na' else '_min_max_' + dump, self.raw_suffix()))
+        self.chain_defers, self.hold_wait_t = 0, None
+
+    def level_cancel(self, why, age):
+        """A cancel event inside the quiet window: the level is kept until the next trial PASS opens a new window."""
+        w, self.lvl_win = self.lvl_win, None
+        self.step('chain_level', 'RECORD', 'kept_level_%d_%s_%.0fs_after_probation_end' % (w['level'], why, age))
+
+    def check_level_reset(self, now):
+        """Reset the level after LEVEL_QUIET_S without a VI/ISP timeout line, a live-sensor wedge/-121 line,
+        a restart or a latch since the probation end of a passed trial."""
+        w = self.lvl_win
+        hw = [h for h in self.hw_lines if h[0] > w['t']]
+        if hw:
+            self.level_cancel('hardware_line_%s_%s' % (hw[0][1], hw[0][2]), hw[0][0] - w['t'])
+        elif self.k_last is not None and self.k_last > w['t']:
+            self.level_cancel('vi_isp_timeout_line', self.k_last - w['t'])
+        elif now - w['t'] >= self.cfg.level_quiet:
+            self.lvl_win = None
+            self.step('chain_level', 'RESET', 'live_stream_samples_%d_quiet_%.0fs_after_level_%d' % (w['n'], self.cfg.level_quiet, w['level']))
+            self.chain_open, self.chain_level, self.temps = False, 0, []
+
+    def sample_live(self, p):
+        """Count the probation samples (at most one per second) in which a VI syncpoint advanced (a progressing live stream)."""
+        t = self.clock()
+        if p.get('st') is not None and t - p['st'] < 1.0:        # at most one sample per second of the clock, not per call
+            return
+        p['st'] = t
+        v = self.progress()
+        if not v:
+            return
+        pv = p.get('pv')
+        if pv is not None and any(i in pv and x != pv[i] for i, x in v.items()):
+            p['live'] = p.get('live', 0) + 1
+            self.save()                                          # a restart of this process keeps the live-sample count
+        p['pv'] = dict(v)
+
+    @staticmethod
+    def hold_cause_of(first, why):
+        if first[1] in HW_KINDS or why.startswith('hardware_fault_'):
+            return 'hardware_fault'
+        for pre, c in (('no_healthy_configured_sensor_left', 'refusal_no_healthy'), ('not_recurring', 'refusal_not_recurring')):
+            if why.startswith(pre):
+                return c
+        return 'not_configured' if why.startswith('sensor_') and '_not_configured_' in why else 'fixture'
+
+    def set_hold(self, why, cause=None):
+        self.hold = why
+        self.hold_until = None
+        self.hold_cause = cause or why
+        self.temp = None
+        self.step('hold', 'RECORD', '%s_no_further_automatic_restarts' % why)
+
+
+# ---- live mode
+def follow(cfg):
+    return [subprocess.Popen(['journalctl', '-f', '-n', '0', '-o', 'json', '--no-pager'] + m,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            for m in (['-u', cfg.unit], ['-t', cfg.client_ident], ['-k'])]
+
+
+def banner(wd, cfg, extra=''):
+    c = cfg
+    wd.step('start', 'RECORD', 'version_%s_stall_%gs_settle_%gs_confirm_%gs_arm_max_%gs_live_%gs_burst_%d_in_%gs_'
+            'max_%d_per_%gs_grace_%gs_bg_%gs_active_%gs_drain_%g_%gs_empty_%gs_sensor_%gs_probation_%gs_hold_clean_%gs_repeat_%d_in_%gs_scope_%gs_dry_%d_accept_%gs_poison_wfi_%d_cool_%gs_max_%gs_chain_sync_%gs_live_n_%d_level_quiet_%gs%s' % (
+                VERSION, c.stall, c.settle, c.confirm, c.arm_max, c.live, c.burst_n, c.burst_s, c.max, c.window,
+                c.grace, c.bg, c.active, c.drain_quiet, c.drain_max, c.empty_max, c.sensor_s, c.probation, c.hold_clean,
+                c.hold_repeat_n, c.hold_repeat_s, c.scope, int(c.dry), c.accept, int(c.poison_wfi), c.cool, c.cool_max, c.chain_sync, c.chain_live_n, c.level_quiet, extra))
+
+
+def drain_probe(cfg, out=sys.stdout, system=None, sleep=time.sleep, clock=time.monotonic):
+    """JNR_ARGWD_DRAIN_PROBE=1: read-only diagnostic of the drain rule on a Nano. PROBE_SAMPLES samples (2) PROBE_INTERVAL_S
+    apart (RAW_IDLE_S + 0.5); the last decides. No daemon action, no state file, no journal follower; the kernel-quiet half
+    is NOT evaluated. Each sample is one gate pass (raw_pass, as in drained()), and its raw_vi DRAIN lines print the sensor
+    and kthread values THAT verdict pass used (used_sensors_not_suspended=, used_kthreads=; not_read when no id reached the
+    arm). Lines: DRAIN sample=N id= name= class=raw_vi|host min= max= legacy_pending= pending= reason= [used_...]
+    t=<monotonic s>; DRAIN false_idle sample=N id= (a raw id exempted in an earlier sample whose min changed later, which
+    shows that the rule was wrong); after the last sample an independent KTHREAD (counted and rejected RAW_KTHREAD names, full comm) and SENSOR
+    read; DRAIN false_idle_events=N; DRAIN overall=drained|pending|unknown."""
+    sysm = system or System(cfg)
+    wd = Watchdog(cfg, clock=clock, invocation=lambda: None, out=io.StringIO(), system=sysm)
+    wd.save = lambda: None                  # never write STATE: a STEP (e.g. slow_status_read) would overwrite the service's file
+    pr = lambda *a: print(*a, file=out, flush=True)
+    pr('DRAIN version=%s raw_idle_s=%g proc=%s sensor_glob=%s samples=%d interval_s=%g kernel_half=not_evaluated' % (
+        VERSION, cfg.raw_idle, cfg.proc, cfg.sensor_glob, cfg.probe_samples, cfg.probe_interval))
+    st = wd.scan('drain_probe')
+    if not st:
+        pr('DRAIN overall=unknown reason=%s' % ('status_unreadable' if st is None else 'no_vi_isp_ids'))
+        return 2
+    pend = unk = 0
+    exempt, false_idle = {}, 0              # raw id -> min at its first exempting sample
+    for n in range(1, cfg.probe_samples + 1):
+        if n > 1:
+            sleep(cfg.probe_interval)
+        now = wd.clock()
+        pend = unk = 0
+        rows = [(i, sysm.read(i), sysm.read(i, True)) for i in sorted(wd.ids)]
+        wd.raw_pass = {}                    # one gate pass per sample, filled lazily by the verdicts as in drained()
+        try:
+            verdicts = [wd.raw_verdict(i, lo, hi, now) for i, lo, hi in rows]
+            used = dict(wd.raw_pass)
+        finally:
+            wd.raw_pass = None
+        us = 'not_read' if 's' not in used else ','.join(sorted(k for k, v in used['s'].items() if v != 'suspended')) or 'none'
+        uk = 'not_read' if 'k' not in used else 'unknown' if used['k'] is None else str(len(used['k']))
+        for (i, lo, hi), (p, why) in zip(rows, verdicts):
+            raw = bool(RAW_VI.match(wd.ids[i][0]))
+            unk += lo is None or hi is None
+            pend += p
+            pr('DRAIN sample=%d id=%d name=%s class=%s min=%s max=%s legacy_pending=%d pending=%d reason=%s%s t=%.3f' % (
+                n, i, wd.ids[i][0], 'raw_vi' if raw else 'host', lo, hi,
+                int(lo is not None and hi is not None and lo != hi), int(p), why,
+                ' used_sensors_not_suspended=%s used_kthreads=%s' % (us, uk) if raw else '', now))
+            if not raw:
+                continue
+            if i in exempt and lo != exempt[i]:
+                false_idle += 1
+                pr('DRAIN false_idle sample=%d id=%d exempted_min=%s min=%s' % (n, i, exempt[i], lo))
+                del exempt[i]
+            if not p and why.startswith('raw_static_offset') and i not in exempt:
+                exempt[i] = lo
+    r = scan_raw_kthreads(cfg.proc)         # independent observation after the last sample, not the verdict's
+    if r is None:
+        pr('KTHREAD proc=unreadable')
+    else:
+        for pid, comm in r[0]:
+            pr('KTHREAD counted=1 pid=%d comm=%s' % (pid, json.dumps(comm)))
+        for pid, comm, why in r[1]:
+            pr('KTHREAD counted=0 pid=%d comm=%s why=%s' % (pid, json.dumps(comm), why))
+        pr('KTHREAD total_counted=%d total_rejected=%d' % (len(r[0]), len(r[1])))
+    for k, v in sorted(sysm.sensors().items()):
+        pr('SENSOR dev=%s runtime_status=%s' % (k, v))
+    pr('DRAIN false_idle_events=%d' % false_idle)
+    pr('DRAIN overall=%s pending_ids=%d unreadable_ids=%d' % ('unknown' if unk else 'pending' if pend else 'drained', pend, unk))
+    return 0
+
+
+def main():
+    cfg = Config()
+    if cfg.replay:
+        return replay(cfg)
+    if os.environ.get('JNR_ARGWD_DRAIN_PROBE') == '1':                   # read-only, one shot
+        return drain_probe(cfg)
+    wd = Watchdog(cfg)
+    loaded = wd.read_state()                                # read before the first STEP rewrites the file
+    try:                                                    # sensor map from this boot's kernel journal
+        r = subprocess.run(['journalctl', '-k', '-b', '-o', 'cat', '--no-pager'], capture_output=True, text=True, timeout=30)
+        for l in r.stdout.splitlines():
+            if K_MAP.search(l):
+                wd.on_kernel(l, wd.clock())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    wd.unit_poll = cfg.unit_slow > 0
+    banner(wd, cfg, '_sensors_%s_unit_poll_%gs_fast_%gs_idle_%gs_watch_%gs_stale_%gs_start_clock_%s' % (
+        '.'.join('%d:%s' % kv for kv in sorted(wd.smap.items())) or 'none', cfg.unit_slow, cfg.unit_fast, cfg.unit_idle,
+        cfg.unit_watch, cfg.unit_stale, 'execmain_monotonic' if wd.same_clock else 'poll'))
+    wd.restore_state(loaded)
+    inject = []
+    signal.signal(signal.SIGUSR1, lambda *_: inject.append(1))
+    ps = follow(cfg)
+    bufs = [b''] * len(ps)
+    while True:
+        try:
+            r, _, _ = select.select([p.stdout for p in ps], [], [], wd.wait_s())
+        except InterruptedError:
+            r = []
+        for k, p in enumerate(ps):
+            if p.stdout not in r:
+                continue
+            chunk = os.read(p.stdout.fileno(), 65536)
+            if not chunk:
+                for q in ps:
+                    q.kill()
+                    q.wait()
+                time.sleep(2)
+                ps = follow(cfg)
+                bufs = [b''] * len(ps)
+                break
+            bufs[k] += chunk
+            while b'\n' in bufs[k]:
+                line, bufs[k] = bufs[k].split(b'\n', 1)
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if k == 2:
+                    rec.setdefault('_TRANSPORT', 'kernel')
+                wd.on_line(rec)
+        if inject:
+            inject.clear()
+            wd.inject()
+        wd.tick()
+
+
+# ---- replay mode (7)
+LINE_MONO = re.compile(r'^\[\s*(\d+\.\d+)\]\s+(\S+)\s+([^\s:\[]+)(?:\[\d+\])?:\s?(.*)$')
+LINE_ISO = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d))\s+(\S+)\s+([^\s:\[]+)(?:\[\d+\])?:\s?(.*)$')
+LINE_PREC = re.compile(r'^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d(?:\.\d+)?)\s+(\S+)\s+([^\s:\[]+)(?:\[\d+\])?:\s?(.*)$')
+ESC = re.compile(r'\x1b\[[0-9;]*m')
+
+
+def replay_records(path, cfg):
+    out = []
+    op = open
+    if path.endswith('.xz'):
+        import lzma
+        op = lzma.open
+    with op(path, 'rt', errors='replace') as f:
+        for raw in f:
+            l = ESC.sub('', raw.rstrip('\n'))
+            m = LINE_MONO.match(l)
+            if m:
+                t = float(m.group(1))
+            else:
+                m = LINE_ISO.match(l)
+                if m:
+                    s = m.group(1).replace('Z', '+00:00')
+                    if re.search(r'[+-]\d{4}$', s):
+                        s = s[:-2] + ':' + s[-2:]
+                    t = datetime.datetime.fromisoformat(s).timestamp()
+                else:
+                    m = LINE_PREC.match(l)
+                    if not m:
+                        continue
+                    t = datetime.datetime.strptime('2026 ' + m.group(1).split('.')[0], '%Y %b %d %H:%M:%S').replace(
+                        tzinfo=datetime.timezone.utc).timestamp() + (float('0.' + m.group(1).split('.')[1]) if '.' in m.group(1) else 0)
+            ident, msg = m.group(3), m.group(4)
+            if ident == 'kernel':
+                rec = {'_TRANSPORT': 'kernel', 'MESSAGE': msg}
+            elif ident == cfg.client_ident:
+                rec = {'SYSLOG_IDENTIFIER': ident, 'MESSAGE': msg}
+            elif ident in cfg.replay_idents or ident == 'jnr-argus-exit':      # the ExecStopPost helper
+                rec = {'SYSLOG_IDENTIFIER': ident, 'MESSAGE': msg}
+            elif ident == 'systemd' and cfg.replay_pid1:
+                rec = pid1_record(msg, cfg.unit)
+                if rec is None:
+                    continue
+            else:
+                continue
+            out.append((t, rec))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def pid1_record(msg, unit):
+    """For the replay: a synthetic PID1 record of a systemd text line about UNIT, or None."""
+    m = P1_EXIT.match(msg)
+    if m and m.group(1) == unit:
+        return {'_PID': '1', 'UNIT': unit, 'MESSAGE_ID': MID_EXIT, 'EXIT_CODE': m.group(2), 'EXIT_STATUS': m.group(3), 'MESSAGE': msg}
+    m = P1_SCHED.match(msg)
+    if m and m.group(1) == unit:
+        return {'_PID': '1', 'UNIT': unit, 'MESSAGE_ID': MID_SCHED, 'N_RESTARTS': m.group(2), 'MESSAGE': msg}
+    m = P1_STARTED.match(msg)
+    if m and m.group(1) == unit:
+        return {'_PID': '1', 'UNIT': unit, 'MESSAGE_ID': MID_STARTED, 'MESSAGE': msg}
+    return None
+
+
+def replay(cfg, out=sys.stdout):
+    recs = replay_records(cfg.replay, cfg)
+    prog = []
+    if cfg.replay_progress:
+        with open(cfg.replay_progress) as f:
+            for l in f:
+                p = l.split()
+                if len(p) >= 3:
+                    prog.append((float(p[0]), int(p[1]), int(p[2])))
+        prog.sort()
+    clk = {'t': recs[0][0] if recs else 0.0}
+    cur = {}
+    pi = [0]
+
+    def progress():
+        while pi[0] < len(prog) and prog[pi[0]][0] <= clk['t']:
+            _, s, n = prog[pi[0]]
+            cur[1000 + s] = n
+            pi[0] += 1
+        return dict(cur) if prog else None
+
+    class Fake:
+        fake = True
+        slow = None
+
+        def status(self):
+            return {}
+
+        def read(self, i, mx=False):
+            return None
+
+        def wedge_counters(self):
+            return {}
+
+        def sensors(self):
+            return {}
+
+        def invocation(self):
+            return None
+
+    wd = Watchdog(cfg, clock=lambda: clk['t'], progress=progress, invocation=lambda: None, out=out, system=Fake())
+    anchors = []
+    if cfg.replay_anchor:
+        wd.anchored = True
+        with open(cfg.replay_anchor, errors='replace') as f:
+            for l in f:
+                m = re.match(r'^\[\s*(\d+\.\d+)\]', l)
+                if m and 'ARGWD.restart result=RECORD' in l:
+                    anchors.append(float(m.group(1)))
+        anchors.sort()
+    banner(wd, cfg, '_replay_%s%s' % (os.path.basename(cfg.replay), '_anchored_%d' % len(anchors) if cfg.replay_anchor else ''))
+    i = 0
+    if not recs:
+        return wd
+    end = recs[-1][0] + cfg.probation + 1 + cfg.replay_tail
+    t = recs[0][0]
+    while t <= end:
+        while i < len(recs) and recs[i][0] <= t:
+            clk['t'] = recs[i][0]
+            wd.on_line(recs[i][1])
+            i += 1
+        clk['t'] = t
+        while anchors and anchors[0] <= t:                    # the original restart time
+            a = anchors.pop(0)
+            if wd.job:
+                wd.step('anchor', 'IGNORED', 'job_in_progress_at_original_restart_%.1f' % a)
+            else:
+                wd.step('anchor', 'RECORD', 'original_restart_%.1f' % a)
+                wd.armed = None
+                wd.act(t, 'anchored', 0, 'original_restart_%.0f' % a)
+        wd.tick()
+        t += 1.0
+    wd.step('replay_end', 'RECORD', 'records_%d_restarts_%d_hold_%s' % (len(recs), len(wd.restarts), wd.hold or ('temporary' if wd.temp else 'none')))
+    return wd
+
+
+if __name__ == '__main__':
+    main()

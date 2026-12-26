@@ -1,0 +1,112 @@
+--- a/drivers/video/tegra/nvmap/nvmap_dev.c
++++ b/drivers/video/tegra/nvmap/nvmap_dev.c
+@@ -499,8 +499,10 @@
+  * The R32 prefix is unchanged. R36 heap bit 2 is FSI (R32 IVM_VPR), bit 3 the
+  * GPU carveout and bit 25 is undefined: T210 has none of them, so they get
+  * -ENOMEM, the answer for a heap without free memory, and never reach the
+- * R32 heap policy. VPR (bit 28) keeps the R32 policy. PARAMETERS (56 -> 72,
+- * + offset/serial_id) stays untranslated: serial_id has no R32 source.
++ * R32 heap policy. VPR (bit 28) keeps the R32 policy.
++ * PARAMETERS (56 -> 72, + offset/serial_id, 0x80484e1b) as in the public
++ * R36.4.4 nvidia-oot include/uapi/linux/nvmap.h; see
++ * nvmap_ioctl_query_handle_parameters_r36().
+  */
+ struct nvmap_r36_alloc_handle {
+ 	struct nvmap_alloc_handle r32;
+@@ -516,12 +518,18 @@
+ #define NVMAP_IOC_R36_QUERY_HEAP_PARAMS \
+ 	_IOR(NVMAP_IOC_MAGIC, 105, struct nvmap_r36_query_heap_params)
+ #define NVMAP_R36_HEAP_NO_T210	(BIT(2) | BIT(3) | BIT(25))
++/* R36 PARAMETERS: the R32 56-byte block + __u64 offset + __u64 serial_id. */
++#define NVMAP_IOC_R36_PARAMETERS _IOR(NVMAP_IOC_MAGIC, 27, struct nvmap_r36_handle_parameters)
+ 
+ static long nvmap_ioctl_r36(struct file *filp, unsigned int cmd,
+ 			    void __user *uarg)
+ {
+ 	BUILD_BUG_ON(sizeof(struct nvmap_r36_alloc_handle) != 20);
+ 	BUILD_BUG_ON(sizeof(struct nvmap_r36_query_heap_params) != 48);
++	BUILD_BUG_ON(sizeof(struct nvmap_r36_handle_parameters) != 72);
++
++	if (cmd == NVMAP_IOC_R36_PARAMETERS)
++		return nvmap_ioctl_query_handle_parameters_r36(filp, uarg);
+ 
+ 	if (cmd == NVMAP_IOC_R36_ALLOC) {
+ 		struct nvmap_r36_alloc_handle op;
+@@ -568,7 +576,8 @@
+ 	if (err)
+ 		return -EFAULT;
+ 
+-	if (cmd == NVMAP_IOC_R36_ALLOC || cmd == NVMAP_IOC_R36_QUERY_HEAP_PARAMS)
++	if (cmd == NVMAP_IOC_R36_ALLOC || cmd == NVMAP_IOC_R36_QUERY_HEAP_PARAMS ||
++	    cmd == NVMAP_IOC_R36_PARAMETERS)
+ 		return nvmap_ioctl_r36(filp, cmd, uarg);
+ 
+ 	err = -ENOTTY;
+--- a/drivers/video/tegra/nvmap/nvmap_ioctl.c
++++ b/drivers/video/tegra/nvmap/nvmap_ioctl.c
+@@ -1037,6 +1037,50 @@
+ 	return ret;
+ }
+ 
++/*
++ * L4T R36.4.4 nvmap_ioctl_get_handle_parameters() on the R32 handle. Field
++ * rules follow R36: contig for physically contiguous IOVMM requests and for
++ * non-page-allocated carveout handles; access_flags carries NVMAP_HANDLE_RO
++ * (R36 bit 9) for read-only handles. R32 has no sub-buffer offsets, so
++ * offset is 0. R32 handles have no serial number; the dma-buf inode number
++ * stands in: unique and stable for the buffer's life, equal for every
++ * importer of the same buffer, and not a kernel address.
++ */
++#define NVMAP_R36_HANDLE_RO	(1u << 9)
++
++int nvmap_ioctl_query_handle_parameters_r36(struct file *filp, void __user *arg)
++{
++	struct nvmap_r36_handle_parameters op;
++	struct nvmap_handle *handle;
++
++	if (copy_from_user(&op, arg, sizeof(op)))
++		return -EFAULT;
++
++	handle = nvmap_handle_get_from_fd(op.r32.handle);
++	if (!handle)
++		return -ENODEV;
++
++	op.r32.heap = handle->alloc ? handle->heap_type : 0;
++	op.r32.heap_number = handle->peer;
++	op.r32.size = handle->size;
++	op.r32.contig = handle->alloc &&
++		((handle->heap_type == NVMAP_HEAP_IOVMM &&
++		  (handle->userflags & NVMAP_HANDLE_PHYS_CONTIG)) ||
++		 (handle->heap_type != NVMAP_HEAP_IOVMM && !handle->heap_pgalloc));
++	op.r32.align = handle->align;
++	op.r32.coherency = handle->flags;
++	if (handle->is_ro)
++		op.r32.access_flags = NVMAP_R36_HANDLE_RO;
++	op.offset = 0;
++	op.serial_id = handle->dmabuf ? file_inode(handle->dmabuf->file)->i_ino : 0;
++
++	nvmap_handle_put(handle);
++
++	if (copy_to_user(arg, &op, sizeof(op)))
++		return -EFAULT;
++	return 0;
++}
++
+ int nvmap_ioctl_query_handle_parameters(struct file *filp, void __user *arg)
+ {
+ 	struct nvmap_handle_parameters op;
+--- a/drivers/video/tegra/nvmap/nvmap_ioctl.h
++++ b/drivers/video/tegra/nvmap/nvmap_ioctl.h
+@@ -70,4 +70,12 @@
+ 
+ int nvmap_ioctl_query_handle_parameters(struct file *filp, void __user *arg);
+ 
++/* L4T R36.4.4 struct nvmap_handle_parameters (72 bytes, NVMAP_IOC_PARAMETERS). */
++struct nvmap_r36_handle_parameters {
++	struct nvmap_handle_parameters r32;
++	__u64 offset;
++	__u64 serial_id;
++};
++int nvmap_ioctl_query_handle_parameters_r36(struct file *filp, void __user *arg);
++
+ #endif	/*  __VIDEO_TEGRA_NVMAP_IOCTL_H */

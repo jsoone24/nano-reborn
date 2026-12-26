@@ -1,0 +1,1224 @@
+{
+ "schema": "nano-reborn-image-parts-v1",
+ "purpose": "What scripts/build-image.py puts into an image, in build order. scripts/image/parts.py describes the fields.",
+ "epoch": 1791417600,
+ "editions": {
+  "full": {
+   "title": "Full",
+   "fs_uuid": "e85d7b14-39e0-478a-818d-525f887a28d7",
+   "partuuid": "4c1be664-d14f-4df9-a898-8c0ad981816a",
+   "disk_guid": "d7a899fb-7150-45d4-80d7-fc4120af8273",
+   "fs_blocks": 4423680
+  },
+  "modern": {
+   "title": "Modern",
+   "fs_uuid": "b714827d-aab8-4858-94d5-a7a80dc9acf4",
+   "partuuid": "f48d91d4-8c1c-47d1-ad13-55df9f24ce6d",
+   "disk_guid": "bad62486-c677-46e9-b29b-d912a4e8f6d1",
+   "fs_blocks": 4292608
+  }
+ },
+ "parts": [
+  {
+   "name": "packages",
+   "step": "python3 scripts/fetch-sources.py; python3 scripts/jetson-desktop-kit.py fetch; python3 scripts/jetson-desktop-kit.py kit artifacts/public-edition/desktop-kit (docs/BUILD.md sections 2 and 5)",
+   "needs": [
+    "downloads/ubuntu-base-24.04.*-base-arm64.tar.gz",
+    "artifacts/public-edition/desktop-kit/lock.json"
+   ],
+   "run": "packages"
+  },
+  {
+   "name": "pipewire",
+   "step": "python3 scripts/build-pipewire.py (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/pipewire-jnr1/*.deb"
+   ],
+   "run": "pipewire"
+  },
+  {
+   "name": "desktop-kit",
+   "step": "python3 scripts/jetson-desktop-kit.py kit artifacts/public-edition/desktop-kit (docs/BUILD.md section 5)",
+   "note": "files of the kit replace no package file: the two diversions come first",
+   "copy": [
+    {
+     "from": "artifacts/public-edition/desktop-kit/a/jetson-desktop-kit/payload",
+     "to": "/"
+    }
+   ],
+   "links": {
+    "/etc/nvpmodel.conf": "nvpmodel/nvpmodel_t210_jetson-nano-jnr.conf",
+    "/usr/local/bin/jetson-io": "/opt/nvidia/jetson-io/jetson-io.py",
+    "/etc/systemd/system/multi-user.target.wants/jnr-header-sfio.service": "/usr/lib/systemd/system/jnr-header-sfio.service",
+    "/etc/systemd/system/multi-user.target.wants/nvpmodel.service": "/usr/lib/systemd/system/nvpmodel.service",
+    "/etc/systemd/system/sockets.target.wants/jnr-clock-rates.socket": "/usr/lib/systemd/system/jnr-clock-rates.socket"
+   }
+  },
+  {
+   "name": "system-files",
+   "step": "part of this repository",
+   "files": [
+    {
+     "to": "/usr/bin/l4t_version.sh",
+     "from": "examples/l4t_version/l4t_version.sh",
+     "mode": "0755"
+    },
+    {
+     "to": "/etc/NetworkManager/conf.d/90-jnr-unmanaged.conf",
+     "text": "image_content:DESKTOP_NM_UNMANAGED"
+    },
+    {
+     "to": "/etc/apt/apt.conf.d/90-jnr-dpkg-confold",
+     "text": "image_content:DPKG_CONF"
+    },
+    {
+     "to": "/etc/cloud/cloud-init.disabled",
+     "text": "image_content:DESKTOP_CLOUD_INIT_DISABLED"
+    },
+    {
+     "to": "/etc/modprobe.d/nano-reborn-nvgpu-blacklist-nouveau.conf",
+     "text": "image_content:NOUVEAU_BLACKLIST"
+    },
+    {
+     "to": "/etc/modules-load.d/nano-reborn.conf",
+     "text": "image_content:MODULES_LOAD"
+    },
+    {
+     "to": "/etc/ssh/sshd_config.d/05-jnr-password-login.conf",
+     "text": "image_content:SSHD_OEM"
+    },
+    {
+     "to": "/etc/systemd/network/40-jnr-l4tbr0.netdev",
+     "text": "image_content:USB_DM_NETWORKD[/etc/systemd/network/40-jnr-l4tbr0.netdev]"
+    },
+    {
+     "to": "/etc/systemd/network/40-jnr-l4tbr0.network",
+     "text": "image_content:USB_DM_NETWORKD[/etc/systemd/network/40-jnr-l4tbr0.network]"
+    },
+    {
+     "to": "/etc/systemd/network/40-jnr-usb-gadget.network",
+     "text": "image_content:USB_DM_NETWORKD[/etc/systemd/network/40-jnr-usb-gadget.network]"
+    },
+    {
+     "to": "/etc/systemd/system.conf.d/90-nano-reborn-watchdog.conf",
+     "text": "image_content:WATCHDOG_CONF"
+    },
+    {
+     "to": "/etc/systemd/system/apt-daily-upgrade.service.d/50-jnr-time-sync.conf",
+     "text": "image_content:APT_TIME_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/apt-daily.service.d/50-jnr-time-sync.conf",
+     "text": "image_content:APT_TIME_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/jnr-rtl8168-eee@.service",
+     "text": "image_content:RTL8168_EEE_UNIT"
+    },
+    {
+     "to": "/etc/systemd/system/jnr-rtl8168-eee@.service.d/50-jnr-networkmanager.conf",
+     "text": "image_content:DESKTOP_RTL8168_NM_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/jnr-rtl8168-rxwatch@.service",
+     "text": "image_content:RTL8168_RXWATCH_UNIT"
+    },
+    {
+     "to": "/usr/lib/systemd/system/jnr-usb-device-mode.service",
+     "text": "image_content:USB_DM_UNIT_TEXT"
+    },
+    {
+     "to": "/etc/systemd/system/nano-reborn-boot-report.service",
+     "text": "image_content:BOOT_REPORT_UNIT"
+    },
+    {
+     "to": "/etc/systemd/system/nano-reborn-firstboot.service",
+     "text": "image_content:FIRSTBOOT_UNIT"
+    },
+    {
+     "to": "/etc/systemd/system/ssh.service.d/40-jnr-host-keys.conf",
+     "text": "image_content:SSH_HOSTKEY_ORDER"
+    },
+    {
+     "to": "/etc/systemd/system/sssd-autofs.socket.d/50-jnr-until-configured.conf",
+     "text": "image_content:DESKTOP_SSSD_SOCKET_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/sssd-nss.socket.d/50-jnr-until-configured.conf",
+     "text": "image_content:DESKTOP_SSSD_SOCKET_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/sssd-pac.socket.d/50-jnr-until-configured.conf",
+     "text": "image_content:DESKTOP_SSSD_SOCKET_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/sssd-pam-priv.socket.d/50-jnr-until-configured.conf",
+     "text": "image_content:DESKTOP_SSSD_SOCKET_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/sssd-pam.socket.d/50-jnr-until-configured.conf",
+     "text": "image_content:DESKTOP_SSSD_SOCKET_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/sssd-ssh.socket.d/50-jnr-until-configured.conf",
+     "text": "image_content:DESKTOP_SSSD_SOCKET_DROPIN"
+    },
+    {
+     "to": "/etc/systemd/system/sssd-sudo.socket.d/50-jnr-until-configured.conf",
+     "text": "image_content:DESKTOP_SSSD_SOCKET_DROPIN"
+    },
+    {
+     "to": "/etc/udev/rules.d/60-jnr-i2c.rules",
+     "text": "image_content:I2C_UDEV_RULES"
+    },
+    {
+     "to": "/etc/udev/rules.d/60-jnr-rtl8168-stock-power.rules",
+     "text": "image_content:RTL8168_RULES"
+    },
+    {
+     "to": "/etc/udev/rules.d/70-jnr-usb-device-mode.rules",
+     "text": "image_content:USB_DM_UDEV"
+    },
+    {
+     "to": "/etc/udev/rules.d/99-jnr-host1x-fence.rules",
+     "text": "image_content:UDEV_FENCE"
+    },
+    {
+     "to": "/etc/wireplumber/main.lua.d/51-jnr-ape-not-default.lua",
+     "text": "image_content:WP_APE_RULE"
+    },
+    {
+     "to": "/usr/lib/nano-reborn/boot-report.py",
+     "text": "image_content:BOOT_REPORT_PY",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/lib/nano-reborn/firstboot.py",
+     "text": "image_content:FIRSTBOOT_PY",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/lib/nano-reborn/rtl8168-rxwatch",
+     "text": "image_content:RTL8168_RXWATCH_PY",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/lib/nano-reborn/rtl8168-stock-power",
+     "text": "image_content:RTL8168_SCRIPT",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/lib/nano-reborn/verify-protected",
+     "text": "image_content:VERIFY_PROTECTED_PY",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/lib/tmpfiles.d/60-jnr-venc-trace-quiet.conf",
+     "text": "image_content:VENC_TRACE_QUIET"
+    },
+    {
+     "to": "/usr/lib/tmpfiles.d/60-jnr-x11-socket-dirs.conf",
+     "text": "image_content:X11_SOCKET_DIRS_KEEP"
+    },
+    {
+     "to": "/usr/pip.conf",
+     "text": "image_content:PIP_SITE_CONF"
+    },
+    {
+     "to": "/etc/apt/preferences.d/99-nano-reborn.pref",
+     "from": "deploy/apt/99-nano-reborn.pref"
+    },
+    {
+     "to": "/etc/udev/rules.d/62-jnr-rtl8761bu-power.rules",
+     "from": "examples/bluetooth/62-jnr-rtl8761bu-power.rules"
+    },
+    {
+     "to": "/usr/lib/systemd/system-shutdown/jnr-watchdog-rearm.shutdown",
+     "from": "examples/watchdog/jnr-watchdog-rearm.shutdown",
+     "mode": "0755"
+    },
+    {
+     "to": "/etc/systemd/zram-generator.conf",
+     "text": "image_content:ZRAM_GENERATOR_CONF"
+    },
+    {
+     "to": "/etc/udev/rules.d/90-nano-reborn-nvgpu-igpu0.rules",
+     "text": "image_content:UDEV_IGPU"
+    }
+   ],
+   "run": "system_files",
+   "links": {
+    "/etc/systemd/system/hibernate.target": "/dev/null",
+    "/etc/systemd/system/hybrid-sleep.target": "/dev/null",
+    "/etc/systemd/system/suspend-then-hibernate.target": "/dev/null",
+    "/etc/systemd/system/multi-user.target.wants/nano-reborn-firstboot.service": "/etc/systemd/system/nano-reborn-firstboot.service",
+    "/etc/systemd/system/multi-user.target.wants/nano-reborn-boot-report.service": "/etc/systemd/system/nano-reborn-boot-report.service",
+    "/etc/systemd/system/multi-user.target.wants/nano-reborn-ssh-host-keys.service": "../nano-reborn-ssh-host-keys.service",
+    "/etc/systemd/system/multi-user.target.wants/systemd-networkd.service": "/usr/lib/systemd/system/systemd-networkd.service",
+    "/etc/systemd/system/sockets.target.wants/systemd-networkd.socket": "/usr/lib/systemd/system/systemd-networkd.socket",
+    "/etc/systemd/system/dbus-org.freedesktop.network1.service": "/usr/lib/systemd/system/systemd-networkd.service",
+    "/etc/systemd/system/sysinit.target.wants/systemd-network-generator.service": "/usr/lib/systemd/system/systemd-network-generator.service"
+   }
+  },
+  {
+   "name": "stock-tools",
+   "step": "part of this repository",
+   "run": "stock_tools",
+   "files": [
+    {
+     "to": "/usr/bin/nvidia-bug-report-tegra.sh",
+     "from": "examples/stock_tools/nvidia-bug-report-tegra.sh",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/bin/gst-install",
+     "from": "examples/stock_tools/gst-install",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/bin/nvidia-docker",
+     "from": "examples/stock_tools/nvidia-docker",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/sbin/nv_get_dram_info",
+     "from": "examples/stock_tools/nv_get_dram_info",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/libexec/nano-reborn/nvmemwarning.sh",
+     "from": "examples/stock_tools/nvmemwarning.sh",
+     "mode": "0755"
+    },
+    {
+     "to": "/etc/default/nvmemwarning",
+     "from": "examples/stock_tools/nvmemwarning.conf"
+    },
+    {
+     "to": "/usr/lib/systemd/user/nvmemwarning.service",
+     "from": "examples/stock_tools/nvmemwarning.service"
+    },
+    {
+     "to": "/etc/systemd/resolved.conf.d/90-nano-reborn-fallback-dns.conf",
+     "text": "image.texts:FALLBACK_DNS"
+    },
+    {
+     "to": "/etc/systemd/timesyncd.conf.d/90-nano-reborn-fallback-ntp.conf",
+     "text": "image.texts:FALLBACK_NTP"
+    },
+    {
+     "to": "/etc/systemd/sleep.conf.d/90-nano-reborn-suspend.conf",
+     "text": "image.texts:SUSPEND"
+    }
+   ],
+   "links": {
+    "/etc/systemd/user/graphical-session.target.wants/nvmemwarning.service": "/usr/lib/systemd/user/nvmemwarning.service"
+   }
+  },
+  {
+   "name": "device-permissions",
+   "step": "python3 scripts/fetch-sources.py (docs/BUILD.md section 2)",
+   "needs": [
+    "downloads/jetson-210_linux_r32.7.6_aarch64.tbz2"
+   ],
+   "run": "device_permissions"
+  },
+  {
+   "name": "desktop-files",
+   "step": "part of this repository",
+   "files": [
+    {
+     "to": "/usr/lib/nano-reborn/nano-reborn-mail",
+     "text": "public_cleanup:MAIL_HELPER_TEXT",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/share/applications/nano-reborn-mail.desktop",
+     "text": "public_cleanup:MAIL_DESKTOP_TEXT"
+    },
+    {
+     "to": "/etc/apt/preferences.d/60-jnr-pipewire-local-rebuild.pref",
+     "from": "examples/graphics_desktop/gnome/edition/60-jnr-pipewire-local-rebuild.pref"
+    },
+    {
+     "to": "/etc/environment.d/90-jnr-gnome-glx.conf",
+     "from": "examples/graphics_desktop/gnome/edition/90-jnr-gnome-glx.conf"
+    },
+    {
+     "to": "/etc/sysctl.d/99-jnr-zram.conf",
+     "from": "examples/graphics_desktop/gnome/edition/99-jnr-zram.conf"
+    },
+    {
+     "to": "/etc/systemd/system/gdm.service.d/50-jnr-getty-fallback.conf",
+     "from": "examples/graphics_desktop/gnome/edition/gdm-getty-fallback.conf"
+    },
+    {
+     "to": "/etc/systemd/system/jnr-gdm-launch.service",
+     "from": "examples/graphics_desktop/gnome/edition/jnr-gdm-launch.service"
+    },
+    {
+     "to": "/etc/udev/rules.d/61-jnr-gdm-hotplug.rules",
+     "from": "examples/graphics_desktop/gnome/edition/61-jnr-gdm-hotplug.rules"
+    },
+    {
+     "to": "/usr/libexec/jnr-desktop-display-connected",
+     "from": "examples/graphics_desktop/gnome/edition/jnr-desktop-display-connected",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/libexec/jnr-gdm-shell",
+     "from": "examples/graphics_desktop/gnome/edition/jnr-gdm-shell",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/libexec/jnr-ibus-initial-setup/ibus-daemon",
+     "from": "examples/graphics_desktop/gnome/edition/jnr-ibus-initial-setup-daemon",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/share/gdm/greeter/applications/org.gnome.Shell.desktop",
+     "from": "examples/graphics_desktop/gnome/edition/greeter-org.gnome.Shell.desktop"
+    },
+    {
+     "to": "/etc/gdm3/custom.conf",
+     "from": "examples/graphics_desktop/gnome/edition/custom.conf"
+    },
+    {
+     "to": "/etc/apt/apt.conf.d/51jnr-browser-origins",
+     "from": "examples/graphics_desktop/gnome/edition/51jnr-browser-origins"
+    },
+    {
+     "to": "/usr/share/doc/nano-reborn/L4T-README/README-nano-reborn.txt",
+     "from": "examples/graphics_desktop/gnome/edition/README-nano-reborn.txt",
+     "editions": [
+      "full"
+     ]
+    },
+    {
+     "to": "/usr/share/doc/nano-reborn/L4T-README/README-nano-reborn.txt",
+     "from": "examples/graphics_desktop/gnome/edition/README-nano-reborn-modern.txt",
+     "editions": [
+      "modern"
+     ]
+    },
+    {
+     "to": "/etc/udev/rules.d/70-jnr-nvidia-uaccess.rules",
+     "from": "examples/graphics_desktop/gnome/70-jnr-nvidia-uaccess.rules"
+    }
+   ],
+   "run": "desktop_files",
+   "links": {
+    "/etc/systemd/system/display-manager.service": "/dev/null",
+    "/etc/systemd/system/graphical.target.wants/jnr-gdm-launch.service": "/etc/systemd/system/jnr-gdm-launch.service",
+    "/etc/systemd/system/multi-user.target.wants/jnr-gdm-launch.service": "/etc/systemd/system/jnr-gdm-launch.service"
+   }
+  },
+  {
+   "name": "first-boot",
+   "step": "part of this repository",
+   "run": "first_boot",
+   "links": {
+    "/etc/systemd/system/ubiquity.service": "/dev/null",
+    "/etc/systemd/system/default.target": "/etc/systemd/system/jnr-oem-config.target",
+    "/etc/systemd/system/multi-user.target.wants/jnr-oem-config-complete.path": "/etc/systemd/system/jnr-oem-config-complete.path"
+   }
+  },
+  {
+   "name": "driver-r36",
+   "step": "python3 scripts/public_edition/build_nvidia_lgpl.py artifacts/public-edition/nvidia-lgpl; python3 scripts/nvidia-gfx-r36-bundle.py build artifacts/public-edition/bundle-h9 (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/public-edition/bundle-h9/gfx-r36-*"
+   ],
+   "run": "driver_r36",
+   "files": [
+    {
+     "to": "/etc/ld.so.conf.d/00-nano-reborn-gfx-r36.conf",
+     "text": "image.texts:GFX_CONF"
+    }
+   ],
+   "links": {
+    "/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv/libv4l2_nvvideocodec.so": "/opt/nvidia-gfx-r36/current/lib/libv4l2_nvvideocodec.so",
+    "/usr/lib/aarch64-linux-gnu/nvidia/libcuda.so": "/opt/nvidia-gfx-r36/current/lib/libcuda.so.1",
+    "/usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurface.so": "/opt/nvidia-gfx-r36/current/lib/libnvbufsurface.so.1.0.0",
+    "/usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurftransform.so": "/opt/nvidia-gfx-r36/current/lib/libnvbufsurftransform.so.1.0.0",
+    "/usr/lib/aarch64-linux-gnu/nvidia/libnvv4l2.so": "/opt/nvidia-gfx-r36/current/lib/libnvv4l2.so",
+    "/usr/lib/aarch64-linux-gnu/nvidia/libnvjpeg.so": "/opt/nano-reborn/sdk-kit/r36/lib/libnvjpeg.so",
+    "/usr/lib/aarch64-linux-gnu/nvidia/libnvosd.so": "/opt/nano-reborn/sdk-kit/r36/lib/libnvosd.so"
+   },
+   "vendor": [
+    "/opt/nvidia-gfx-r36/gfx-r36-*/*",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libnvddk_2d_v2.so",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libnvddk_vic.so",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libnvjpeg.so",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libnvmmlite_image.so",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libnvosd.so"
+   ],
+   "not_vendor": [
+    "/opt/nvidia-gfx-r36/gfx-r36-*/BUNDLE.json",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/MANIFEST.json",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/bin/jnr-r36-gfx",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/gst/libgstnvvideo4linux2.so",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/gst/libgstrawparse.so",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/gst/libgstvideoparsersbad.so",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/gst/libgstvideotestsrc.so",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/lib/libEGL.so.1.1.0",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/lib/libGLESv2.so.2.1.0",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/lib/libGLdispatch.so.0.0.0",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/lib/libdrm.so.2.125.0",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/lib/libgstcodecparsers-1.0.so.0.2402.0",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/tools/install.sh",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/tools/rollback.sh",
+    "/opt/nvidia-gfx-r36/gfx-r36-*/tools/verify_bundle.py"
+   ]
+  },
+  {
+   "name": "driver-r32",
+   "step": "python3 scripts/public_edition/build_nvidia_lgpl.py artifacts/public-edition/nvidia-lgpl; python3 scripts/public_edition/build_gstnvvideo4linux2_r32.py artifacts/public-edition/gstnvvideo4linux2-r32; python3 scripts/nvidia-full-gfx-r32-bundle.py build artifacts/public-edition/bundle-g5 (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/public-edition/bundle-g5/gfx-r32-*"
+   ],
+   "run": "driver_r32",
+   "links": {
+    "/usr/lib/aarch64-linux-gnu/tegra-egl/libEGL_nvidia.so.0": "/opt/nvidia-gfx-r32/current/lib/libEGL_nvidia.so.0"
+   },
+   "vendor": [
+    "/opt/nvidia-gfx-r32/gfx-r32-*/*"
+   ],
+   "not_vendor": [
+    "/opt/nvidia-gfx-r32/gfx-r32-*/BUNDLE.json",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/MANIFEST.json",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/bin/jnr-r32-gfx",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/gst/libgstnvvideo4linux2.so",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/gst/libgstrawparse.so",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/gst/libgstvideoparsersbad.so",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/gst/libgstvideotestsrc.so",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/lib/libEGL.so.1.1.0",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/lib/libGLESv2.so.2.1.0",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/lib/libGLdispatch.so.0.0.0",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/lib/libgstcodecparsers-1.0.so.0.2402.0",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/lib/libnvv4l2.so",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/lib/libnvv4lconvert.so",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/README",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/build_libnvv4l2_r32.py",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/include/config.h",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/include/libv4l-plugin.h",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/include/libv4l2.h",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/include/libv4lconvert.h",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/libnvv4l2.map",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/libv4l2/libv4l2-priv.h",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/libv4l2/libv4l2.c",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/libv4l2/log.c",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/libv4l2/v4l2-plugin.c",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/libv4l2/v4l2convert.c",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/libv4lconvert/libv4lsyscall-priv.h",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/source/libnvv4l2/patches/libnvv4l2-r32-plugin-dir.patch",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/tools/install.sh",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/tools/rollback.sh",
+    "/opt/nvidia-gfx-r32/gfx-r32-*/tools/verify_bundle.py"
+   ]
+  },
+  {
+   "name": "firmware",
+   "step": "python3 scripts/fetch-sources.py (docs/BUILD.md section 2)",
+   "needs": [
+    "downloads/jetson-210_linux_r32.7.6_aarch64.tbz2"
+   ],
+   "run": "firmware",
+   "vendor": [
+    "/usr/lib/firmware/tegra21x/*",
+    "/usr/lib/firmware/tegra21x_xusb_firmware",
+    "/usr/lib/firmware/nvidia/tegra210/xusb.bin",
+    "/usr/lib/firmware/adsp.elf"
+   ],
+   "links": {
+    "/usr/lib/firmware/nvidia/tegra210/nvdec.bin": "../../tegra21x/nvhost_nvdec020_ns.fw",
+    "/usr/lib/firmware/nvidia/tegra210/nvenc.bin": "../../tegra21x/nvhost_nvenc050.fw",
+    "/usr/lib/firmware/nvidia/tegra210/nvjpg.bin": "../../tegra21x/nvhost_nvjpg010.fw",
+    "/usr/lib/firmware/nvidia/tegra210/vic04_ucode.bin": "../../tegra21x/vic04_ucode.bin"
+   }
+  },
+  {
+   "name": "power-hints",
+   "step": "python3 scripts/fetch-sources.py (docs/BUILD.md section 2)",
+   "needs": [
+    "downloads/jetson-210_linux_r32.7.6_aarch64.tbz2",
+    "artifacts/public-edition/bundle-g5/gfx-r32-*"
+   ],
+   "run": "power_hints",
+   "vendor": [
+    "/opt/nvidia-nvphs-r32/lib/*",
+    "/opt/nvidia-nvphs-r32/sbin/*"
+   ],
+   "links": {
+    "/etc/systemd/system/multi-user.target.wants/nvphs.service": "../nvphs.service"
+   }
+  },
+  {
+   "name": "kernels",
+   "step": "python3 scripts/kernel_sources.py artifacts/kernel-sources; scripts/build-release-kernel.sh artifacts/kernel-sources {kernels}/v116.9 v116.9, the same for v97 (docs/BUILD.md section 3)",
+   "needs": [
+    "{kernels}/v116.9/install/boot/Image",
+    "{kernels}/v116.9/install/boot/dtb/nvidia/tegra210-p3450-0000-nvgpu-argus.dtb",
+    "{kernels}/v116.9/install/boot/dtb/nvidia/tegra210-p3450-0000-nvgpu-argus-oc1.dtb",
+    "{kernels}/v116.9/install/lib/modules",
+    "{kernels}/v116.9/nvgpu.ko",
+    "{kernels}/v97/install/boot/Image",
+    "{kernels}/v97/install/boot/dtb/nvidia/tegra210-p3450-0000-nvgpu-argus.dtb",
+    "{kernels}/v97/install/lib/modules",
+    "{kernels}/v97/nvgpu.ko",
+    "downloads/jetson-210_linux_r32.7.6_aarch64.tbz2",
+    "{kernels}/v116.9/install/lib/modules/7.2.8-jnr116/kernel/drivers/memory/tegra/jnr_t210_disp_ptsa.ko"
+   ],
+   "files": [
+    {
+     "to": "/usr/lib/nano-reborn/oc1-select",
+     "from": "examples/oc1_select/oc1-select.py",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/lib/systemd/system/nano-reborn-oc1-select.service",
+     "from": "examples/oc1_select/nano-reborn-oc1-select.service"
+    }
+   ],
+   "links": {
+    "/etc/systemd/system/multi-user.target.wants/nano-reborn-oc1-select.service": "/usr/lib/systemd/system/nano-reborn-oc1-select.service"
+   },
+   "run": "kernels"
+  },
+  {
+   "name": "kernel-policy",
+   "step": "part of this repository",
+   "needs": [
+    "kernel/module-updates/policy-4/spec.json"
+   ],
+   "run": "kernel_policy"
+  },
+  {
+   "name": "kernel-headers",
+   "step": "python3 scripts/kernel_sources.py artifacts/kernel-sources; scripts/build-release-kernel.sh artifacts/kernel-sources {kernels}/v116.9 v116.9, the same for v97 (docs/BUILD.md section 3)",
+   "needs": [
+    "{kernels}/v116.9/build/Module.symvers",
+    "{kernels}/v97/build/Module.symvers"
+   ],
+   "run": "kernel_headers"
+  },
+  {
+   "name": "python-wheels",
+   "step": "python3 scripts/fetch-python-wheels.py (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/numpy-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/sympy-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/networkx-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/setuptools-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/mpmath-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/fsspec-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/jinja2-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/filelock-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/markupsafe-*.whl",
+    "artifacts/nano-reborn-sdk/src/edition-wheels/{edition}/typing_extensions-*.whl"
+   ],
+   "run": "python_wheels"
+  },
+  {
+   "name": "jetson-gpio",
+   "step": "python3 scripts/nano-reborn-sdk-kit.py sources (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/nano-reborn-sdk/src/jetson_gpio-2.1.13.tar.gz"
+   ],
+   "run": "jetson_gpio"
+  },
+  {
+   "name": "opencv4",
+   "step": "python3 scripts/nano-reborn-sdk-kit.py opencv (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/nano-reborn-sdk/opencv-*/install/usr/local/lib/libopencv_core.so.4.14.0",
+    "artifacts/nano-reborn-sdk/opencv-*/install/usr/local"
+   ],
+   "run": "opencv4"
+  },
+  {
+   "name": "opencv5",
+   "step": "python3 scripts/nano-reborn-sdk-kit.py opencv5cpu (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/nano-reborn-sdk/opencv5cpu-*/install/usr/local/lib/libopencv_core.so.5.1.0",
+    "artifacts/nano-reborn-sdk/opencv5cpu-*/install/usr/local"
+   ],
+   "run": "opencv5",
+   "start": [
+    [
+     "/usr/local/bin/opencv_version"
+    ],
+    [
+     "/usr/bin/python3",
+     "-c",
+     "import cv2; print(cv2.__version__)"
+    ]
+   ]
+  },
+  {
+   "name": "ffmpeg",
+   "step": "python3 scripts/nano-reborn-sdk-kit.py ffmpeg (docs/BUILD.md section 5)",
+   "copy": [
+    {
+     "from": "artifacts/nano-reborn-sdk/ffmpeg-*/ffmpeg/install/opt/nano-reborn/sdk-kit/ffmpeg",
+     "to": "/opt/nano-reborn/sdk-kit/ffmpeg"
+    }
+   ],
+   "links": {
+    "/usr/local/bin/ffmpeg-nvmpi": "/opt/nano-reborn/sdk-kit/ffmpeg/bin/ffmpeg",
+    "/usr/local/bin/ffprobe-nvmpi": "/opt/nano-reborn/sdk-kit/ffmpeg/bin/ffprobe"
+   },
+   "start": [
+    [
+     "/usr/local/bin/ffmpeg-nvmpi",
+     "-version"
+    ],
+    [
+     "/usr/local/bin/ffprobe-nvmpi",
+     "-version"
+    ]
+   ]
+  },
+  {
+   "name": "llama",
+   "step": "python3 scripts/nano-reborn-sdk-kit.py ggmlapps (docs/BUILD.md section 5)",
+   "note": "the CUDA backend goes into the SDK payload",
+   "needs": [
+    "artifacts/nano-reborn-sdk/ggmlapps-*/{edition}/llama.cpp/install/opt/llama.cpp/bin/llama-cli"
+   ],
+   "copy": [
+    {
+     "from": "artifacts/nano-reborn-sdk/ggmlapps-*/{edition}/llama.cpp/install/opt/llama.cpp",
+     "to": "/opt/llama.cpp",
+     "skip": [
+      "libggml-cuda*"
+     ]
+    }
+   ],
+   "links": {
+    "/usr/local/bin/llama": "/opt/llama.cpp/bin/llama",
+    "/usr/local/bin/llama-batched-bench": "/opt/llama.cpp/bin/llama-batched-bench",
+    "/usr/local/bin/llama-bench": "/opt/llama.cpp/bin/llama-bench",
+    "/usr/local/bin/llama-cli": "/opt/llama.cpp/bin/llama-cli",
+    "/usr/local/bin/llama-completion": "/opt/llama.cpp/bin/llama-completion",
+    "/usr/local/bin/llama-cvector-generator": "/opt/llama.cpp/bin/llama-cvector-generator",
+    "/usr/local/bin/llama-export-lora": "/opt/llama.cpp/bin/llama-export-lora",
+    "/usr/local/bin/llama-fit-params": "/opt/llama.cpp/bin/llama-fit-params",
+    "/usr/local/bin/llama-gguf-split": "/opt/llama.cpp/bin/llama-gguf-split",
+    "/usr/local/bin/llama-imatrix": "/opt/llama.cpp/bin/llama-imatrix",
+    "/usr/local/bin/llama-mtmd-cli": "/opt/llama.cpp/bin/llama-mtmd-cli",
+    "/usr/local/bin/llama-perplexity": "/opt/llama.cpp/bin/llama-perplexity",
+    "/usr/local/bin/llama-quantize": "/opt/llama.cpp/bin/llama-quantize",
+    "/usr/local/bin/llama-results": "/opt/llama.cpp/bin/llama-results",
+    "/usr/local/bin/llama-server": "/opt/llama.cpp/bin/llama-server",
+    "/usr/local/bin/llama-tokenize": "/opt/llama.cpp/bin/llama-tokenize",
+    "/usr/local/bin/llama-tts": "/opt/llama.cpp/bin/llama-tts"
+   },
+   "start": [
+    [
+     "/usr/local/bin/llama-cli",
+     "--version"
+    ],
+    [
+     "/usr/local/bin/llama-server",
+     "--version"
+    ]
+   ]
+  },
+  {
+   "name": "whisper",
+   "step": "python3 scripts/nano-reborn-sdk-kit.py ggmlapps (docs/BUILD.md section 5)",
+   "note": "the CUDA backend goes into the SDK payload",
+   "needs": [
+    "artifacts/nano-reborn-sdk/ggmlapps-*/{edition}/whisper.cpp/install/opt/whisper.cpp/bin/whisper-cli"
+   ],
+   "copy": [
+    {
+     "from": "artifacts/nano-reborn-sdk/ggmlapps-*/{edition}/whisper.cpp/install/opt/whisper.cpp",
+     "to": "/opt/whisper.cpp",
+     "skip": [
+      "libggml-cuda*"
+     ]
+    }
+   ],
+   "links": {
+    "/usr/local/bin/parakeet-cli": "/opt/whisper.cpp/bin/parakeet-cli",
+    "/usr/local/bin/parakeet-quantize": "/opt/whisper.cpp/bin/parakeet-quantize",
+    "/usr/local/bin/whisper-bench": "/opt/whisper.cpp/bin/whisper-bench",
+    "/usr/local/bin/whisper-cli": "/opt/whisper.cpp/bin/whisper-cli",
+    "/usr/local/bin/whisper-quantize": "/opt/whisper.cpp/bin/whisper-quantize",
+    "/usr/local/bin/whisper-server": "/opt/whisper.cpp/bin/whisper-server",
+    "/usr/local/bin/whisper-vad-speech-segments": "/opt/whisper.cpp/bin/whisper-vad-speech-segments"
+   },
+   "start": [
+    [
+     "/usr/local/bin/whisper-cli",
+     "--help"
+    ]
+   ]
+  },
+  {
+   "name": "argus",
+   "step": "python3 scripts/public_edition/build_nvidia_lgpl.py artifacts/public-edition/nvidia-lgpl; python3 scripts/nano-reborn-sdk-kit.py build (docs/BUILD.md section 5)",
+   "note": "NVIDIA camera libraries of R32.7.6, unmodified, with the project launcher around them; libgstnvegl, nvjpeg, nveglglessink and nvarguscamerasrc are built from NVIDIA's published source",
+   "needs": [
+    "artifacts/nano-reborn-sdk/build-*/argus-build/debs/nvidia-l4t-camera/var/nvidia/nvcam"
+   ],
+   "copy": [
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/argus-build/island",
+     "to": "/opt/nano-reborn/sdk-kit/argus-r32",
+     "skip": [
+      "nvgstcapture-1.0",
+      "libexec"
+     ]
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/argus-build/c/libgstjnrargus.so",
+     "to": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstjnrargus.so",
+     "mode": "0644"
+    }
+   ],
+   "files": [
+    {
+     "to": "/opt/nano-reborn/sdk-kit/argus-r32/libexec/jnr-argus-run",
+     "from": "examples/nano_reborn_sdk/tools/jnr-argus-run",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/lib/systemd/system/nvargus-daemon.service",
+     "from": "examples/nano_reborn_sdk/src/argus/nvargus-daemon.service"
+    },
+    {
+     "to": "/usr/sbin/nvargus-daemon",
+     "from": "examples/nano_reborn_sdk/src/argus/nvargus-daemon.sh",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/local/bin/argus_camera",
+     "from": "examples/nano_reborn_sdk/src/argus/argus_camera.sh",
+     "mode": "0755"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/src/argus/gstjnrargus.c",
+     "from": "examples/nano_reborn_sdk/src/argus/gstjnrargus.c"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/src/argus/jnr-argus-guard.c",
+     "from": "examples/nano_reborn_sdk/src/argus/jnr-argus-guard.c"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/src/argus/jnr-argus-prgname.c",
+     "from": "examples/nano_reborn_sdk/src/argus/jnr-argus-prgname.c"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/src/argus/prgname_probe.c",
+     "from": "examples/nano_reborn_sdk/src/argus/prgname_probe.c"
+    }
+   ],
+   "links": {
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstapp.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstapp.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstautodetect.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstautodetect.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstcoreelements.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstcoreelements.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstisomp4.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstisomp4.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstjpeg.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstjpeg.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstmatroska.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstmatroska.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstmultifile.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstmultifile.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstpng.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpng.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgsttypefindfunctions.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgsttypefindfunctions.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstvideoconvertscale.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideoconvertscale.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstvideorate.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideorate.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstximagesink.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstximagesink.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst-noble/libgstxvimagesink.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstxvimagesink.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst/libgstnvvidconv.so": "/opt/nvidia-gfx-r32/current/gst/libgstnvvidconv.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst/libgstnvvideo4linux2.so": "/opt/nvidia-gfx-r32/current/gst/libgstnvvideo4linux2.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst/libgstrawparse.so": "/opt/nvidia-gfx-r32/current/gst/libgstrawparse.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst/libgstvideoparsersbad.so": "/opt/nvidia-gfx-r32/current/gst/libgstvideoparsersbad.so",
+    "/opt/nano-reborn/sdk-kit/argus-r32/gst/libgstvideotestsrc.so": "/opt/nvidia-gfx-r32/current/gst/libgstvideotestsrc.so",
+    "/etc/systemd/system/multi-user.target.wants/nvargus-daemon.service": "/usr/lib/systemd/system/nvargus-daemon.service"
+   },
+   "vendor": [
+    "/opt/nano-reborn/sdk-kit/argus-r32/lib/libnv*",
+    "/opt/nano-reborn/sdk-kit/argus-r32/sbin/*"
+   ],
+   "run": "argus"
+  },
+  {
+   "name": "argus-watchdog",
+   "step": "bash examples/argwd/build-debs.sh",
+   "needs": [
+    "artifacts/argwd/*.deb"
+   ],
+   "run": "argus_watchdog",
+   "links": {
+    "/etc/systemd/system/multi-user.target.wants/jnr-argus-watchdog.service": "/usr/lib/systemd/system/jnr-argus-watchdog.service",
+    "/etc/systemd/system/multi-user.target.wants/jnr-camera-report.path": "/usr/lib/systemd/system/jnr-camera-report.path"
+   }
+  },
+  {
+   "name": "multimedia-r36",
+   "step": "python3 scripts/public_edition/build_nvidia_lgpl.py artifacts/public-edition/nvidia-lgpl; python3 scripts/nano-reborn-sdk-kit.py build (docs/BUILD.md section 5)",
+   "copy": [
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvcompositor.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvcompositor.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvegltransform.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvegltransform.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvivafilter.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvivafilter.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvtee.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvtee.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvv4l2camerasrc.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvv4l2camerasrc.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/public-edition/nvidia-lgpl/libgstnvegl/libgstnvegl-1.0.so.0",
+     "to": "/opt/nano-reborn/sdk-kit/r36/lib/libgstnvegl-1.0.so.0",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/libgstnvexifmeta.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/lib/libgstnvexifmeta.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/libgstnvivameta.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/lib/libgstnvivameta.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/r36-debs/nvidia-l4t-gstreamer/usr/lib/aarch64-linux-gnu/libnvsample_cudaprocess.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/lib/libnvsample_cudaprocess.so",
+     "mode": "0644"
+    }
+   ],
+   "files": [
+    {
+     "to": "/etc/ld.so.conf.d/zz-nano-reborn-sdk-kit-r36.conf",
+     "text": "image.texts:KIT_R36_CONF"
+    }
+   ],
+   "vendor": [
+    "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvcompositor.so",
+    "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvegltransform.so",
+    "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvivafilter.so",
+    "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvtee.so",
+    "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvv4l2camerasrc.so",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libgstnvexifmeta.so",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libgstnvivameta.so",
+    "/opt/nano-reborn/sdk-kit/r36/lib/libnvsample_cudaprocess.so"
+   ]
+  },
+  {
+   "name": "multimedia-samples",
+   "step": "python3 scripts/nano-reborn-sdk-kit.py build (docs/BUILD.md section 5)",
+   "copy": [
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/bin/jpeg_decode_r32",
+     "to": "/opt/nano-reborn/sdk-kit/r32/bin/jpeg_decode",
+     "mode": "0755"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/bin/jpeg_encode_r32",
+     "to": "/opt/nano-reborn/sdk-kit/r32/bin/jpeg_encode",
+     "mode": "0755"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/mmapi/bin/video_encode_r32",
+     "to": "/opt/nano-reborn/sdk-kit/r32/bin/video_encode",
+     "mode": "0755"
+    },
+    {
+     "from": "artifacts/nano-reborn-sdk/build-*/common/bin/jsdk_vkcompute",
+     "to": "/opt/nano-reborn/sdk-kit/bin/jsdk_vkcompute",
+     "mode": "0755"
+    }
+   ],
+   "files": [
+    {
+     "to": "/opt/nano-reborn/sdk-kit/README.md",
+     "from": "examples/nano_reborn_sdk/README.md"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/container/Dockerfile.base",
+     "from": "examples/nano_reborn_sdk/container/Dockerfile.base"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/bin/jsdk-cdi-gen",
+     "from": "examples/nano_reborn_sdk/container/jsdk-cdi-gen.py",
+     "mode": "0755"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/src/jsdk_vkcompute.c",
+     "from": "examples/nano_reborn_sdk/src/jsdk_vkcompute.c"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/mmg2/c05_egl_x11.sh",
+     "from": "examples/multimedia_gaps2/c05_egl_x11.sh",
+     "mode": "0755"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/mmg2/d05_nveglglessink_gnome.sh",
+     "from": "examples/multimedia_gaps2/d05_nveglglessink_gnome.sh",
+     "mode": "0755"
+    },
+    {
+     "to": "/opt/nano-reborn/sdk-kit/mmg2/d09_xbar_route.sh",
+     "from": "examples/multimedia_gaps2/d09_xbar_route.sh",
+     "mode": "0755"
+    }
+   ]
+  },
+  {
+   "name": "egl-x11",
+   "step": "bash examples/multimedia_gaps2/c05_build_jnr_egl_x11.sh",
+   "copy": [
+    {
+     "from": "artifacts/egl-x11/root",
+     "to": "/"
+    }
+   ],
+   "files": [
+    {
+     "to": "/opt/nano-reborn/sdk-kit/bin/jsdk-egl-x11",
+     "from": "examples/nano_reborn_sdk/tools/jsdk-egl-x11",
+     "mode": "0755"
+    },
+    {
+     "to": "/usr/share/egl/egl_external_platform.d/20_jnr_xlib.json",
+     "text": "image.texts:EGL_XLIB"
+    }
+   ]
+  },
+  {
+   "name": "nv3dsink",
+   "step": "python3 scripts/public_edition/build_nvidia_lgpl.py artifacts/public-edition/nvidia-lgpl",
+   "copy": [
+    {
+     "from": "artifacts/public-edition/nvidia-lgpl/nv3dsink-r36/libgstnvvideosinks.so",
+     "to": "/opt/nano-reborn/sdk-kit/r36/gst/libgstnvvideosinks.so",
+     "mode": "0644"
+    }
+   ]
+  },
+  {
+   "name": "nveglglessink",
+   "step": "python3 scripts/public_edition/build_nvidia_lgpl.py artifacts/public-edition/nvidia-lgpl; bash examples/multimedia_gaps2/d05_build_nveglglessink.sh",
+   "copy": [
+    {
+     "from": "artifacts/nveglglessink/root",
+     "to": "/"
+    }
+   ]
+  },
+  {
+   "name": "hardware-encoder",
+   "step": "part of this repository, compiled here",
+   "needs": [
+    "examples/hwenc/jnr-hwenc.c"
+   ],
+   "run": "hardware_encoder",
+   "dirs": {
+    "/opt/nvidia-gfx-r32/libexec/egl-external-platform.d": "0755"
+   },
+   "files": [
+    {
+     "to": "/opt/nvidia-gfx-r32/libexec/jnr-hwenc.c",
+     "from": "examples/hwenc/jnr-hwenc.c"
+    }
+   ],
+   "links": {
+    "/opt/nvidia-gfx-r32/libexec/gst-system/libgstcoreelements.so": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstcoreelements.so",
+    "/usr/local/bin/jnr-hwenc": "/opt/nvidia-gfx-r32/libexec/jnr-hwenc"
+   }
+  },
+  {
+   "name": "hardware-encoder-plugin",
+   "step": "bash examples/hwenc/build.sh",
+   "copy": [
+    {
+     "from": "artifacts/hwenc-plugin/libgstjnrhwenc.so",
+     "to": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstjnrhwenc.so",
+     "mode": "0644"
+    }
+   ]
+  },
+  {
+   "name": "jpeg-helper",
+   "step": "bash examples/multimedia_gaps2/d03/d03_build.sh",
+   "copy": [
+    {
+     "from": "artifacts/jpeg-helper/jnr-jpeg",
+     "to": "/opt/nano-reborn/sdk-kit/mmg2/d03-bundle/jnr-jpeg",
+     "mode": "0755"
+    },
+    {
+     "from": "artifacts/jpeg-helper/libgstjnrnvjpeg.so",
+     "to": "/opt/nano-reborn/sdk-kit/mmg2/d03-bundle/libgstjnrnvjpeg.so",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/jpeg-helper/jnr-jpeg",
+     "to": "/opt/nvidia-gfx-r32/libexec/jnr-jpeg",
+     "mode": "0755"
+    },
+    {
+     "from": "artifacts/jpeg-helper/libgstjnrnvjpeg.so",
+     "to": "/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstjnrnvjpeg.so",
+     "mode": "0644"
+    }
+   ]
+  },
+  {
+   "name": "camera-app",
+   "step": "python3 scripts/public_edition/prepare_swaps.py",
+   "copy": [
+    {
+     "from": "artifacts/public-edition/nvgstcapture/nvgstcapture-1.0",
+     "to": "/opt/nano-reborn/sdk-kit/argus-r32/bin/nvgstcapture-1.0",
+     "mode": "0755"
+    },
+    {
+     "from": "artifacts/public-edition/nvgstcapture/nvgstcapture-1.0",
+     "to": "/opt/nvidia/jetson-desktop/nvgst/bin/nvgstcapture-1.0",
+     "mode": "0755"
+    }
+   ]
+  },
+  {
+   "name": "desktop-graphics",
+   "step": "bash examples/graphics_desktop/egl_gbm/build-egl-gbm.sh for the last file; the NVIDIA members come from section 5",
+   "needs": [
+    "artifacts/graphics-desktop/egl-gbm/libnvidia-egl-gbm.so.1",
+    "cache/nvidia-gfx-bundles/nvidia-l4t-3d-core_36.4.4-*_arm64.deb",
+    "cache/nvidia-gfx-bundles/nvidia-l4t-core_36.4.4-*_arm64.deb",
+    "cache/nvidia-gfx-bundles/nvidia-l4t-gbm_36.4.4-*_arm64.deb",
+    "cache/nvidia-gfx-bundles/nvidia-l4t-wayland_36.4.4-*_arm64.deb"
+   ],
+   "run": "desktop_graphics",
+   "files": [
+    {
+     "to": "/etc/ld.so.conf.d/zz-jnr-gnome-nv.conf",
+     "text": "image.texts:GNOME_NV_CONF"
+    },
+    {
+     "to": "/usr/share/egl/egl_external_platform.d/15_jnr_nvidia_gbm.json",
+     "text": "image.texts:EGL_GBM"
+    },
+    {
+     "to": "/usr/share/egl/egl_external_platform.d/15_jnr_nvidia_wayland.json",
+     "text": "image.texts:EGL_WAYLAND"
+    },
+    {
+     "to": "/usr/lib/systemd/user/org.gnome.Shell@wayland.service.d/50-jnr-cursor.conf",
+     "from": "examples/graphics_desktop/gbm_cursor/50-jnr-cursor.conf"
+    }
+   ],
+   "links": {
+    "/usr/lib/aarch64-linux-gnu/gbm/tegra_gbm.so": "/opt/jnr-gnome-nv/lib/libnvidia-allocator.so.1"
+   },
+   "vendor": [
+    "/opt/jnr-gnome-nv/lib/libGLX_nvidia.so.0",
+    "/opt/jnr-gnome-nv/lib/libnvidia-glcore.so.*",
+    "/opt/jnr-gnome-nv/lib/libnvidia-tls.so.*",
+    "/opt/jnr-gnome-nv/lib/libnvidia-allocator.so.1",
+    "/opt/jnr-gnome-nv/lib/libnvidia-egl-wayland.so.1"
+   ]
+  },
+  {
+   "name": "container-runtime",
+   "step": "part of this repository",
+   "run": "container_runtime",
+   "links": {
+    "/etc/systemd/system/multi-user.target.wants/jnr-cdi-gen.service": "/etc/systemd/system/jnr-cdi-gen.service"
+   }
+  },
+  {
+   "name": "sdk-installer",
+   "step": "part of this repository",
+   "files": [
+    {
+     "to": "/usr/sbin/nano-reborn-sdk",
+     "from": "examples/public_edition/sdk_installer/nano-reborn-sdk",
+     "mode": "0755"
+    }
+   ]
+  },
+  {
+   "name": "sdk-payload",
+   "step": "python3 scripts/public_edition/make_sdk_lock.py fetch; python3 scripts/public_edition/make_sdk_payload.py {edition} (docs/BUILD.md section 5)",
+   "copy": [
+    {
+     "from": "artifacts/public-edition/sdk/{edition}/sdk-lock.json",
+     "to": "/usr/share/nano-reborn/sdk-lock.json",
+     "mode": "0644"
+    },
+    {
+     "from": "artifacts/public-edition/sdk/{edition}/{edition}.tar",
+     "to": "/usr/share/nano-reborn/gpu-payload/{edition}.tar",
+     "mode": "0644"
+    }
+   ],
+   "run": "sdk_stubs"
+  },
+  {
+   "name": "documents",
+   "step": "part of this repository",
+   "note": "manual pages of the project's programs, and links in the folder that the README icon opens",
+   "copy": [
+    {
+     "from": "docs/man",
+     "to": "/usr/share/man",
+     "mode": "0644"
+    }
+   ],
+   "links": {
+    "/usr/share/doc/nano-reborn/L4T-README/README-40pin-header.txt": "/usr/share/jetson-desktop/README-40pin-header.txt",
+    "/usr/share/doc/nano-reborn/L4T-README/README-camera.txt": "/usr/share/doc/jnr-argus-watchdog/README"
+   }
+  },
+  {
+   "name": "texts",
+   "step": "part of this repository",
+   "run": "texts"
+  },
+  {
+   "name": "licences",
+   "step": "part of this repository; it needs the source archives of sections 2 and 5",
+   "run": "licences"
+  },
+  {
+   "name": "nvidia-licences",
+   "step": "python3 scripts/public_edition/make_sdk_licences.py save artifacts/public-edition/licence-texts (docs/BUILD.md section 5)",
+   "needs": [
+    "artifacts/public-edition/licence-texts/jetson-linux-r36.4.4.txt",
+    "artifacts/public-edition/licence-texts/jetson-linux-r32.7.6.txt",
+    "artifacts/public-edition/licence-texts/cuda.txt",
+    "downloads/jetson-210_linux_r32.7.6_aarch64.tbz2"
+   ],
+   "run": "nvidia_licences"
+  },
+  {
+   "name": "source-archive",
+   "step": "python3 scripts/public_edition/source_archive.py build artifacts/public-edition/sources",
+   "needs": [
+    "artifacts/public-edition/sources/SOURCES.json",
+    "artifacts/public-edition/sources/SOURCE.txt"
+   ],
+   "run": "source_archive"
+  }
+ ]
+}

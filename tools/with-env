@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+lab_toolchain="$project_root/.local/toolchain"
+export PATH="$lab_toolchain/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$lab_toolchain/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export BISON_PKGDATADIR="$lab_toolchain/usr/share/bison"
+exec "$@"

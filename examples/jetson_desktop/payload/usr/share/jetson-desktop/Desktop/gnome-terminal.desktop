@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Terminal
+Comment=Use the command line
+Icon=org.gnome.Terminal
+Exec=gnome-terminal
+Terminal=false
+StartupNotify=true
+Categories=System;TerminalEmulator;
+X-Nano-Reborn=jetson-desktop

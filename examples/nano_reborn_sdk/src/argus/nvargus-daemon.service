@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit: the stock nvargus-daemon.service shape for the R32.7.6 Argus camera island.
+# /usr/sbin/nvargus-daemon starts the island daemon through jnr-argus-run (R32-only environment, LD_AUDIT guard).
+# It is enabled by the kit (multi-user.target.wants link, as stock JetPack enables it), but it starts only on a
+# boot whose device tree carries the Argus camera platform node: the Argus DTB has /tegra-camera-platform (the node
+# that describes the camera modules), the plain DTB has none.  On a plain-DTB boot the unit is
+# skipped by the condition (no start, no failure); the R32 Argus path never runs there.
+[Unit]
+Description=Argus daemon (R32.7.6 camera island)
+ConditionPathExists=/proc/device-tree/tegra-camera-platform
+After=nvpmodel.service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/nvargus-daemon
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

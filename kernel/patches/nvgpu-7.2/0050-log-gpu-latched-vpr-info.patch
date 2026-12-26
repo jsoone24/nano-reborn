@@ -1,0 +1,35 @@
+--- a/drivers/gpu/nvgpu/common/fb/fb_gm20b.c
++++ b/drivers/gpu/nvgpu/common/fb/fb_gm20b.c
+@@ -270,7 +270,31 @@
+ 	gk20a_writel(g, fb_mmu_vpr_info_r(),
+ 			fb_mmu_vpr_info_fetch_true_v());
+ 
+-	return gm20b_fb_vpr_info_fetch_wait(g, VPR_INFO_FETCH_WAIT);
++	if (gm20b_fb_vpr_info_fetch_wait(g, VPR_INFO_FETCH_WAIT)) {
++		return -ETIMEDOUT;
++	}
++
++	/*
++	 * Read-only VPR qualification probe: the MC video-protect range as the
++	 * GPU MMU latched it (index auto-increments from addr_lo, as in
++	 * gm20b_fb_dump_vpr_info()). Logged once per fetch at info level.
++	 */
++	{
++		u32 val = gk20a_readl(g, fb_mmu_vpr_info_r());
++		u32 w0, w1, w2, w3;
++
++		val &= ~0x3U;
++		val |= fb_mmu_vpr_info_index_addr_lo_v();
++		gk20a_writel(g, fb_mmu_vpr_info_r(), val);
++		w0 = gk20a_readl(g, fb_mmu_vpr_info_r());
++		w1 = gk20a_readl(g, fb_mmu_vpr_info_r());
++		w2 = gk20a_readl(g, fb_mmu_vpr_info_r());
++		w3 = gk20a_readl(g, fb_mmu_vpr_info_r());
++		nvgpu_info(g, "JNR_VPR_INFO addr_lo %08x addr_hi %08x cya_lo %08x cya_hi %08x",
++			   w0, w1, w2, w3);
++	}
++
++	return 0;
+ }
+ 
+ void gm20b_fb_read_wpr_info(struct gk20a *g, struct wpr_carveout_info *inf)

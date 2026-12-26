@@ -1,0 +1,39 @@
+arm64: dts: tegra210: give XUSB host and PCIe (AFI) their SMMU swgroups, as stock
+
+Upstream tegra210.dtsi gives neither node an IOMMU, so xHCI rings/buffers and
+every PCIe endpoint (AX210, RTL8111) DMA straight to physical memory, and a
+stray or late write by one of them lands in whatever the kernel has reused
+that page for.
+
+The properties alone are inert: tegra-smmu (BSP 0075) keeps every device in
+the identity domain unless its swgroup is listed in tegra_smmu.translate. With
+"xusb_host" and/or "afi" listed, that controller gets an IOMMU_DOMAIN_DMA
+default domain (all PCI functions share the AFI swgroup and therefore one
+IOMMU group, as on stock), and a write outside its mappings becomes an SMMU
+fault naming the client (mc/faults, BSP 0076: xusb_hostw, afiw) instead of
+corrupting memory.
+
+iommu-map-mask = <0x0> folds every requester ID onto the single AFI
+swgroup; without it the RID would be added to the swgroup number.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210.dtsi
++++ b/arch/arm64/boot/dts/nvidia/tegra210.dtsi
+@@ -52,6 +52,10 @@
+ 			 <&tegra_car 74>;
+ 		reset-names = "pex", "afi", "pcie_x";
+ 
++		iommus = <&mc TEGRA_SWGROUP_AFI>;
++		iommu-map = <0x0 &mc TEGRA_SWGROUP_AFI 0x1000>;
++		iommu-map-mask = <0x0>;
++
+ 		pinctrl-names = "default", "idle";
+ 		pinctrl-0 = <&pex_dpd_disable>;
+ 		pinctrl-1 = <&pex_dpd_enable>;
+@@ -1107,6 +1111,7 @@
+ 		reset-names = "xusb_host", "xusb_ss", "xusb_src";
+ 		power-domains = <&pd_xusbhost>, <&pd_xusbss>;
+ 		power-domain-names = "xusb_host", "xusb_ss";
++		iommus = <&mc TEGRA_SWGROUP_XUSB_HOST>;
+ 
+ 		nvidia,xusb-padctl = <&padctl>;
+ 

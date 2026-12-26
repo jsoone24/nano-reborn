@@ -1,0 +1,57 @@
+--- a/nvmap_heap.c
++++ b/nvmap_heap.c
+@@ -37,10 +37,12 @@
+ 
+ #include <linux/nvmap.h>
+ #include <linux/dma-mapping.h>
+-#include <linux/dma-contiguous.h>
++#include <linux/cma.h>
++#include <linux/dma-map-ops.h>
+ 
+ #include "nvmap_priv.h"
+ #include "nvmap_heap.h"
++#include "nvmap-cma-extent.h"
+ 
+ /*
+  * "carveouts" are platform-defined regions of physically contiguous memory
+@@ -426,13 +428,8 @@
+ 	h->dma_dev = co->dma_dev;
+ 	if (co->cma_dev) {
+ #ifdef CONFIG_DMA_CMA
+-		struct dma_contiguous_stats stats;
+-
+-		if (dma_get_contiguous_stats(co->cma_dev, &stats))
++		if (nvmap_cma_extent(co->cma_dev, &base, &len))
+ 			goto fail;
+-
+-		base = stats.base;
+-		len = stats.size;
+ 		h->cma_dev = co->cma_dev;
+ #else
+ 		dev_err(parent, "invalid resize config for carveout %s\n",
+--- /dev/null
++++ b/nvmap-cma-extent.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LAB_NVMAP_CMA_EXTENT_H
++#define LAB_NVMAP_CMA_EXTENT_H
++#include <linux/cma.h>
++#include <linux/dma-map-ops.h>
++/* Preserve the old device-specific area requirement; no global fallback. */
++static inline int nvmap_cma_extent(struct device *dev, phys_addr_t *base, size_t *size)
++{
++#ifdef CONFIG_DMA_CMA
++    unsigned long bytes;
++    int error;
++
++    if (!dev || !base || !size || !dev->cma_area)
++        return -EINVAL;
++    error = cma_get_single_extent(dev->cma_area, base, &bytes);
++    if (!error)
++        *size = bytes;
++    return error;
++#else
++    return -ENOSYS;
++#endif
++}
++#endif

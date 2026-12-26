@@ -1,0 +1,69 @@
+media: tegra-video: pass the active subdev state to sensor pad operations
+
+tegra-video calls the source subdev's set_fmt, get_fmt, get_selection and
+set_selection with a NULL state for the ACTIVE format (VIDIOC_S_FMT, the
+format bitmap init at graph completion, G/S_SELECTION and the try_format crop
+fallback). Upstream 7.2 sensors such as imx219 keep the active format in the
+subdev state: v4l2_subdev_state_get_format(NULL) warns and returns NULL, and
+imx219_set_pad_format then dereferences it and calls
+__v4l2_ctrl_modify_range() without its state lock (the control handler lock).
+v4l2-ctl --set-fmt-video reaches this.
+
+Use v4l2_subdev_call_state_active(), which locks and passes the active
+state of state-based subdevs and still passes NULL to subdevs without one.
+The try paths, which already pass their own try state, are unchanged.
+
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -496,7 +496,7 @@
+ 	ret = v4l2_subdev_call(subdev, pad, enum_frame_size, sd_state, &fse);
+ 	if (ret) {
+ 		if (!v4l2_subdev_has_op(subdev, pad, get_selection) ||
+-		    v4l2_subdev_call(subdev, pad, get_selection, NULL, &sdsel)) {
++		    v4l2_subdev_call_state_active(subdev, pad, get_selection, &sdsel)) {
+ 			try_crop->width = 0;
+ 			try_crop->height = 0;
+ 		} else {
+@@ -562,7 +562,7 @@
+ 	fmt.pad = 0;
+ 	v4l2_fill_mbus_format(&fmt.format, pix, fmtinfo->code);
+ 	subdev = tegra_channel_get_remote_source_subdev(chan);
+-	ret = v4l2_subdev_call(subdev, pad, set_fmt, NULL, &fmt);
++	ret = v4l2_subdev_call_state_active(subdev, pad, set_fmt, &fmt);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -589,7 +589,7 @@
+ 	 * is corresponding match in the Tegra supported video formats.
+ 	 */
+ 	subdev = tegra_channel_get_remote_source_subdev(chan);
+-	ret = v4l2_subdev_call(subdev, pad, get_fmt, NULL, &fmt);
++	ret = v4l2_subdev_call_state_active(subdev, pad, get_fmt, &fmt);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -645,13 +645,13 @@
+ 	 * Try the get selection operation and fallback to get format if not
+ 	 * implemented.
+ 	 */
+-	ret = v4l2_subdev_call(subdev, pad, get_selection, NULL, &sdsel);
++	ret = v4l2_subdev_call_state_active(subdev, pad, get_selection, &sdsel);
+ 	if (!ret)
+ 		sel->r = sdsel.r;
+ 	if (ret != -ENOIOCTLCMD)
+ 		return ret;
+ 
+-	ret = v4l2_subdev_call(subdev, pad, get_fmt, NULL, &fmt);
++	ret = v4l2_subdev_call_state_active(subdev, pad, get_fmt, &fmt);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -686,7 +686,7 @@
+ 	if (vb2_is_busy(&chan->queue))
+ 		return -EBUSY;
+ 
+-	ret = v4l2_subdev_call(subdev, pad, set_selection, NULL, &sdsel);
++	ret = v4l2_subdev_call_state_active(subdev, pad, set_selection, &sdsel);
+ 	if (!ret) {
+ 		sel->r = sdsel.r;
+ 		/*

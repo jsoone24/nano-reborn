@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Starts jnr-camera-report.service when jnr-argus-exit has left the record of a camera service crash.
+[Unit]
+Description=Wait for a crash of the camera service
+ConditionPathExists=/proc/device-tree/tegra-camera-platform
+
+[Path]
+DirectoryNotEmpty=/var/lib/jnr-argus-watchdog/pending
+
+[Install]
+WantedBy=multi-user.target

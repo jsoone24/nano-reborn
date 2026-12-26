@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Jetson-IO add-on: Fe-Pi Audio V1 and Z V2 (NXP SGTL5000 on I2C pins 3 and 5,
+ * audio on I2S4). The codec has its own 12.288 MHz clock and drives the bit clock
+ * and the frame clock.
+ *
+ * Copyright (c) 2019-2021 NVIDIA CORPORATION. All rights reserved.
+ * Copyright (c) 2026 Nano Reborn contributors
+ */
+/dts-v1/;
+/plugin/;
+
+#define HDR40_I2S_DIN
+#define HDR40_I2S_DOUT
+#include "jetson-nano-hdr40-i2s.dtsi"
+
+/ {
+	overlay-name = "FE-PI Audio V1 and Z V2";
+	jetson-header-name = "Jetson 40pin Header";
+	compatible = "nvidia,p3450-0000";
+};
+
+&{/} {
+	sgtl5000_mclk: clock-sgtl5000-mclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <12288000>;
+		clock-output-names = "sgtl5000-mclk";
+	};
+};
+
+&{/i2c@7000c400} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	audio-codec@a {
+		compatible = "fsl,sgtl5000";
+		reg = <0x0a>;
+		#sound-dai-cells = <0>;
+		clocks = <&sgtl5000_mclk>;
+		micbias-resistor-k-ohms = <2>;
+		micbias-voltage-m-volts = <3000>;
+		VDDA-supply = <&vdd_3v3_sys>;
+		VDDIO-supply = <&vdd_3v3_sys>;
+		sound-name-prefix = "x";
+
+		port {
+			sgtl5000_ep: endpoint {
+				remote-endpoint = <&i2s4_dap_ep>;
+			};
+		};
+	};
+};
+
+&i2s4_dap_ep {
+	remote-endpoint = <&sgtl5000_ep>;
+	dai-format = "i2s";
+	bitclock-master = <&sgtl5000_ep>;
+	frame-master = <&sgtl5000_ep>;
+};
+
+&{/sound} {
+	widgets =
+		"Headphone",	"x Headphone",
+		"Line",		"x Line Out",
+		"Line",		"x Line In",
+		"Microphone",	"x Mic";
+
+	routing =
+		/* I2S4 <-> SGTL5000 */
+		"x Playback",		"I2S4 DAP-Playback",
+		"I2S4 DAP-Capture",	"x Capture",
+		/* connectors, as in the R32.7.6 overlay */
+		"x Headphone",		"x HP_OUT",
+		"x Line Out",		"x LINE_OUT",
+		"x LINE_IN",		"x Line In",
+		"x MIC_IN",		"x Mic",
+		"x ADC",		"x Mic Bias";
+};

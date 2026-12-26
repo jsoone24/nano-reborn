@@ -1,0 +1,959 @@
+End the stream with an error message when the camera service stops, and stop within a limited time.
+
+The element connects to the camera service at its first start, watches the process of the service, and lets the camera
+programs of one system start one after the other. gstnvarguscamera_service.cpp has the system calls for this. The calls
+that wait without a limit get one. The frame data and the events are used only while they exist.
+
+Apply this patch first, then examples/camera_exif/gst-nvarguscamera-r32-capture-data.patch. The files are under the BSD
+licence with three clauses, and so is this patch.
+
+--- /dev/null
++++ b/gst-nvarguscamera/gstnvarguscamera_service.cpp
+@@ -0,0 +1,130 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026 Nano Reborn contributors
++ *
++ * See gstnvarguscamera_service.h. Interfaces used: getpeername(2), unix(7) SO_PEERCRED, pidfd_open(2), poll(2), flock(2),
++ * proc(5) /proc/self/fd.
++ */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include "gstnvarguscamera_service.h"
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/file.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#ifndef SYS_pidfd_open
++#define SYS_pidfd_open 434      /* the same number on every architecture, include/uapi/asm-generic/unistd.h */
++#endif
++
++static gboolean
++connected_to_service (int fd)
++{
++  struct sockaddr_un a;
++  socklen_t n = sizeof (a);
++
++  memset (&a, 0, sizeof (a));
++  if (getpeername (fd, (struct sockaddr *) &a, &n) != 0 || a.sun_family != AF_UNIX)
++    return FALSE;
++  return strncmp (a.sun_path, NVARGUS_SOCKET_PATH, sizeof (a.sun_path)) == 0;
++}
++
++int
++nvargus_service_open (void)
++{
++  int found = -1;
++  struct dirent *e;
++  DIR *d = opendir ("/proc/self/fd");
++
++  if (!d)
++    return -1;
++  while (found == -1 && (e = readdir (d)) != NULL)
++  {
++    struct ucred c;
++    socklen_t n = sizeof (c);
++    struct pollfd p;
++    char *end;
++    int fd = (int) strtol (e->d_name, &end, 10);
++
++    if (end == e->d_name || *end || fd == dirfd (d) || !connected_to_service (fd))
++      continue;
++    if (getsockopt (fd, SOL_SOCKET, SO_PEERCRED, &c, &n) != 0 || c.pid <= 0)
++      continue;
++    found = (int) syscall (SYS_pidfd_open, c.pid, 0);
++    if (found < 0 && errno != ESRCH)
++    {
++      found = -1;
++      continue;
++    }
++    /* the socket is still connected: the process number was not used again for another process */
++    p.fd = fd;
++    p.events = 0;
++    p.revents = 0;
++    if (found < 0 || (poll (&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR))))
++    {
++      if (found >= 0)
++        close (found);
++      found = -2;
++    }
++  }
++  closedir (d);
++  return found;
++}
++
++gboolean
++nvargus_service_ended (int pidfd)
++{
++  struct pollfd p;
++
++  p.fd = pidfd;
++  p.events = POLLIN;
++  p.revents = 0;
++  return pidfd >= 0 && poll (&p, 1, 0) > 0;
++}
++
++int
++nvargus_start_lock (volatile gboolean *cancel, guint max_ms)
++{
++  const int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
++  gint64 until = g_get_monotonic_time () + (gint64) max_ms * 1000;
++  struct stat st;
++  int fd = -1;
++
++  /* no O_CREAT on a file that exists: fs.protected_regular refuses that for the file of another user */
++  for (int i = 0; fd < 0 && i < 3; i++)
++  {
++    fd = open (NVARGUS_START_LOCK, flags);
++    if (fd < 0 && errno == ENOENT)
++    {
++      fd = open (NVARGUS_START_LOCK, flags | O_CREAT | O_EXCL, 0644);
++      if (fd >= 0)
++        (void) !fchmod (fd, 0644);
++    }
++  }
++  if (fd < 0)
++    return -1;
++  if (fstat (fd, &st) != 0 || !S_ISREG (st.st_mode))
++  {
++    close (fd);
++    return -1;
++  }
++  while (flock (fd, LOCK_EX | LOCK_NB) != 0)
++  {
++    if ((errno != EWOULDBLOCK && errno != EINTR) || *cancel || g_get_monotonic_time () >= until)
++    {
++      close (fd);
++      return -1;
++    }
++    g_usleep (20000);
++  }
++  return fd;
++}
+--- /dev/null
++++ b/gst-nvarguscamera/gstnvarguscamera_service.h
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026 Nano Reborn contributors
++ *
++ * Two helpers for nvarguscamerasrc, with Linux system calls only:
++ *  - find out when the camera service (nvargus-daemon) of this process has ended;
++ *  - let the camera programs of one system start one after the other.
++ */
++#ifndef GSTNVARGUSCAMERA_SERVICE_H_
++#define GSTNVARGUSCAMERA_SERVICE_H_
++
++#include <glib.h>
++
++/* the socket of nvargus-daemon that a container mounts to use the camera */
++#ifndef NVARGUS_SOCKET_PATH
++#define NVARGUS_SOCKET_PATH "/tmp/argus_socket"
++#endif
++/* /run/lock is writable for every user on Ubuntu */
++#ifndef NVARGUS_START_LOCK
++#define NVARGUS_START_LOCK "/run/lock/jnr-argus-start.lock"
++#endif
++
++/* A pidfd of the process that listens on NVARGUS_SOCKET_PATH, taken from a socket that this process has connected to it.
++ * -1: no such socket, or the kernel does not name the process (for example another PID namespace).
++ * -2: the connection is closed already. */
++int nvargus_service_open (void);
++
++/* TRUE when the process of the pidfd has ended */
++gboolean nvargus_service_ended (int pidfd);
++
++/* Take the start lock. Waits until *cancel is TRUE or max_ms have passed. Returns a file descriptor (close it to give the
++ * lock back; the kernel also gives it back when the process ends) or -1: the caller then goes on without the lock. */
++int nvargus_start_lock (volatile gboolean *cancel, guint max_ms);
++
++#endif
+--- a/gst-nvarguscamera/gstnvarguscamerasrc.cpp
++++ b/gst-nvarguscamera/gstnvarguscamerasrc.cpp
+@@ -51,13 +51,17 @@
+ #include <fstream>
+ #include <math.h>
+ 
++#include <poll.h>
+ #include <pthread.h>
++#include <stdint.h>
++#include <sys/eventfd.h>
+ #include <unistd.h> // for useconds_t
+ 
+ #include "Ordered.h"
+ 
+ #include "gstnvarguscamerasrc.hpp"
+ #include "Error.h"
++#include "gstnvarguscamera_service.h"
+ 
+ #define CAPTURE_CAPS \
+   "video/x-raw(memory:NVMM), " \
+@@ -82,6 +86,14 @@
+ static const int DEFAULT_FPS        = 30;
+ static const uint64_t WAIT_FOR_EVENT_TIMEOUT  = 3000000000;
+ static const uint64_t ACQUIRE_FRAME_TIMEOUT   = 5000000000;
++/* limit for the libargus calls that wait without a limit by default (nanoseconds) */
++static const uint64_t CALL_TIMEOUT            = 5000000000;
++/* wait for another camera program that is starting (milliseconds) */
++static const guint START_LOCK_TIMEOUT         = 15000;
++/* from the connection to the camera service to the first frame (milliseconds) */
++static const gint FIRST_FRAME_TIMEOUT         = 30000;
++/* wait for the threads of the element in stop (seconds) */
++static const gint64 STOP_TIMEOUT              = 20;
+ 
+ #ifdef __cplusplus
+ extern "C"
+@@ -93,6 +105,15 @@
+ using namespace EGLStream;
+ 
+ std::mutex g_mtx;
++/* The camera service of this process has ended, or a call to it never returned: no object of libargus is used any more. */
++static volatile bool g_service_lost = false;
++
++static gboolean service_is_lost (GstNvArgusCameraSrc *src);
++static void post_failure (GstNvArgusCameraSrc *src, const gchar *what);
++static void release_start_lock (GstNvArgusCameraSrc *src);
++static void wake_threads (GstNvArgusCameraSrc *src);
++static gpointer watch_thread (gpointer src_base);
++
+ class CameraProviderContainer
+ {
+ public:
+@@ -103,12 +124,13 @@
+         return;
+ 
+       m_iCameraProvider = interface_cast<Argus::ICameraProvider>(m_cameraProvider);
+-      m_iCameraProvider->getCameraDevices(&m_cameraDevices);
++      if (m_iCameraProvider)
++        m_iCameraProvider->getCameraDevices(&m_cameraDevices);
+     }
+ 
+     ~CameraProviderContainer()
+     {
+-      if (m_cameraProvider)
++      if (m_cameraProvider && !g_service_lost)
+         m_cameraProvider->destroy();
+     }
+ 
+@@ -133,7 +155,19 @@
+   return m_cameraDevices;
+ }
+ 
+-shared_ptr<CameraProviderContainer> g_cameraProvider = make_shared<CameraProviderContainer>();
++static std::mutex g_provider_mtx;
++static shared_ptr<CameraProviderContainer> g_cameraProvider;
++
++/* Connect to the camera service at the first start of a camera, not when GStreamer loads the plugin. A connection that
++ * failed is tried again at the next start. */
++static shared_ptr<CameraProviderContainer> getCameraProvider()
++{
++  std::unique_lock<std::mutex> lck(g_provider_mtx);
++
++  if (!g_cameraProvider || !g_cameraProvider->getICameraProvider())
++    g_cameraProvider = make_shared<CameraProviderContainer>();
++  return g_cameraProvider;
++}
+ 
+ namespace ArgusSamples
+ {
+@@ -224,7 +258,10 @@
+   ThreadArgus *thread = static_cast<ThreadArgus*>(dataPtr);
+ 
+   if (!thread->threadFunction(thread->src))
++  {
++    post_failure(thread->src, "The camera stream failed");
+     thread->m_threadState = ThreadArgus::THREAD_FAILED;
++  }
+   else
+     thread->m_threadState = ThreadArgus::THREAD_DONE;
+ 
+@@ -279,6 +316,9 @@
+   }
+   ~StreamConsumer()
+   {
++    (void)shutdown();
++    if (g_service_lost)
++      (void)m_consumer.release();
+   }
+ 
+ private:
+@@ -312,6 +352,60 @@
+     }
+ }
+ 
++/* The error message of an Argus status, or the message for a lost camera service. Only the first error is posted. */
++static gboolean claim_error(GstNvArgusCameraSrc *src)
++{
++  gboolean first;
++
++  g_mutex_lock(&src->state_lock);
++  first = !src->error_claimed && !src->app_stop && !src->timeout_complete;
++  if (first)
++    src->error_claimed = TRUE;
++  g_mutex_unlock(&src->state_lock);
++  return first;
++}
++
++static void post_argus_status(GstNvArgusCameraSrc *src, Argus::Status status)
++{
++  static GQuark domain = g_quark_from_static_string ("NvArgusCameraSrc");
++
++  if (service_is_lost(src))
++    post_failure(src, getStatusString(status));
++  else if (claim_error(src))
++  {
++    GError *error = g_error_new_literal (domain, status, getStatusString(status));
++    GstMessage *message = gst_message_new_error (GST_OBJECT(src), error, "Argus Error Status");
++    gst_element_post_message (GST_ELEMENT_CAST(src), message);
++    g_error_free (error);
++    src->error_posted = TRUE;
++  }
++  src->argus_in_error = TRUE;
++}
++
++/* At the end of execute(): give the start lock back; after the loss of the camera service leave every libargus object alone
++ * instead of destroying it over a connection that no longer exists. */
++class SessionGuard
++{
++public:
++  SessionGuard(GstNvArgusCameraSrc *src, UniqueObj<CaptureSession> &session) : m_src(src), m_session(session) {}
++  ~SessionGuard()
++  {
++    release_start_lock(m_src);
++    if (!service_is_lost(m_src))
++      return;
++    g_mutex_lock(&m_src->queue_lock);
++    (void)m_src->queue.release();
++    g_mutex_unlock(&m_src->queue_lock);
++    (void)m_src->request.release();
++    (void)m_src->streamSettings.release();
++    (void)m_src->outputStream.release();
++    (void)m_session.release();
++  }
++private:
++  GstNvArgusCameraSrc *m_src;
++  UniqueObj<CaptureSession> &m_session;
++};
++
+ bool StreamConsumer::threadInitialize(GstNvArgusCameraSrc *src)
+ {
+   // Create the FrameConsumer.
+@@ -330,7 +424,7 @@
+ 
+   // Wait until the producer has connected to the stream.
+   CONSUMER_PRINT("Waiting until producer is connected...\n");
+-  if (iStream->waitUntilConnected() != STATUS_OK)
++  if (iStream->waitUntilConnected(CALL_TIMEOUT) != STATUS_OK)
+   {
+     src->argus_in_error = TRUE;
+     ORIGINATE_ERROR("Stream failed to connect.");
+@@ -354,48 +448,59 @@
+   while (true)
+   {
+     Argus::Status frame_status;
+-    GError *error = NULL;
+-    Event* event = NULL;
+-    IEvent* iEvent = NULL;
+-    static GQuark domain = g_quark_from_static_string ("NvArgusCameraSrc");
++    uint32_t eventCount = 0;
++    const IEvent* iEvent = NULL;
++    EventType eventType;
++    Argus::Status eventStatus = STATUS_UNAVAILABLE;
+ 
+     g_mutex_lock(&src->queue_lock);
+-    if (src->queue.get() == NULL)
++    if (src->queue.get() == NULL || src->service_lost)
+     {
+       g_mutex_unlock(&src->queue_lock);
+       break;
+     }
+ 
+     iEventProvider_ptr->waitForEvents(src->queue.get(), WAIT_FOR_EVENT_TIMEOUT);
++
++    // The events belong to the queue. The argus thread destroys it under this lock, so read the last event here.
++    if (!src->service_lost)
++      eventCount = iEventQueue_ptr->getSize();
++    if (eventCount > 0)
++    {
++      const Event* event = iEventQueue_ptr->getEvent(eventCount - 1);
++      iEvent = interface_cast<const IEvent>(event);
++      if (iEvent)
++        eventType = iEvent->getEventType();
++      const IEventError* iEventError = interface_cast<const IEventError>(event);
++      if (iEventError)
++        eventStatus = iEventError->getStatus();
++    }
+     g_mutex_unlock(&src->queue_lock);
+ 
+-    if (iEventQueue_ptr->getSize() == 0)
++    if (src->service_lost)
++      break;
++
++    if (eventCount == 0)
+     {
++      post_failure(src, "The camera sent no event for 3 seconds");
+       g_mutex_lock (&src->argus_buffers_queue_lock);
+       src->stop_requested = TRUE;
+       g_mutex_unlock (&src->argus_buffers_queue_lock);
+       break;
+     }
+ 
+-    event = (Event* )iEventQueue_ptr->getEvent(iEventQueue_ptr->getSize() - 1);
+-    iEvent = (IEvent*)interface_cast<const IEvent>(event);
+     if (!iEvent)
+     {
+       src->argus_in_error = TRUE;
+       ORIGINATE_ERROR("Failed to get IEvent interface");
+     }
+ 
+-    if (iEvent->getEventType() == EVENT_TYPE_ERROR)
++    if (eventType == EVENT_TYPE_ERROR)
+     {
+       if (src->stop_requested == TRUE  || src->timeout_complete == TRUE)
+         break;
+ 
+-      src->argus_in_error = TRUE;
+-      const IEventError* iEventError = interface_cast<const IEventError>(event);
+-      Argus::Status argusStatus = iEventError->getStatus();
+-      error = g_error_new (domain, argusStatus, getStatusString(argusStatus));
+-      GstMessage *message = gst_message_new_error (GST_OBJECT(src), error, "Argus Error Status");
+-      gst_element_post_message (GST_ELEMENT_CAST(src), message);
++      post_argus_status(src, eventStatus);
+       g_mutex_lock (&src->argus_buffers_queue_lock);
+       src->stop_requested = TRUE;
+       g_mutex_unlock (&src->argus_buffers_queue_lock);
+@@ -412,10 +517,7 @@
+ 
+       if (frame_status != STATUS_OK)
+       {
+-        src->argus_in_error = TRUE;
+-        error = g_error_new (domain, frame_status, getStatusString(frame_status));
+-        GstMessage *message = gst_message_new_error (GST_OBJECT(src), error, "Argus Error Status");
+-        gst_element_post_message (GST_ELEMENT_CAST(src), message);
++        post_argus_status(src, frame_status);
+         g_mutex_lock (&src->argus_buffers_queue_lock);
+         src->stop_requested = TRUE;
+         g_mutex_unlock (&src->argus_buffers_queue_lock);
+@@ -423,12 +525,17 @@
+       }
+       if (!frame)
+       {
++        post_failure(src, "The camera returned no frame");
+         g_mutex_lock (&src->argus_buffers_queue_lock);
+         src->stop_requested = TRUE;
+         g_mutex_unlock (&src->argus_buffers_queue_lock);
+         break;
+       }
+ 
++      // The first frame is here: the next camera program may start.
++      g_atomic_int_set(&src->first_frame, TRUE);
++      release_start_lock(src);
++
+       if (src->wbPropSet)
+       {
+         switch (src->controls.wbmode)
+@@ -685,10 +792,7 @@
+     }
+   }
+ 
+-  if (src->frameInfo->fd)
+-    NvBufferDestroy(src->frameInfo->fd);
+-
+-  g_slice_free (NvArgusFrameInfo, src->frameInfo);
++  // The buffer thread can still read src->frameInfo and its buffer: stop frees them after the end of both threads.
+ 
+   if (!src->argus_in_error)
+   {
+@@ -728,12 +832,34 @@
+   IAutoControlSettings* iAutoControlSettings = NULL;
+   ISourceSettings *requestSourceSettings = NULL;
+ 
++  UniqueObj<CaptureSession> captureSession;
++  SessionGuard guard(src, captureSession);
++
++  // One camera program starts at a time: from the connection to the camera service to the first frame.
++  src->start_lock_fd = nvargus_start_lock(&src->app_stop, START_LOCK_TIMEOUT);
++  if (src->app_stop)
++    return false;
++  if (src->start_lock_fd < 0)
++    GST_ARGUS_PRINT("No start lock (%s), going on without it\n", NVARGUS_START_LOCK);
++
+   // Create the CameraProvider object
+-  shared_ptr<CameraProviderContainer> cameraProvider = g_cameraProvider;
++  shared_ptr<CameraProviderContainer> cameraProvider = getCameraProvider();
+   ICameraProvider *iCameraProvider = cameraProvider->getICameraProvider();
+   if (!iCameraProvider)
+     ORIGINATE_ERROR("Failed to create CameraProvider");
+ 
++  // Watch the process of the camera service from here on.
++  src->service_fd = nvargus_service_open();
++  if (src->service_fd == -2)
++  {
++    src->service_lost = TRUE;
++    g_service_lost = true;
++    ORIGINATE_ERROR("The connection to the camera service is closed");
++  }
++  src->watch_wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
++  if (src->watch_wake >= 0)
++    src->watch_thread = g_thread_new("argus_watch", watch_thread, src);   // poll(2) ignores an unknown service (-1)
++
+   // Get the camera devices.
+   std::vector<CameraDevice*> cameraDevices = cameraProvider->getCameraDevices();
+   if (cameraDevices.size() == 0)
+@@ -744,8 +870,7 @@
+                                       cameraIndex, static_cast<int32_t>(cameraDevices.size())-1);
+ 
+   // Create the capture session using the specified device.
+-  UniqueObj<CaptureSession> captureSession =
+-      UniqueObj<CaptureSession>(iCameraProvider->createCaptureSession(cameraDevices[cameraIndex]));
++  captureSession.reset(iCameraProvider->createCaptureSession(cameraDevices[cameraIndex]));
+   ICaptureSession *iCaptureSession = interface_cast<ICaptureSession>(captureSession);
+   if (!iCaptureSession)
+     ORIGINATE_ERROR("Failed to create CaptureSession");
+@@ -1122,37 +1247,49 @@
+   GST_ARGUS_PRINT("Starting repeat capture requests.\n");
+   Request* captureRequest = src->request.get();
+   src->request_ptr = captureRequest;
+-  iCaptureSession->capture(captureRequest);
+-  if (iCaptureSession->capture(captureRequest) == 0)
++  iCaptureSession->capture(captureRequest, CALL_TIMEOUT);
++  if (iCaptureSession->capture(captureRequest, CALL_TIMEOUT) == 0)
+     ORIGINATE_ERROR("Failed to start capture request");
+ 
+   if (src->argus_in_error)
+   {
+     GST_ARGUS_ERROR("InvalidState.\n");
+     iCaptureSession->cancelRequests();
+-    src->timeout = 1;
+   }
+   else if (secToRun != 0)
+   {
+     unique_lock<mutex> lk(src->mtx);
+     src->cv.wait_for(lk, chrono::seconds(secToRun), [src] {return src->stop_requested == TRUE; });
+     src->timeout_complete = TRUE;
+-    iCaptureSession->cancelRequests();
++    if (!service_is_lost(src))
++      iCaptureSession->cancelRequests();
+   }
+   else
+   {
+-    if (src->stop_requested == FALSE)
+-    {
+-      g_mutex_lock (&src->eos_lock);
++    g_mutex_lock (&src->eos_lock);
++    while (!src->app_stop && !src->service_lost)
+       g_cond_wait (&src->eos_cond, &src->eos_lock);
+-      g_mutex_unlock (&src->eos_lock);
+-    }
++    g_mutex_unlock (&src->eos_lock);
++    if (!service_is_lost(src))
++      iCaptureSession->cancelRequests();
++  }
++
++  if (service_is_lost(src))
++  {
++    // No call to the service: end the consumer thread, SessionGuard drops the objects.
++    g_mutex_lock (&src->argus_buffer_consumed_lock);
++    src->is_argus_buffer_consumed = TRUE;
++    g_cond_signal (&src->argus_buffer_consumed_cond);
++    g_mutex_unlock (&src->argus_buffer_consumed_lock);
++    (void)consumerThread.shutdown();
++    return false;
+   }
+ 
+   GST_ARGUS_PRINT("Cleaning up\n");
+ 
+   iCaptureSession->stopRepeat();
+-  iCaptureSession->waitForIdle();
++  if (iCaptureSession->waitForIdle(CALL_TIMEOUT) != STATUS_OK)
++    GST_ARGUS_PRINT("The camera did not become idle\n");
+ 
+   if (src->queue.get() !=  NULL)
+   {
+@@ -1421,6 +1558,134 @@
+ 
+ /* GObject vmethod implementations */
+ 
++static gboolean
++service_is_lost (GstNvArgusCameraSrc *src)
++{
++  if (!src->service_lost && nvargus_service_ended (src->service_fd))
++  {
++    g_service_lost = true;
++    src->service_lost = TRUE;
++  }
++  return src->service_lost;
++}
++
++/* Post one error message for the first failure, unless the application stops the element. */
++static void
++post_failure (GstNvArgusCameraSrc *src, const gchar *what)
++{
++  gboolean lost = service_is_lost (src);
++
++  if (ArgusCamera::claim_error (src))
++  {
++    if (lost)
++      GST_ELEMENT_ERROR (src, RESOURCE, READ,
++          ("The camera service (nvargus-daemon) stopped. The camera stream has ended."),
++          ("%s. See: journalctl -u nvargus-daemon. Start this program again to use the camera.", what));
++    else
++      GST_ELEMENT_ERROR (src, RESOURCE, READ, ("%s", what),
++          ("See the messages of this program and: journalctl -u nvargus-daemon"));
++    src->error_posted = TRUE;
++  }
++  src->argus_in_error = TRUE;
++}
++
++static void
++release_start_lock (GstNvArgusCameraSrc *src)
++{
++  gint fd = g_atomic_int_exchange (&src->start_lock_fd, -1);
++
++  if (fd >= 0)
++    close (fd);
++}
++
++static void
++wake_threads (GstNvArgusCameraSrc *src)
++{
++  {
++    std::lock_guard<std::mutex> lk (src->mtx);
++    src->stop_requested = TRUE;
++  }
++  src->cv.notify_all ();
++
++  g_mutex_lock (&src->eos_lock);
++  g_cond_broadcast (&src->eos_cond);
++  g_mutex_unlock (&src->eos_lock);
++
++  g_mutex_lock (&src->argus_buffers_queue_lock);
++  g_cond_broadcast (&src->argus_buffers_queue_cond);
++  g_mutex_unlock (&src->argus_buffers_queue_lock);
++
++  g_mutex_lock (&src->nvmm_buffers_queue_lock);
++  g_cond_broadcast (&src->nvmm_buffers_queue_cond);
++  g_mutex_unlock (&src->nvmm_buffers_queue_lock);
++}
++
++/* Wait for the end of the camera service or of this element, and for the first frame. */
++static gpointer
++watch_thread (gpointer src_base)
++{
++  GstNvArgusCameraSrc *src = (GstNvArgusCameraSrc *) src_base;
++  struct pollfd p[2];
++
++  memset (p, 0, sizeof (p));
++  p[0].fd = src->service_fd;
++  p[1].fd = src->watch_wake;
++  p[0].events = p[1].events = POLLIN;
++  gint64 until = g_get_monotonic_time () / 1000 + FIRST_FRAME_TIMEOUT;
++  gint n, wait_ms = FIRST_FRAME_TIMEOUT;
++  while ((n = poll (p, 2, wait_ms)) <= 0)
++  {
++    if (n < 0 && errno != EINTR)
++      return NULL;
++    if (wait_ms < 0)
++      continue;
++    wait_ms = (gint) MAX (until - g_get_monotonic_time () / 1000, 0);
++    if (g_atomic_int_get (&src->first_frame))
++      wait_ms = -1;
++    else if (wait_ms == 0)
++    {
++      post_failure (src, "The camera service (nvargus-daemon) gave no frame for 30 seconds");
++      wake_threads (src);
++      wait_ms = -1;
++    }
++  }
++  if (p[0].revents && !p[1].revents)
++  {
++    post_failure (src, "The process of the camera service has ended");
++    wake_threads (src);
++  }
++  return NULL;
++}
++
++static void
++thread_done (GstNvArgusCameraSrc *src, gboolean *flag)
++{
++  g_mutex_lock (&src->state_lock);
++  *flag = TRUE;
++  g_cond_broadcast (&src->state_cond);
++  g_mutex_unlock (&src->state_lock);
++}
++
++/* Join a thread that has set its flag. FALSE: it has not ended by the deadline. */
++static gboolean
++join_until (GstNvArgusCameraSrc *src, GThread **thread, gboolean *flag, gint64 deadline)
++{
++  gboolean done;
++
++  if (*thread == NULL)
++    return TRUE;
++  g_mutex_lock (&src->state_lock);
++  while (!*flag && g_cond_wait_until (&src->state_cond, &src->state_lock, deadline));
++  done = *flag;
++  g_mutex_unlock (&src->state_lock);
++  if (done)
++  {
++    g_thread_join (*thread);
++    *thread = NULL;
++  }
++  return done;
++}
++
+ static GstCaps * gst_nv_argus_camera_fixate (GstBaseSrc *src, GstCaps *caps)
+ {
+   GstStructure *structure = NULL;
+@@ -1527,7 +1792,24 @@
+ static gboolean gst_nv_argus_camera_start (GstBaseSrc * src_base)
+ {
+   GstNvArgusCameraSrc *self = (GstNvArgusCameraSrc *) src_base;
++
++  if (g_service_lost || self->abandoned)
++  {
++    GST_ELEMENT_ERROR (self, RESOURCE, OPEN_READ,
++        ("The camera service (nvargus-daemon) stopped or did not answer while this program was using it. Start this program again."), (NULL));
++    return FALSE;
++  }
+   self->stop_requested = FALSE;
++  self->app_stop = FALSE;
++  self->service_lost = FALSE;
++  self->first_frame = FALSE;
++  self->error_claimed = FALSE;
++  self->error_posted = FALSE;
++  self->argus_in_error = FALSE;
++  self->timeout_complete = FALSE;
++  self->argus_thread_done = FALSE;
++  self->consumer_thread_done = FALSE;
++  self->is_argus_buffer_consumed = FALSE;       /* the end of the last run can leave it set */
+ 
+   return TRUE;
+ }
+@@ -1554,43 +1836,71 @@
+ {
+   GstNvArgusCameraSrc *src = (GstNvArgusCameraSrc *) src_base;
+   GstBuffer *buf;
+-  src->stop_requested = TRUE;
+-  src->cv.notify_one();
+-
+-  if(!src->timeout)
+-  {
+-    g_mutex_lock (&src->eos_lock);
+-    g_cond_signal (&src->eos_cond);
+-    g_mutex_unlock (&src->eos_lock);
++  gint64 deadline = g_get_monotonic_time () + STOP_TIMEOUT * G_TIME_SPAN_SECOND;
++  gboolean ended;
+ 
+-    ICaptureSession* l_iCaptureSession = (ICaptureSession *)src->iCaptureSession_ptr;
+-
+-    if (l_iCaptureSession)
+-    {
+-      l_iCaptureSession->cancelRequests();
+-      l_iCaptureSession->stopRepeat();
+-      l_iCaptureSession->waitForIdle();
+-    }
++  /* The argus thread ends the session. A second thread must not use it: that thread destroys it. */
++  g_mutex_lock (&src->eos_lock);
++  src->app_stop = TRUE;
++  g_mutex_unlock (&src->eos_lock);
++  wake_threads (src);
++
++  ended = join_until (src, &src->argus_thread, &src->argus_thread_done, deadline);
++
++  if (src->pool && gst_buffer_pool_is_active (src->pool))
++    gst_buffer_pool_set_active (src->pool, false);
++  if (ended)
++    ended = join_until (src, &src->consumer_thread, &src->consumer_thread_done, deadline);
++
++  if (src->watch_thread)
++  {
++    guint64 one = 1;
++    (void) !write (src->watch_wake, &one, sizeof (one));
++    if (src->watch_thread == g_thread_self ())
++      g_thread_unref (src->watch_thread);
++    else
++      g_thread_join (src->watch_thread);
++    src->watch_thread = NULL;
+   }
+ 
+-  g_thread_join(src->argus_thread);
++  if (!ended)
++  {
++    /* A thread is still in a library call. It uses this element, so the element and its queues stay. */
++    GST_WARNING_OBJECT (src, "the camera threads did not end in %d s, leaving them", (gint) STOP_TIMEOUT);
++    release_start_lock (src);
++    g_service_lost = true;      /* a destroy() at the exit of the program would block too */
++    src->abandoned = TRUE;
++    gst_object_ref (src);
++    return TRUE;
++  }
++
++  if (src->watch_wake >= 0)
++    close (src->watch_wake);
++  src->watch_wake = -1;
++  if (src->service_fd >= 0)
++    close (src->service_fd);
++  src->service_fd = -1;
++
++  if (src->frameInfo)
++  {
++    if (src->frameInfo->fd >= 0)
++      NvBufferDestroy (src->frameInfo->fd);
++    g_slice_free (NvArgusFrameInfo, src->frameInfo);
++    src->frameInfo = NULL;
++  }
+ 
+   if (src->pool) {
+-    if (gst_buffer_pool_is_active (src->pool))
+-      gst_buffer_pool_set_active (src->pool, false);
+-
+     gst_object_unref (src->pool);
+     src->pool = NULL;
+   }
+-  g_thread_join(src->consumer_thread);
+ 
+-    while (!g_queue_is_empty (src->nvmm_buffers)) {
++  while (src->nvmm_buffers && !g_queue_is_empty (src->nvmm_buffers)) {
+     buf = (GstBuffer *) g_queue_pop_head (src->nvmm_buffers);
+     gst_buffer_unref (buf);
+   }
+ 
+-  g_queue_free(src->argus_buffers);
+-  g_queue_free(src->nvmm_buffers);
++  g_clear_pointer (&src->argus_buffers, g_queue_free);
++  g_clear_pointer (&src->nvmm_buffers, g_queue_free);
+   return TRUE;
+ }
+ 
+@@ -1607,6 +1917,7 @@
+ 
+   if (ret_val == false)
+   {
++    post_failure (src, "The camera could not be started, or it stopped with an error");
+     src->iCaptureSession_ptr          = NULL;
+     src->iEventProvider_ptr           = NULL;
+     src->iEventQueue_ptr              = NULL;
+@@ -1644,6 +1955,7 @@
+   g_mutex_unlock (&src->nvmm_buffers_queue_lock);
+ 
+   GST_DEBUG_OBJECT (src, "%s: stop_requested=%d\n", __func__, src->stop_requested);
++  thread_done (src, &src->argus_thread_done);
+   return src_base;
+ }
+ 
+@@ -1689,7 +2001,7 @@
+ 
+     consumerFrameInfo = (NvArgusFrameInfo *) g_queue_pop_head (src->argus_buffers);
+     g_mutex_unlock (&src->argus_buffers_queue_lock);
+-    if(&consumerFrameInfo->fd == NULL)
++    if (consumerFrameInfo == NULL)
+     {
+       goto done;
+     }
+@@ -1768,6 +2080,7 @@
+ 
+     g_mutex_lock (&src->nvmm_buffers_queue_lock);
+     g_queue_push_tail (src->nvmm_buffers, buffer);
++    buffer = NULL;      /* the queue owns it now */
+     g_cond_signal (&src->nvmm_buffers_queue_cond);
+     g_mutex_unlock (&src->nvmm_buffers_queue_lock);
+   }
+@@ -1779,10 +2092,23 @@
+     mobj = GST_MINI_OBJECT_CAST (buffer);
+     if (gst_mini_object_is_writable(mobj))
+       gst_mini_object_set_qdata (mobj, gst_buffer_metadata_quark, NULL, NULL);
++    gst_buffer_unref (buffer);
+   }
++  thread_done (src, &src->consumer_thread_done);
+   return NULL;
+ }
+ 
++/* EOS at a normal end; ERROR after a failure, once its message is on the bus */
++static GstFlowReturn
++end_of_stream (GstNvArgusCameraSrc *src)
++{
++  if (!src->error_claimed)
++    return GST_FLOW_EOS;
++  for (gint i = 0; !src->error_posted && i < 1000; i++)
++    g_usleep (1000);
++  return GST_FLOW_ERROR;
++}
++
+ static GstFlowReturn
+ gst_nv_argus_camera_create (GstBaseSrc * src_base,
+     guint64 offset, guint size, GstBuffer ** buf)
+@@ -1792,7 +2118,7 @@
+   GstBuffer *gst_buf = NULL;
+ 
+   if (self->stop_requested || self->unlock_requested || self->timeout_complete)
+-    return GST_FLOW_EOS;
++    return end_of_stream (self);
+ 
+   g_mutex_lock (&self->nvmm_buffers_queue_lock);
+ 
+@@ -1811,7 +2137,7 @@
+   if (self->stop_requested || self->unlock_requested || self->timeout_complete)
+   {
+     g_mutex_unlock (&self->nvmm_buffers_queue_lock);
+-    return GST_FLOW_EOS;
++    return end_of_stream (self);
+   }
+ 
+   gst_buf = (GstBuffer *) g_queue_pop_head (self->nvmm_buffers);
+@@ -2195,6 +2521,12 @@
+ 
+   g_mutex_init(&src->queue_lock);
+ 
++  g_mutex_init (&src->state_lock);
++  g_cond_init (&src->state_cond);
++  src->service_fd = -1;
++  src->watch_wake = -1;
++  src->start_lock_fd = -1;
++
+   gst_base_src_set_live (GST_BASE_SRC (src), TRUE);
+   gst_base_src_set_format (GST_BASE_SRC (src), GST_FORMAT_TIME);
+   gst_base_src_set_do_timestamp (GST_BASE_SRC (src), TRUE);
+@@ -2214,6 +2546,8 @@
+   g_mutex_clear (&src->eos_lock);
+   g_cond_clear (&src->eos_cond);
+   g_mutex_clear(&src->queue_lock);
++  g_mutex_clear (&src->state_lock);
++  g_cond_clear (&src->state_cond);
+   if(src->exposureTimeString) {
+     g_free (src->exposureTimeString);
+     src->exposureTimeString = NULL;
+--- a/gst-nvarguscamera/gstnvarguscamerasrc.hpp
++++ b/gst-nvarguscamera/gstnvarguscamerasrc.hpp
+@@ -169,6 +169,22 @@
+   GCond eos_cond;
+   GMutex queue_lock;
+ 
++  /* camera service: loss, error message, bounded stop */
++  GMutex state_lock;
++  GCond state_cond;
++  gint service_fd;
++  gint watch_wake;
++  gint start_lock_fd;
++  GThread *watch_thread;
++  gboolean service_lost;
++  gboolean first_frame;
++  gboolean app_stop;
++  gboolean error_claimed;
++  gboolean error_posted;
++  gboolean argus_thread_done;
++  gboolean consumer_thread_done;
++  gboolean abandoned;
++
+   std::condition_variable cv;
+   std::mutex mtx;
+ 

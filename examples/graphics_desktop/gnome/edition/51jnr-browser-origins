@@ -1,0 +1,10 @@
+// Nano Reborn: on stock Noble the Firefox/Thunderbird/Chromium snaps refresh themselves; the
+// editions ship these browsers as debs from the Jetson desktop kit's third-party repositories, so unattended-upgrades
+// also takes their updates. Origins only: /etc/apt/preferences.d/50-jetson-desktop-thirdparty.pref already pins every
+// other package of these repositories to -1, so they can supply nothing but their browser packages.
+// Mozilla's Origin field is a storage namespace, so its repository is named by site and suite.
+Unattended-Upgrade::Origins-Pattern {
+	"site=packages.mozilla.org,archive=mozilla";
+	"origin=LP-PPA-mozillateam,archive=noble";
+	"origin=LP-PPA-xtradeb-apps,archive=noble";
+};

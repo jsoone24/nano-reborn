@@ -1,0 +1,55 @@
+drm/tegra: nvhost: pin gathers of non-DRM channels on the host1x device
+
+host1x_job_pin() pins relocs on the client device but gathers on the
+host1x device. On T210 host1x has its own unmanaged domain, and the shim
+refuses a dma-buf pin for a device in an unmanaged domain unless the
+channel names an IOMMU-less device to attach the buffer to (import_dev).
+nvhost_chan_submit() set import_dev only for DRM channels (BSP 0085), so
+the tegra-video VI channel (BSP 0087, .drm = false) failed every gather.
+
+Set import_dev to the client's logical host1x device for every channel.
+For VI that is the tegra-video host1x device (no IOMMU, dma_mask from
+host1x bus.c, as for the tegra-drm device). The shared-domain context
+(tegra) stays DRM-only, so VI relocs are still mapped with the DMA API
+in the VI domain (BSP 0082) and the DRM channels are unchanged.
+
+Also say why host1x refuses a reloc when a dma-buf maps to several DMA chunks
+on a device outside an unmanaged domain(the case of an ISP that is no SMMU
+client, nvmap-integration DT 0022).
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -421,6 +421,11 @@ static struct host1x_bo_mapping *nvhost_dbo_pin(struct device *dev, struct host1
+ 	map->chunks = nvhost_sgt_chunks(map->sgt);
+ 	map->phys = sg_dma_address(map->sgt->sgl);
+ 	map->size = dbo->buf->size;
++	/* host1x_job_pin() refuses this reloc with -EINVAL; say why. */
++	if (!unmanaged && map->chunks > 1)
++		dev_warn_ratelimited(dev, "nvhost: %zu-byte dma-buf in %u DMA chunks (%s)\n",
++				     map->size, map->chunks,
++				     iommu_get_domain_for_dev(dev) ? "IOMMU" : "no IOMMU");
+ 
+ 	/* An engine in the tegra-drm shared domain addresses this IOVA. */
+ 	if (unmanaged && dbo->tegra && dbo->tegra->domain &&
+@@ -618,11 +623,17 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		err = -ENOMEM;
+ 		goto free_plan;
+ 	}
+-	if (dev->drm) {
+-		table->import_dev = dev->client->host;
++	/*
++	 * Gathers are pinned on host1x, which has its own unmanaged domain on
++	 * T210, so every channel needs the IOMMU-less logical host1x device
++	 * for their pages; for a non-DRM client (tegra-video VI) that is the
++	 * tegra-video host1x device. Only DRM clients use the tegra-drm
++	 * shared domain; a non-DRM client's own buffers (relocs) are mapped
++	 * with the DMA API on the client device.
++	 */
++	table->import_dev = dev->client->host;
++	if (dev->drm)
+ 		table->tegra = ((struct drm_device *)dev_get_drvdata(dev->client->host))->dev_private;
+-	}
+-	/* else: buffers are mapped with the DMA API on the client device. */
+ 	err = nvhost_r32_translate_submit(&in, &fds, plan);
+ 	if (err) {
+ 		if (plan->refusal)

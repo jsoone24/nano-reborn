@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: desktop launcher for nvgstplayer-1.0 (asks for a file when none is given).
+set -u
+f=${1:-}
+if [ -z "$f" ]; then
+  f=$(zenity --file-selection --title="NVIDIA Video Player: choose a video" 2>/dev/null) || exit 0
+fi
+exec gnome-terminal --title="nvgstplayer-1.0" -- /usr/bin/nvgstplayer-1.0 -i "$f"

@@ -1,0 +1,69 @@
+usb: xhci-tegra: stop the controller before freeing firmware on remove
+
+tegra_xusb_remove() freed the falcon firmware image right after
+usb_remove_hcd() and only then power-gated the partitions and gated the
+clocks. usb_remove_hcd() halts the xHC but not the falcon, which keeps
+fetching from the image. If the IOVA or the pages are reused, that is a stray
+DMA read (or worse) into foreign memory.
+
+Free the image after tegra_xusb_disable(), matching the probe error
+path order (powergate, then free_firmware). tegra_xusb_disable() now
+returns the power-gate result; if the partitions could not be gated,
+keep (leak) the image rather than hand a possible DMA target back to
+the page allocator. Shutdown ignores the result as before.
+
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -2012,13 +2012,17 @@ put_padctl:
+ 	return err;
+ }
+ 
+-static void tegra_xusb_disable(struct tegra_xusb *tegra)
++static int tegra_xusb_disable(struct tegra_xusb *tegra)
+ {
+-	tegra_xusb_powergate_partitions(tegra);
++	int err;
++
++	err = tegra_xusb_powergate_partitions(tegra);
+ 	tegra_xusb_powerdomain_remove(tegra->dev, tegra);
+ 	tegra_xusb_phy_disable(tegra);
+ 	tegra_xusb_clk_disable(tegra);
+ 	regulator_bulk_disable(tegra->soc->num_supplies, tegra->supplies);
++
++	return err;
+ }
+ 
+ static void tegra_xusb_remove(struct platform_device *pdev)
+@@ -2035,15 +2039,28 @@ static void tegra_xusb_remove(struct platform_device *pdev)
+ 	usb_remove_hcd(tegra->hcd);
+ 	usb_put_hcd(tegra->hcd);
+ 
+-	dma_free_coherent(&pdev->dev, tegra->fw.size, tegra->fw.virt,
+-			  tegra->fw.phys);
+-
+ 	if (tegra->padctl_irq)
+ 		pm_runtime_disable(&pdev->dev);
+ 
+ 	pm_runtime_put(&pdev->dev);
+ 
+-	tegra_xusb_disable(tegra);
++	/*
++	 * usb_remove_hcd() halts the xHC, but the falcon keeps running and
++	 * fetching from its firmware image in system memory. Freeing (and so
++	 * unmapping) that image first let the falcon read the stale IOVA. Stop
++	 * the controller the way the probe error path does: power-gate the
++	 * partitions and gate the clocks, then free the image (BSP 0113). If
++	 * the power-gate fails the falcon may still be powered, so leak the
++	 * image instead of handing a live DMA target back to the page
++	 * allocator.
++	 */
++	if (tegra_xusb_disable(tegra) < 0)
++		dev_warn(&pdev->dev,
++			 "partitions still powered, keeping firmware buffer\n");
++	else
++		dma_free_coherent(&pdev->dev, tegra->fw.size, tegra->fw.virt,
++				  tegra->fw.phys);
++
+ 	tegra_xusb_padctl_put(tegra->padctl);
+ }
+ 

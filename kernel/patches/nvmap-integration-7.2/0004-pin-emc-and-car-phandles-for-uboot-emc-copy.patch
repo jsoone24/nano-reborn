@@ -1,0 +1,19 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -26,1 +26,16 @@
+ };
++
++/*
++ * The L4T U-Boot copies cboot's trained EMC tables (emc-table@* in the L4T
++ * format, read by the tegra210-emc L4T fallback) into this DT only when the
++ * node phandle equals cboot's, and the copied "clocks" refer to cboot's CAR
++ * phandle (fdt_copy_node_content() in its dt-edit.c). The values are those
++ * in /proc/device-tree of a Nano running L4T R32 (kernel 4.9.337-tegra).
++ */
++&emc {
++	phandle = <0x21>;
++};
++
++&tegra_car {
++	phandle = <0x26>;
++};

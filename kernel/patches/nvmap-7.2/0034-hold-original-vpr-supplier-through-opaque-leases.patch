@@ -1,0 +1,128 @@
+--- a/nvmap-vpr-floor-provider.h
++++ b/nvmap-vpr-floor-provider.h
+@@ -17,3 +17,17 @@
+ int nvmap_vpr_floor_unregister(struct nvmap_vpr_floor_provider *);
+ int nvmap_vpr_set_floor(struct device *, size_t);
++
++/* The caller keeps this consumer memory protected and stationary while live.
++ * It must not copy an active lease, alter its fields, or recurse into registry
++ * writes from a floor callback. This pins supplier lifetime only; no protected
++ * backing, page-vector or allocator/free qualification is conveyed.
++ */
++struct nvmap_vpr_supplier_record;
++struct nvmap_vpr_supplier {
++ struct nvmap_vpr_supplier_record *record;
++ u64 token;
++};
++int nvmap_vpr_supplier_acquire(struct device *,struct nvmap_vpr_supplier *);
++int nvmap_vpr_supplier_release(struct nvmap_vpr_supplier *);
++int nvmap_vpr_supplier_set_floor(struct nvmap_vpr_supplier *,size_t);
+ #endif
+--- a/nvmap_vpr.c
++++ b/nvmap_vpr.c
+@@ -5,4 +5,41 @@
+ static DECLARE_RWSEM(nvmap_vpr_floor_access);
+ static struct nvmap_vpr_floor_provider *nvmap_vpr_floor_bound;
++
++#include <linux/err.h>
++#include <linux/list.h>
++#include <linux/slab.h>
++struct nvmap_vpr_supplier_record {
++ struct list_head list;
++ struct nvmap_vpr_supplier *consumer;
++ struct nvmap_vpr_floor_provider *provider;
++ struct device *device;
++ struct module *owner;
++ u64 token;
++};
++static LIST_HEAD(nvmap_vpr_suppliers);
++static u64 nvmap_vpr_supplier_token;
++/* All list/record accesses are under the common read/write semaphore.
++ * The live list is checked before any caller-supplied record is dereferenced.
++ */
++static bool nvmap_vpr_supplier_busy(struct nvmap_vpr_floor_provider *provider)
++{
++ struct nvmap_vpr_supplier_record *record;
++ list_for_each_entry(record,&nvmap_vpr_suppliers,list)
++  if(record->provider==provider)return true;
++ return false;
++}
++static struct nvmap_vpr_supplier_record *
++nvmap_vpr_supplier_lookup(struct nvmap_vpr_supplier *consumer)
++{
++ struct nvmap_vpr_supplier_record *record;
++ if(!consumer||!consumer->record||!consumer->token)return ERR_PTR(-EINVAL);
++ list_for_each_entry(record,&nvmap_vpr_suppliers,list){
++  if(record!=consumer->record)continue;
++  if(record->consumer!=consumer)return ERR_PTR(-EPERM);
++  if(record->token!=consumer->token)return ERR_PTR(-EXDEV);
++  return record;
++ }
++ return ERR_PTR(-ENOENT);
++}
+ int nvmap_vpr_floor_register(struct nvmap_vpr_floor_provider *provider)
+ {
+@@ -23,4 +60,5 @@
+  if(!nvmap_vpr_floor_bound)error=-ENOENT;
+  else if(nvmap_vpr_floor_bound!=provider)error=-EPERM;
++ else if(nvmap_vpr_supplier_busy(provider))error=-EBUSY;
+  else {nvmap_vpr_floor_bound=NULL;put_device(provider->device);}
+  up_write(&nvmap_vpr_floor_access);
+@@ -41,2 +79,57 @@
+  return error;
+ }
++
++int nvmap_vpr_supplier_acquire(struct device *device,
++                               struct nvmap_vpr_supplier *consumer)
++{
++ struct nvmap_vpr_supplier_record *record;
++ struct nvmap_vpr_floor_provider *provider;
++ int error=0;
++ if(!device||!consumer)return -EINVAL;
++ record=kzalloc(sizeof(*record),GFP_KERNEL);
++ if(!record)return -ENOMEM;
++ down_write(&nvmap_vpr_floor_access);
++ provider=nvmap_vpr_floor_bound;
++ if(consumer->record||consumer->token)error=-EBUSY;
++ else if(!provider)error=-EPROBE_DEFER;
++ else if(provider->device!=device)error=-ENODEV;
++ else if(nvmap_vpr_supplier_token==U64_MAX)error=-EOVERFLOW;
++ else if(!try_module_get(provider->owner))error=-ENODEV;
++ else if(!get_device(provider->device)){
++  module_put(provider->owner);error=-ENODEV;
++ }else{
++  record->consumer=consumer;record->provider=provider;
++  record->device=provider->device;record->owner=provider->owner;
++  record->token=++nvmap_vpr_supplier_token;
++  list_add_tail(&record->list,&nvmap_vpr_suppliers);
++  *consumer=(struct nvmap_vpr_supplier){.record=record,.token=record->token};
++  record=NULL;
++ }
++ up_write(&nvmap_vpr_floor_access);kfree(record);return error;
++}
++int nvmap_vpr_supplier_release(struct nvmap_vpr_supplier *consumer)
++{
++ struct nvmap_vpr_supplier_record *record;
++ down_write(&nvmap_vpr_floor_access);
++ record=nvmap_vpr_supplier_lookup(consumer);
++ if(IS_ERR(record)){
++  up_write(&nvmap_vpr_floor_access);return PTR_ERR(record);
++ }
++ list_del(&record->list);*consumer=(struct nvmap_vpr_supplier){0};
++ up_write(&nvmap_vpr_floor_access);
++ /* Successful unregister may now destroy the provider/private memory. Only
++  * the already-owned device/module snapshots are used after detaching.
++  */
++ put_device(record->device);module_put(record->owner);kfree(record);return 0;
++}
++int nvmap_vpr_supplier_set_floor(struct nvmap_vpr_supplier *consumer,size_t floor)
++{
++ struct nvmap_vpr_supplier_record *record;
++ int error;
++ down_read(&nvmap_vpr_floor_access);
++ record=nvmap_vpr_supplier_lookup(consumer);
++ if(IS_ERR(record))error=PTR_ERR(record);
++ else if(nvmap_vpr_floor_bound!=record->provider)error=-EPROBE_DEFER;
++ else error=record->provider->set_floor(record->provider,floor);
++ up_read(&nvmap_vpr_floor_access);return error;
++}

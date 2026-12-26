@@ -1,0 +1,3 @@
+# Keep modules uncompressed (.ko): the packaging, nvgpu/nvmap checks and image pipeline hash plain .ko files.
+# nano-ubuntu-parity took Ubuntu's MODULE_COMPRESS_ZSTD; this overrides it.
+# CONFIG_MODULE_COMPRESS is not set

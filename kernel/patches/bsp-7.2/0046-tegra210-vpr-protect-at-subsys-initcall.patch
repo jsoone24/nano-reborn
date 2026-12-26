@@ -1,0 +1,19 @@
+--- a/drivers/soc/tegra/tegra210-vpr.c
++++ b/drivers/soc/tegra/tegra210-vpr.c
+@@ -15,6 +15,7 @@
+  *
+  *   1. scrub the region through a temporary write-combined mapping,
+  *   2. issue the SMC once (boot parameter tegra210_vpr.protect=1, default 0),
++ *      at subsys_initcall: before nvmap (fs_initcall) can admit the heap and
+  *      before nvgpu.ko is loaded, so the GPU is still held in reset,
+  *   3. never map the region again; publish base/size/result in debugfs.
+  *
+@@ -148,7 +149,7 @@
+ 		vpr.protected ? "protected" : "NOT protected");
+ 	return 0;
+ }
+-late_initcall_sync(tegra210_vpr_init);
++subsys_initcall(tegra210_vpr_init);
+ 
+ /* Read-only accessor for later consumers (nvmap admission, nvgpu). */
+ bool tegra210_vpr_get(phys_addr_t *base, phys_addr_t *size)

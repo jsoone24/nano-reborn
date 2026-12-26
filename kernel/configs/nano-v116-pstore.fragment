@@ -1,0 +1,10 @@
+# Ramoops built in, so that the reserved-memory node of the
+# ramoops DTB (kernel/dt/v116-ramoops.dtso, extra boot entry only) is probed at boot without
+# a module, and the console is mirrored into it. PSTORE_RAM=y selects REED_SOLOMON=y. PSTORE_FTRACE stays off
+# (FUNCTION_TRACER is not set, so the symbol does not exist in this config).
+# NETCONSOLE is already =m (NETCONSOLE_DYNAMIC=y) in the base; repeated here as a requirement.
+# Without a ramoops node (the default DTBs) ramoops does not probe and nothing changes.
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y
+# CONFIG_PSTORE_FTRACE is not set
+CONFIG_NETCONSOLE=m

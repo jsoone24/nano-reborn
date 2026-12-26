@@ -1,0 +1,35 @@
+--- a/drivers/gpu/host1x/fence.c
++++ b/drivers/gpu/host1x/fence.c
+@@ -152,3 +152,22 @@
+ 	flush_delayed_work(&sf->timeout_work);
+ }
+ EXPORT_SYMBOL(host1x_fence_cancel);
++
++/*
++ * Syncpoint id and threshold of a host1x syncpoint fence (as in L4T R36
++ * host1x); -EINVAL for any other fence. Used by the R36 /dev/host1x-fence
++ * FENCE_EXTRACT provider in nvhost-compat.
++ */
++int host1x_fence_extract(struct dma_fence *fence, u32 *id, u32 *threshold)
++{
++	struct host1x_syncpt_fence *sf;
++
++	/* A signalled fence may already have dropped its ops (see dma-fence.h). */
++	if (rcu_access_pointer(fence->ops) != &host1x_syncpt_fence_ops)
++		return -EINVAL;
++	sf = to_host1x_fence(fence);
++	*id = sf->sp->id;
++	*threshold = sf->threshold;
++	return 0;
++}
++EXPORT_SYMBOL(host1x_fence_extract);
+--- a/include/linux/host1x.h
++++ b/include/linux/host1x.h
+@@ -240,6 +240,7 @@
+ struct dma_fence *host1x_fence_create(struct host1x_syncpt *sp, u32 threshold,
+ 				      bool timeout);
+ void host1x_fence_cancel(struct dma_fence *fence);
++int host1x_fence_extract(struct dma_fence *fence, u32 *id, u32 *threshold);
+ 
+ /*
+  * host1x channel

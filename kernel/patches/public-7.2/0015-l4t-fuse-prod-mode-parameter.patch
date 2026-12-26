@@ -1,0 +1,40 @@
+soc/tegra: fuse: add the L4T tegra_prod_mode parameter
+
+Read-only, as in the L4T R32.7.6 kernel (tegra-chipid.c, tegra_prod_mode).
+
+--- a/drivers/soc/tegra/fuse/l4t-chipid-params.c
++++ b/drivers/soc/tegra/fuse/l4t-chipid-params.c
+@@ -98,6 +98,26 @@
+ 	return -EPERM;
+ }
+ 
++/* L4T TEGRA_FUSE_PRODUCTION_MODE, read like tegra-chipid.c get_prod_mode(). */
++#define L4T_FUSE_PRODUCTION_MODE	0x0
++
++static unsigned int l4t_prod_mode;
++
++static int l4t_get_prod_mode(char *val, const struct kernel_param *kp)
++{
++	u32 reg;
++	int err;
++
++	l4t_prod_mode = 0;
++	if (tegra_is_silicon()) {
++		err = tegra_fuse_readl(L4T_FUSE_PRODUCTION_MODE, &reg);
++		if (err)
++			return err;
++		l4t_prod_mode = reg;
++	}
++	return param_get_uint(val, kp);
++}
++
+ static const struct kernel_param_ops l4t_chip_id_ops = { .set = l4t_param_reject, .get = l4t_get_chip_id };
+ static const struct kernel_param_ops l4t_chip_rev_ops = { .set = l4t_param_reject, .get = l4t_get_chip_rev };
+ static const struct kernel_param_ops l4t_platform_ops = { .set = l4t_param_reject, .get = l4t_get_platform };
+@@ -105,3 +125,6 @@
+ module_param_cb(tegra_chip_id, &l4t_chip_id_ops, &l4t_chip_id, 0444);
+ module_param_cb(tegra_chip_rev, &l4t_chip_rev_ops, &l4t_chip_rev, 0444);
+ module_param_cb(tegra_platform, &l4t_platform_ops, &l4t_platform, 0444);
++
++static const struct kernel_param_ops l4t_prod_mode_ops = { .set = l4t_param_reject, .get = l4t_get_prod_mode };
++module_param_cb(tegra_prod_mode, &l4t_prod_mode_ops, &l4t_prod_mode, 0444);

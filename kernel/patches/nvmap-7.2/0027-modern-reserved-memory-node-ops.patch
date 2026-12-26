@@ -1,0 +1,92 @@
+--- a/nvmap_init.c
++++ b/nvmap_init.c
+@@ -447,11 +447,12 @@
+ }
+ 
+ static const struct reserved_mem_ops nvmap_co_ops = {
++	.node_init	= nvmap_co_setup,
+ 	.device_init	= nvmap_co_device_init,
+ 	.device_release	= nvmap_co_device_release,
+ };
+ 
+-int __init nvmap_co_setup(struct reserved_mem *rmem)
++int __init nvmap_co_setup(unsigned long fdt_node, struct reserved_mem *rmem)
+ {
+ 	struct nvmap_platform_carveout *co;
+ 	int ret = 0;
+@@ -472,8 +473,8 @@
+ 	co->base = rmem->base;
+ 	co->size = rmem->size;
+ 
+-	if (!of_get_flat_dt_prop(rmem->fdt_node, "reusable", NULL) ||
+-	    of_get_flat_dt_prop(rmem->fdt_node, "no-map", NULL))
++	if (!of_get_flat_dt_prop(fdt_node, "reusable", NULL) ||
++	    of_get_flat_dt_prop(fdt_node, "no-map", NULL))
+ 		goto skip_cma;
+ 
+ 	WARN_ON(!rmem->base);
+@@ -509,13 +510,13 @@
+ 	nvmap_init_time += sched_clock() - start;
+ 	return ret;
+ }
+-RESERVEDMEM_OF_DECLARE(nvmap_co, "nvidia,generic_carveout", nvmap_co_setup);
+-RESERVEDMEM_OF_DECLARE(nvmap_ivm_co, "nvidia,ivm_carveout", nvmap_co_setup);
+-RESERVEDMEM_OF_DECLARE(nvmap_iram_co, "nvidia,iram-carveout", nvmap_co_setup);
++RESERVEDMEM_OF_DECLARE(nvmap_co, "nvidia,generic_carveout", &nvmap_co_ops);
++RESERVEDMEM_OF_DECLARE(nvmap_ivm_co, "nvidia,ivm_carveout", &nvmap_co_ops);
++RESERVEDMEM_OF_DECLARE(nvmap_iram_co, "nvidia,iram-carveout", &nvmap_co_ops);
+ 
+ /* "Classic" VPR is not supported in virtualized systems. */
+ #if !IS_ENABLED(CONFIG_TEGRA_VIRTUALIZATION)
+-RESERVEDMEM_OF_DECLARE(nvmap_vpr_co, "nvidia,vpr-carveout", nvmap_co_setup);
++RESERVEDMEM_OF_DECLARE(nvmap_vpr_co, "nvidia,vpr-carveout", &nvmap_co_ops);
+ #endif
+ 
+ /*
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -374,7 +374,7 @@
+ int nvmap_init(struct platform_device *pdev);
+ 
+ int nvmap_create_carveout(const struct nvmap_platform_carveout *co);
+-int nvmap_co_setup(struct reserved_mem *rmem);
++int nvmap_co_setup(unsigned long fdt_node, struct reserved_mem *rmem);
+ 
+ struct device *dma_dev_from_handle(unsigned long type);
+ struct nvmap_heap_block *nvmap_carveout_alloc(struct nvmap_client *dev,
+--- a/nvmap_init_t19x.c
++++ b/nvmap_init_t19x.c
+@@ -180,17 +180,22 @@
+ 	return ret;
+ }
+ 
++static int __init nvmap_gosmem_setup(unsigned long fdt_node,
++		struct reserved_mem *rmem);
++
+ static struct reserved_mem_ops gosmem_rmem_ops = {
++	.node_init = nvmap_gosmem_setup,
+ 	.device_init = nvmap_gosmem_device_init,
+ 	.device_release = nvmap_gosmem_device_release,
+ };
+ 
+-static int __init nvmap_gosmem_setup(struct reserved_mem *rmem)
++static int __init nvmap_gosmem_setup(unsigned long fdt_node,
++		struct reserved_mem *rmem)
+ {
+ 	int ret;
+ 
+ 	rmem->priv = &gosmem;
+-	ret = nvmap_co_setup(rmem);
++	ret = nvmap_co_setup(fdt_node, rmem);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -198,7 +203,7 @@
+ 	rmem->ops = &gosmem_rmem_ops;
+ 	return 0;
+ }
+-RESERVEDMEM_OF_DECLARE(nvmap_co, "nvidia,gosmem", nvmap_gosmem_setup);
++RESERVEDMEM_OF_DECLARE(nvmap_co, "nvidia,gosmem", &gosmem_rmem_ops);
+ 
+ struct cv_dev_info *nvmap_fetch_cv_dev_info(struct device *dev);
+ 

@@ -1,0 +1,187 @@
+dmaengine: tegra210-adma: report a lapped cyclic transfer as an xrun
+
+The ADMAIF PCM position (tegra_pcm_pointer -> snd_dmaengine_pcm_pointer)
+comes from tegra_adma_get_residue(), which converts the 16-bit
+TRANSFER_DONE_COUNT into completed periods modulo the ring. If a whole
+ring (num_periods buffers) or more completes between two status queries,
+the residue repeats and the PCM core silently loses a lap: hw_ptr ends up
+one buffer short, with no xrun.
+
+A route without a sample clock (ADMAIF -> XBAR -> ADMAIF) can run much faster
+than the nominal rate. The jiffies-based double-acknowledge heuristic in
+snd_pcm_update_hw_ptr0() assumes the nominal rate and cannot see such laps.
+Period-callback counting cannot either: virt-dma and the single XFER_DONE bit
+coalesce the interrupts in exactly that case.
+
+- mask the count and track the number of buffers completed since the previous
+  residue query, per channel, including the 16-bit wrap.
+- when that step is >= num_periods, mark the active descriptor lapped and
+  return DMA_ERROR from tx_status for the rest of the transfer (the next start
+  clears it).
+- snd_dmaengine_pcm_pointer() returns SNDRV_PCM_POS_XRUN on DMA_ERROR, so the
+  PCM core stops the stream with an xrun instead of wrapping.
+- read-only evidence counters in /sys/module/tegra210_adma/parameters/:
+  cyclic_laps, cyclic_max_step and start_count_nonzero (the lap check
+  assumes the count reads 0 right after enable).
+
+With the default stop_threshold that is already a real xrun. Locking: the step
+state is under vc.lock, which tx_status already takes inside the PCM stream
+lock; the ISR and the callback tasklet do not touch it.
+
+--- a/drivers/dma/tegra210-adma.c
++++ b/drivers/dma/tegra210-adma.c
+@@ -76,6 +76,35 @@
+ 
+ #define TEGRA_ADMA_BURST_COMPLETE_TIME			20
+ 
++/*
++ * Cyclic lap evidence, read-only in /sys/module/tegra210_adma/parameters/:
++ *  cyclic_laps         queries that found at least one whole ring completed
++ *                      since the previous residue query of that channel
++ *  cyclic_max_step     largest number of periods completed between two
++ *                      consecutive residue queries of one channel
++ *  start_count_nonzero channel starts whose TRANSFER_DONE_COUNT did not read
++ *                      zero right after enable (the lap check assumes zero)
++ */
++static atomic_long_t tegra_adma_cyclic_laps = ATOMIC_LONG_INIT(0);
++static atomic_long_t tegra_adma_cyclic_max_step = ATOMIC_LONG_INIT(0);
++static atomic_long_t tegra_adma_start_count_nonzero = ATOMIC_LONG_INIT(0);
++
++static int tegra_adma_counter_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%ld\n", atomic_long_read(kp->arg));
++}
++
++static const struct kernel_param_ops tegra_adma_counter_ops = {
++	.get = tegra_adma_counter_get,
++};
++
++module_param_cb(cyclic_laps, &tegra_adma_counter_ops,
++		&tegra_adma_cyclic_laps, 0444);
++module_param_cb(cyclic_max_step, &tegra_adma_counter_ops,
++		&tegra_adma_cyclic_max_step, 0444);
++module_param_cb(start_count_nonzero, &tegra_adma_counter_ops,
++		&tegra_adma_start_count_nonzero, 0444);
++
+ #define ADMA_CH_REG_FIELD_VAL(val, mask, shift)	(((val) & mask) << shift)
+ 
+ struct tegra_adma;
+@@ -175,6 +204,7 @@
+ 	/* Transfer count and position info */
+ 	unsigned int			tx_buf_count;
+ 	unsigned int			tx_buf_pos;
++	bool				tx_lapped;
+ 
+ 	unsigned int			global_ch_fifo_offset;
+ 	unsigned int			global_ch_config_offset;
+@@ -470,6 +500,7 @@
+ 
+ 	tdc->tx_buf_pos = 0;
+ 	tdc->tx_buf_count = 0;
++	tdc->tx_lapped = false;
+ 	tdma_ch_write(tdc, ADMA_CH_TC - tdc->tdma->cdata->ch_tc_offset_diff, ch_regs->tc);
+ 	tdma_ch_write(tdc, ADMA_CH_CTRL, ch_regs->ctrl);
+ 	tdma_ch_write(tdc, ADMA_CH_LOWER_SRC_ADDR - tdc->tdma->cdata->ch_tc_offset_diff,
+@@ -490,29 +521,57 @@
+ 	/* Start ADMA */
+ 	tdma_ch_write(tdc, ADMA_CH_CMD, 1);
+ 
++	if (tdma_ch_read(tdc, ADMA_CH_XFER_STATUS -
++			 tdc->tdma->cdata->ch_tc_offset_diff) &
++	    ADMA_CH_XFER_STATUS_COUNT_MASK)
++		atomic_long_inc(&tegra_adma_start_count_nonzero);
++
+ 	tdc->desc = desc;
+ }
+ 
++static void tegra_adma_note_step(unsigned int step)
++{
++	long old = atomic_long_read(&tegra_adma_cyclic_max_step);
++
++	while (step > old &&
++	       !atomic_long_try_cmpxchg(&tegra_adma_cyclic_max_step, &old, step))
++		;
++}
++
+ static unsigned int tegra_adma_get_residue(struct tegra_adma_chan *tdc)
+ {
+ 	struct tegra_adma_desc *desc = tdc->desc;
+-	unsigned int max = ADMA_CH_XFER_STATUS_COUNT_MASK + 1;
+ 	unsigned int pos = tdma_ch_read(tdc, ADMA_CH_XFER_STATUS -
+-			tdc->tdma->cdata->ch_tc_offset_diff);
+-	unsigned int periods_remaining;
++			tdc->tdma->cdata->ch_tc_offset_diff) &
++			ADMA_CH_XFER_STATUS_COUNT_MASK;
++	unsigned int step, periods_done;
+ 
+ 	/*
+-	 * Handle wrap around of buffer count register
++	 * Buffers completed since the previous query, including wrap around
++	 * of the 16-bit buffer count register.
+ 	 */
+-	if (pos < tdc->tx_buf_pos)
+-		tdc->tx_buf_count += pos + (max - tdc->tx_buf_pos);
+-	else
+-		tdc->tx_buf_count += pos - tdc->tx_buf_pos;
+-
+-	periods_remaining = tdc->tx_buf_count % desc->num_periods;
++	step = (pos - tdc->tx_buf_pos) & ADMA_CH_XFER_STATUS_COUNT_MASK;
++	tdc->tx_buf_count += step;
+ 	tdc->tx_buf_pos = pos;
++	tegra_adma_note_step(step);
++
++	/*
++	 * The residue only covers one ring. If a whole ring or more completed
++	 * since the previous query, the client cannot see the lost lap(s)
++	 * from the residue; tegra_adma_tx_status() reports DMA_ERROR for the
++	 * rest of this transfer instead.
++	 */
++	if (step >= desc->num_periods) {
++		tdc->tx_lapped = true;
++		atomic_long_inc(&tegra_adma_cyclic_laps);
++		dev_warn_ratelimited(tdc2dev(tdc),
++				     "cyclic transfer lapped: %u periods of %zu since last status query\n",
++				     step, desc->num_periods);
++	}
++
++	periods_done = tdc->tx_buf_count % desc->num_periods;
+ 
+-	return desc->buf_len - (periods_remaining * desc->period_len);
++	return desc->buf_len - (periods_done * desc->period_len);
+ }
+ 
+ static irqreturn_t tegra_adma_isr(int irq, void *dev_id)
+@@ -637,6 +696,8 @@
+ 		residual = desc->ch_regs.tc;
+ 	} else if (tdc->desc && tdc->desc->vd.tx.cookie == cookie) {
+ 		residual = tegra_adma_get_residue(tdc);
++		if (tdc->tx_lapped)
++			ret = DMA_ERROR;
+ 	} else {
+ 		residual = 0;
+ 	}
+--- a/sound/core/pcm_dmaengine.c
++++ b/sound/core/pcm_dmaengine.c
+@@ -244,9 +244,11 @@
+  * @substream: PCM substream
+  *
+  * This function can be used as the PCM pointer callback for dmaengine based PCM
+- * driver implementations.
++ * driver implementations. A DMA_ERROR status (for example a cyclic transfer
++ * that completed a whole buffer since the previous query, which the residue
++ * cannot express) is reported as an xrun.
+  *
+- * Return: PCM position in frames
++ * Return: PCM position in frames, or SNDRV_PCM_POS_XRUN
+  */
+ snd_pcm_uframes_t snd_dmaengine_pcm_pointer(struct snd_pcm_substream *substream)
+ {
+@@ -258,6 +260,8 @@
+ 	unsigned int pos = 0;
+ 
+ 	status = dmaengine_tx_status(prtd->dma_chan, prtd->cookie, &state);
++	if (status == DMA_ERROR)
++		return SNDRV_PCM_POS_XRUN;
+ 	if (status == DMA_IN_PROGRESS || status == DMA_PAUSED) {
+ 		buf_size = snd_pcm_lib_buffer_bytes(substream);
+ 		if (state.residue > 0 && state.residue <= buf_size)

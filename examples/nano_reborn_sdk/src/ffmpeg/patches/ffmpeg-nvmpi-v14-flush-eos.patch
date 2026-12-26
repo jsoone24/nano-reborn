@@ -1,0 +1,16 @@
+--- a/libavcodec/nvmpi_dec.c
++++ b/libavcodec/nvmpi_dec.c
+@@ -667,6 +667,13 @@
+ 	/* Seek/restart: input is live again. The packet holder is always
+ 	 * empty between receive_frame calls; unref is a defensive no-op. */
+ 	nvmpi_context->draining = 0;
++	/* Nano Reborn nvmpi-flush-v14: the restarted stream ends with
++	 * its own EOS marker. eos_sent stayed 1 after a drained flush (seek after
++	 * EOF, -stream_loop), so nvmpi_dec_send_eos returned without a put and the
++	 * frames the decoder held for reordering at the next end of input were
++	 * lost behind the bounded wait (#149 again). 0 re-runs the gate; a legacy
++	 * libnvmpi decides -1 again (nvmpi_has_dec_eos_drain is cached). */
++	nvmpi_context->eos_sent = 0;
+ 	nvmpi_context->dts_rd = nvmpi_context->dts_wr = 0;   //drop stale hints
+ 	av_packet_unref(nvmpi_context->pkt);
+ 

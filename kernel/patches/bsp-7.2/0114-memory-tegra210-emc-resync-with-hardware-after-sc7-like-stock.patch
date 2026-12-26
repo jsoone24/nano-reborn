@@ -1,0 +1,275 @@
+memory: tegra210-emc: re-sync with the hardware after SC7 like stock
+
+Stock R32.7.6 invalidates the driver's current timing from the clock
+resume (clk-tegra210.c:4138 -> tegra210_emc_timing_invalidate(),
+tegra210-emc.c:1291). The next change therefore reads every burst,
+per-channel, trim, vref, MC burst and LA register back from the
+hardware into start_timing and uses that as the source timing
+(emc_get_timing(), tegra210-emc.c:1437-1470, 1583-1587). start_timing
+has periodic_training = 0 and emc_mrw = 0. Upstream instead keeps the
+pre-suspend table entry as emc->last.
+
+Restore the stock behaviour:
+
+- unpark (SC7 resume) sets resync_pending (tegra210_emc.sc7_resync, 0644,
+  default Y).
+- the first sequence run afterwards (set_rate or set_refresh) uses a hardware
+  snapshot, built like stock emc_get_timing() on a copy of the current entry,
+  as the source timing; the bookkeeping is unchanged.
+- the r21021 FSP toggle moves from a function static into the driver state,
+  with a sequence-run counter.
+- debugfs emc/sc7_state reports fsp_for_next_freq, the assumed FSP-OP,
+  clkchange_count, last rate/index, resync_pending/count and periodic
+  training, and unpark logs the same.
+
+This is stock parity plus instrumentation. It is not yet evidence of which
+bit of state is wrong.
+
+--- a/drivers/memory/tegra/tegra210-emc-cc-r21021.c
++++ b/drivers/memory/tegra/tegra210-emc-cc-r21021.c
+@@ -336,8 +336,6 @@ static u32 tegra210_emc_r21021_periodic_compensation(struct tegra210_emc *emc)
+  */
+ static void tegra210_emc_r21021_set_clock(struct tegra210_emc *emc, u32 clksrc)
+ {
+-	/* state variables */
+-	static bool fsp_for_next_freq;
+ 	/* constant configuration parameters */
+ 	const bool save_restore_clkstop_pd = true;
+ 	const u32 zqcal_before_cc_cutoff = 2400;
+@@ -377,7 +375,8 @@ static void tegra210_emc_r21021_set_clock(struct tegra210_emc *emc, u32 clksrc)
+ 
+ 	/* XXX fake == last */
+ 	fake = tegra210_emc_find_timing(emc, last->rate * 1000UL);
+-	fsp_for_next_freq = !fsp_for_next_freq;
++	emc->fsp_for_next_freq = !emc->fsp_for_next_freq;
++	emc->clkchange_count++;
+ 
+ 	value = emc_readl(emc, EMC_FBIO_CFG5) & EMC_FBIO_CFG5_DRAM_TYPE_MASK;
+ 	dram_type = value >> EMC_FBIO_CFG5_DRAM_TYPE_SHIFT;
+@@ -724,7 +723,7 @@ static void tegra210_emc_r21021_set_clock(struct tegra210_emc *emc, u32 clksrc)
+ 		}
+ 	}
+ 
+-	if (!fsp_for_next_freq) {
++	if (!emc->fsp_for_next_freq) {
+ 		mr13_flip_fspwr = (next->emc_mrw3 & 0xffffff3f) | 0x80;
+ 		mr13_flip_fspop = (next->emc_mrw3 & 0xffffff3f) | 0x00;
+ 	} else {
+--- a/drivers/memory/tegra/tegra210-emc-core.c
++++ b/drivers/memory/tegra/tegra210-emc-core.c
+@@ -766,6 +766,9 @@ static void tegra210_change_dll_src(struct tegra210_emc *emc,
+ 		tegra210_clk_emc_dll_enable(false);
+ }
+ 
++static void tegra210_emc_snapshot_hw_timing(struct tegra210_emc *emc,
++					    const struct tegra210_emc_timing *src);
++
+ int tegra210_emc_set_refresh(struct tegra210_emc *emc,
+ 			     enum tegra210_emc_refresh refresh)
+ {
+@@ -800,7 +803,20 @@ int tegra210_emc_set_refresh(struct tegra210_emc *emc,
+ 		emc->next = &timings[index];
+ 		emc->timings = timings;
+ 
+-		tegra210_emc_set_clock(emc, clksrc);
++		if (emc->resync_pending) {
++			/* BSP 0114, as in tegra210_emc_set_rate() */
++			struct tegra210_emc_timing *prev = emc->last;
++
++			tegra210_emc_snapshot_hw_timing(emc, prev);
++			emc->last = &emc->hw_last;
++			emc->resync_pending = false;
++			emc->resync_count++;
++			tegra210_emc_set_clock(emc, clksrc);
++			/* unchanged bookkeeping, as without 0114 */
++			emc->last = prev;
++		} else {
++			tegra210_emc_set_clock(emc, clksrc);
++		}
+ 	} else {
+ 		tegra210_emc_adjust_timing(emc, emc->last);
+ 		tegra210_emc_timing_update(emc);
+@@ -1528,6 +1544,69 @@ void tegra210_emc_adjust_timing(struct tegra210_emc *emc,
+ 		   emc->offsets->burst[EMC_DYN_SELF_REF_CONTROL_INDEX]);
+ }
+ 
++/*
++ * Stock R32.7.6 re-syncs the EMC driver with the hardware after SC7: the
++ * clock resume calls tegra210_emc_timing_invalidate() (clk-tegra210.c:4138),
++ * so the next change reads every burst/trim/vref/MC register back from the
++ * hardware (emc_get_timing(), tegra210-emc.c:1437-1470, 1583-1587) and uses
++ * that as the source timing. Upstream keeps the pre-suspend table entry. BSP
++ * 0114 restores the stock behaviour (sc7_resync, default Y).
++ */
++static bool tegra210_emc_sc7_resync = true;
++module_param_named(sc7_resync, tegra210_emc_sc7_resync, bool, 0644);
++MODULE_PARM_DESC(sc7_resync, "re-read the EMC state from hardware before the first change after SC7 like stock (default Y)");
++
++static void tegra210_emc_snapshot_hw_timing(struct tegra210_emc *emc,
++					    const struct tegra210_emc_timing *src)
++{
++	const struct tegra210_emc_table_register_offsets *off = emc->offsets;
++	struct tegra210_emc_timing *t = &emc->hw_last;
++	unsigned int i, bank;
++
++	lockdep_assert_held(&emc->lock);
++
++	/* counts, rate and DRAM timing parameters come from the table */
++	memcpy(t, src, sizeof(*t));
++
++	for (i = 0; i < t->num_burst; i++)
++		t->burst_regs[i] = off->burst[i] ?
++				   emc_readl(emc, off->burst[i]) : 0;
++
++	for (i = 0; i < t->num_burst_per_ch; i++) {
++		bank = off->burst_per_channel[i].bank;
++		if (bank < emc->num_channels && emc->channel[bank])
++			t->burst_reg_per_ch[i] = emc_channel_readl(emc, bank,
++					off->burst_per_channel[i].offset);
++	}
++
++	for (i = 0; i < t->num_trim; i++)
++		t->trim_regs[i] = emc_readl(emc, off->trim[i]);
++
++	for (i = 0; i < t->num_trim_per_ch; i++) {
++		bank = off->trim_per_channel[i].bank;
++		if (bank < emc->num_channels && emc->channel[bank])
++			t->trim_perch_regs[i] = emc_channel_readl(emc, bank,
++					off->trim_per_channel[i].offset);
++	}
++
++	for (i = 0; i < t->vref_num; i++) {
++		bank = off->vref_per_channel[i].bank;
++		if (bank < emc->num_channels && emc->channel[bank])
++			t->vref_perch_regs[i] = emc_channel_readl(emc, bank,
++					off->vref_per_channel[i].offset);
++	}
++
++	for (i = 0; i < t->num_mc_regs; i++)
++		t->burst_mc_regs[i] = mc_readl(emc->mc, off->burst_mc[i]);
++
++	for (i = 0; i < t->num_up_down; i++)
++		t->la_scale_regs[i] = mc_readl(emc->mc, off->la_scale[i]);
++
++	/* stock start_timing: not periodically trained, MR1 shadow unknown */
++	t->periodic_training = 0;
++	t->emc_mrw = 0;
++}
++
+ static int tegra210_emc_set_rate(struct device *dev,
+ 				 const struct tegra210_clk_emc_config *config)
+ {
+@@ -1563,6 +1642,16 @@ static int tegra210_emc_set_rate(struct device *dev,
+ 		udelay(emc->clkchange_delay - (int)last_change_delay);
+ 
+ 	spin_lock_irqsave(&emc->lock, flags);
++	if (emc->resync_pending) {
++		/*
++		 * First change after SC7 (BSP 0114): source timing = what the
++		 * hardware holds after the warm boot, as stock does.
++		 */
++		tegra210_emc_snapshot_hw_timing(emc, emc->last);
++		emc->last = &emc->hw_last;
++		emc->resync_pending = false;
++		emc->resync_count++;
++	}
+ 	tegra210_emc_set_clock(emc, config->value);
+ 	emc->clkchange_time = ktime_get();
+ 	emc->last = timing;
+@@ -1965,6 +2054,41 @@ static int tegra210_emc_debug_available_rates_show(struct seq_file *s,
+ }
+ DEFINE_SHOW_ATTRIBUTE(tegra210_emc_debug_available_rates);
+ 
++/* BSP 0114: driver-side EMC/DRAM state for SC7 discrimination. */
++static int tegra210_emc_debug_sc7_state_show(struct seq_file *s, void *data)
++{
++	struct tegra210_emc *emc = s->private;
++	unsigned long flags;
++	unsigned long count;
++	unsigned int resyncs, rate, index = UINT_MAX;
++	bool fsp, pending, hw;
++
++	spin_lock_irqsave(&emc->lock, flags);
++	fsp = emc->fsp_for_next_freq;
++	count = emc->clkchange_count;
++	pending = emc->resync_pending;
++	resyncs = emc->resync_count;
++	hw = emc->last == &emc->hw_last;
++	rate = emc->last ? emc->last->rate : 0;
++	if (emc->last && !hw)
++		index = emc->last - emc->timings;
++	spin_unlock_irqrestore(&emc->lock, flags);
++
++	seq_printf(s, "fsp_for_next_freq %u\n", fsp);
++	seq_printf(s, "assumed_fsp_op %u\n", fsp ? 1 : 0);
++	seq_printf(s, "clkchange_count %lu\n", count);
++	seq_printf(s, "last_rate_khz %u\n", rate);
++	seq_printf(s, "last_index %d\n", index == UINT_MAX ? -1 : (int)index);
++	seq_printf(s, "last_is_hw_snapshot %u\n", hw);
++	seq_printf(s, "resync_pending %u\n", pending);
++	seq_printf(s, "resync_count %u\n", resyncs);
++	seq_printf(s, "periodic_training_active %u\n",
++		   emc->last ? emc->last->periodic_training : 0);
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(tegra210_emc_debug_sc7_state);
++
+ static int tegra210_emc_debug_min_rate_get(void *data, u64 *rate)
+ {
+ 	struct tegra210_emc *emc = data;
+@@ -2145,6 +2269,8 @@ static void tegra210_emc_debugfs_init(struct tegra210_emc *emc)
+ 			    &tegra210_emc_debug_iso_rate_fops);
+ 	debugfs_create_file("max_rate_applied", 0444, emc->debugfs.root, emc,
+ 			    &tegra210_emc_debug_max_rate_applied_fops);
++	debugfs_create_file("sc7_state", 0444, emc->debugfs.root, emc,
++			    &tegra210_emc_debug_sc7_state_fops);
+ 
+ 	/*
+ 	 * The tables in use, byte for byte, so their hashes can be checked
+@@ -2567,6 +2693,7 @@ static int __maybe_unused tegra210_emc_park(struct device *dev)
+ static int __maybe_unused tegra210_emc_unpark(struct device *dev)
+ {
+ 	struct tegra210_emc *emc = dev_get_drvdata(dev);
++	unsigned long flags;
+ 	int err;
+ 
+ 	err = tegra210_clk_emc_attach(emc->clk, &emc->provider);
+@@ -2575,6 +2702,14 @@ static int __maybe_unused tegra210_emc_unpark(struct device *dev)
+ 		return err;
+ 	}
+ 
++	/* BSP 0114: re-sync with the warm-boot hardware state first. */
++	spin_lock_irqsave(&emc->lock, flags);
++	emc->resync_pending = READ_ONCE(tegra210_emc_sc7_resync);
++	dev_info(dev, "SC7 resume: resync %s, fsp_for_next_freq %u, changes %lu\n",
++		 emc->resync_pending ? "pending" : "off",
++		 emc->fsp_for_next_freq, emc->clkchange_count);
++	spin_unlock_irqrestore(&emc->lock, flags);
++
+ 	clk_set_rate(emc->clk, emc->resume_rate);
+ 	/* Restore the floor lowered by suspend (no-op otherwise). */
+ 	clk_set_min_rate(emc->clk, emc->debugfs.min_rate);
+--- a/drivers/memory/tegra/tegra210-emc.h
++++ b/drivers/memory/tegra/tegra210-emc.h
+@@ -928,6 +928,20 @@ struct tegra210_emc {
+ 	/* PM phase that parked the EMC for SC7 (BSP 0112): 0 none, 1 normal, 2 late. */
+ 	unsigned int sc7_park_phase;
+ 
++	/*
++	 * Post-warm-boot re-sync (BSP 0114). fsp_for_next_freq was a function
++	 * static in the r21021 sequence; it lives here so it can be read.
++	 * clkchange_count counts sequence runs since boot (its parity is
++	 * the FSP the driver believes the DRAM operates in). hw_last is the
++	 * hardware snapshot used as the source timing of the first change
++	 * after resume, as stock's start_timing (tegra210_emc_timing_invalidate).
++	 */
++	bool fsp_for_next_freq;
++	unsigned long clkchange_count;
++	bool resync_pending;
++	unsigned int resync_count;
++	struct tegra210_emc_timing hw_last;
++
+ 	struct {
+ 		struct dentry *root;
+ 		unsigned long min_rate;

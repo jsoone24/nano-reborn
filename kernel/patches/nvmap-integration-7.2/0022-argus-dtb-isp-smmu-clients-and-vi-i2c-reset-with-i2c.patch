@@ -1,0 +1,66 @@
+arm64: dts: tegra210-p3450: Argus DTB ISP SMMU clients, VI I2C reset with I2C
+
+ISP: a submit with a multi-page buffer fails in the pin step with -EINVAL. The
+upstream ISP nodes have no iommus, so BSP 0086 cannot attach them to the
+tegra-drm shared domain (host1x_client_iommu_attach() -ENODEV, accepted), and
+the shim maps their dma-bufs with the DMA API on the bare device. host1x
+refuses a reloc whose buffer is more than one DMA chunk (-EINVAL), and a
+multi-page nvmap buffer is several physical chunks. R32 tegra210-soc-base.dtsi
+makes both ISPs SMMU clients (TEGRA_SWGROUP_ISP2, TEGRA_SWGROUP_ISP2B); do the
+same, so they share the tegra-drm domain like VIC and NVJPG and their buffers
+get one contiguous IOVA range.
+
+VI I2C reset: DT 0021 added the VI I2C reset (tegra_car 208) to pd_venc
+from the R32 power-domain list. The powergate then holds that reset
+(exclusive, released) and i2c-tegra's device_reset() on i2c@546c0000
+fails with -EBUSY: a WARN at reset/core.c on every acquire, and a second
+WARN from the missing T210 master reset fallback (i2c-tegra.c), at boot
+(ina3221, imx219 probe) and at each Argus stream-on/off. Drop it, as in
+the default DTB pd_venc: i2c-tegra resets its own controller.
+
+The default DTBs are not changed.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
+@@ -246,7 +246,13 @@
+ };
+ 
+ &pd_venc {
+-	/* R32 tegra210-soc-power-domain.dtsi venc: VI, CSI/CIL, VI I2C and ISPA */
++	/*
++	 * R32 tegra210-soc-power-domain.dtsi venc: VI, CSI/CIL, VI I2C and ISPA.
++	 * The VI I2C reset (208) stays with i2c@546c0000 as in the default
++	 * DTB: i2c-tegra resets its controller itself, and an exclusive reset
++	 * held by the powergate makes that device_reset() fail (-EBUSY) and
++	 * WARN (nvmap-integration DT 0022).
++	 */
+ 	clocks = <&tegra_car TEGRA210_CLK_ISPA>,
+ 		 <&tegra_car TEGRA210_CLK_VI>,
+ 		 <&tegra_car TEGRA210_CLK_CSI>,
+@@ -258,16 +264,24 @@
+ 		 <&mc TEGRA210_MC_RESET_VI>,
+ 		 <&tegra_car 23>,
+ 		 <&tegra_car 20>,
+-		 <&tegra_car 52>,
+-		 <&tegra_car 208>;
++		 <&tegra_car 52>;
+ };
+ 
++/*
++ * R32 tegra210-soc-base.dtsi: the ISPs are SMMU clients (swgroups ISP2 and
++ * ISP2B). With them, BSP 0086 attaches both to the tegra-drm shared domain
++ * and the nvhost shim maps their buffers contiguously; without them a
++ * multi-page dma-buf is several physical chunks and host1x refuses the
++ * reloc (-EINVAL) (nvmap-integration DT 0022).
++ */
+ &{/host1x@50000000/isp@54600000} {
+ 	power-domains = <&pd_venc>;
++	iommus = <&mc TEGRA_SWGROUP_ISP2>;
+ 	status = "okay";
+ };
+ 
+ &{/host1x@50000000/isp@54680000} {
+ 	power-domains = <&pd_ve2>;
++	iommus = <&mc TEGRA_SWGROUP_ISP2B>;
+ 	status = "okay";
+ };

@@ -1,0 +1,45 @@
+Build the plugin without wsl_utils.c and wsl_utils.h.
+
+They find out whether the plugin runs in the Windows Subsystem for Linux, for a PC graphics card. A Jetson never does.
+They are under NVIDIA's own licence, so a source archive cannot hold them.
+
+--- a/gst-v4l2/v4l2_calls.c
++++ b/gst-v4l2/v4l2_calls.c
+@@ -52,21 +52,10 @@
+ 
+ #include "gst/gst-i18n-plugin.h"
+ #include <ctype.h>
+-#include "wsl_utils.h"
+ 
+ GST_DEBUG_CATEGORY_EXTERN (v4l2_debug);
+ #define GST_CAT_DEFAULT v4l2_debug
+ 
+-#ifdef USE_V4L2_TARGET_NV
+-void __attribute__((constructor)) gstv4l2_constructor_init(void);
+-static bool is_wsl_system = 0;
+-
+-void __attribute__((constructor)) gstv4l2_constructor_init(void)
+-{
+-  is_wsl_system = is_running_in_WSL();
+-}
+-#endif
+-
+ /******************************************************
+  * gst_v4l2_get_capabilities():
+  *   get the device's capturing capabilities
+@@ -553,14 +542,7 @@
+   if (is_cuvid == TRUE) {
+     for (i = 0; i < 16; i++)
+     {
+-      if (is_wsl_system) {
+-        /* WSL system doesn't have /dev/nvidia0 node. Use /dev/null instead.
+-          We can use a dummy node since the ioctl calls we use are not true ioctls */
+-        GST_INFO_OBJECT(v4l2object->dbg_obj, "Running inside WSL");
+-        g_snprintf(buf, sizeof(buf), "/dev/null");
+-      } else {
+-        g_snprintf(buf, sizeof(buf), "/dev/nvidia%d", i);
+-      }
++      g_snprintf(buf, sizeof(buf), "/dev/nvidia%d", i);
+       v4l2object->video_fd =
+         open (buf, O_RDWR /* | O_NONBLOCK */ );
+       if (v4l2object->video_fd != -1)

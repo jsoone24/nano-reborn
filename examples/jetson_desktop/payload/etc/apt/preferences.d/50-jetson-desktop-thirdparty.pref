@@ -1,0 +1,45 @@
+# Nano Reborn: each third-party repository may provide only its own application; everything else
+# comes from Ubuntu.  The 1001 priority keeps the deb above Ubuntu's snap transitional package of the same
+# name (higher epoch), so "apt upgrade" never swaps a browser or Thunderbird for a snap.
+
+Explanation: Firefox from Mozilla
+Package: firefox firefox-l10n-*
+Pin: origin packages.mozilla.org
+Pin-Priority: 1001
+
+Explanation: nothing else from Mozilla
+Package: *
+Pin: origin packages.mozilla.org
+Pin-Priority: -1
+
+Explanation: Thunderbird from the Mozilla Team PPA
+Package: thunderbird thunderbird-gnome-support thunderbird-locale-*
+Pin: release o=LP-PPA-mozillateam
+Pin-Priority: 1001
+
+Explanation: nothing else from the Mozilla Team PPA (it also carries Firefox ESR)
+Package: *
+Pin: release o=LP-PPA-mozillateam
+Pin-Priority: -1
+
+Explanation: Chromium from the xtradeb applications PPA
+Package: chromium chromium-common chromium-sandbox chromium-l10n
+Pin: release o=LP-PPA-xtradeb-apps
+Pin-Priority: 1001
+
+Explanation: nothing else from xtradeb (it carries many other applications)
+Package: *
+Pin: release o=LP-PPA-xtradeb-apps
+Pin-Priority: -1
+
+Explanation: never Ubuntu's snap wrappers of these apps.  They must be blocked by origin as well: before the
+Explanation: system "apt update" has fetched the third-party lists (or when a third-party repository is
+Explanation: unreachable) the installed debs only have priority 100, and the wrappers' higher epoch would win.
+Package: firefox firefox-locale-* thunderbird thunderbird-locale-* thunderbird-gnome-support chromium-browser chromium-browser-l10n chromium-codecs-ffmpeg*
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+Explanation: no snapd (the editions do not use snaps; Ubuntu's firefox/thunderbird/chromium-browser are snap wrappers)
+Package: snapd
+Pin: release *
+Pin-Priority: -1

@@ -1,0 +1,11 @@
+--- a/include/config.h
++++ b/include/config.h
+@@ -124,7 +124,7 @@
+ #ifdef LIBV4L2_PLUGIN_DIR_PATH_X86
+ #define LIBV4L2_PLUGIN_DIR "/usr/lib/x86_64-linux-gnu/libv4l/plugins"
+ #else
+-#define LIBV4L2_PLUGIN_DIR "/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv"
++#define LIBV4L2_PLUGIN_DIR "/opt/nvidia-gfx-r32/current/v4lnv"
+ #endif
+ /* libv4l2 private lib directory */
+ #define LIBV4L2_PRIV_DIR "/usr/local/lib/libv4l"

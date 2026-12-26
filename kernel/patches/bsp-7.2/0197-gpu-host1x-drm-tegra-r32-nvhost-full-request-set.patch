@@ -1,0 +1,310 @@
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -175,6 +175,15 @@ struct nvhost_ctrl_poll_fd_create_args {
+ #define NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME	_IOWR(NVHOST_IOCTL_MAGIC, 13, struct nvhost_ctrl_sync_fence_name_args)
+ #define NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS	_IOWR(NVHOST_IOCTL_MAGIC, 14, struct nvhost_ctrl_get_characteristics)
+ #define NVHOST_IOCTL_CTRL_POLL_FD_CREATE	_IOR(NVHOST_IOCTL_MAGIC, 16, struct nvhost_ctrl_poll_fd_create_args)
++/* BSP 0197: arm the event of a POLL_FD_CREATE file for one syncpoint value. */
++struct nvhost_ctrl_poll_fd_trigger_event_args {
++	__s32 fd;
++	__u32 id;
++	__u32 thresh;
++	__u32 padding;
++};
++
++#define NVHOST_IOCTL_CTRL_POLL_FD_TRIGGER_EVENT	_IOW(NVHOST_IOCTL_MAGIC, 17, struct nvhost_ctrl_poll_fd_trigger_event_args)
+ #define NVHOST_IOCTL_CTRL_LAST			31
+ 
+ /* R32 ctrl ioctls used by the camera userspace (BSP 0085). */
+@@ -280,6 +289,7 @@ static_assert(SYNC_IOC_MERGE == 0xc0283e01);
+ /* ioctl numbers of L4T R32.7.6 include/uapi/linux/nvhost_ioctl.h. */
+ static_assert(NVHOST_IOCTL_CTRL_GET_VERSION == 0x80044807);
+ static_assert(NVHOST_IOCTL_CTRL_POLL_FD_CREATE == 0x80084810);
++static_assert(NVHOST_IOCTL_CTRL_POLL_FD_TRIGGER_EVENT == 0x40104811);
+ static_assert(NVHOST_IOCTL_CTRL_SYNCPT_WAITEX == 0xc0104806);
+ static_assert(NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS == 0xc010480e);
+ static_assert(NVHOST_IOCTL_CTRL_SYNCPT_WAITMEX == 0xc0204809);
+@@ -810,6 +820,7 @@ struct nvc_notifier {
+ 	void (*callback)(void *data, int nr_completed);
+ 	void *data;
+ 	bool cancelled;
++	bool always;	/* BSP 0197: call back when cancelled too */
+ };
+ 
+ static void nvc_notify_work(struct work_struct *work)
+@@ -819,7 +830,7 @@ static void nvc_notify_work(struct work_struct *work)
+ 	mutex_lock(&nvc_lock);
+ 	list_del(&n->node);
+ 	mutex_unlock(&nvc_lock);
+-	if (!n->cancelled)
++	if (!n->cancelled || n->always)
+ 		n->callback(n->data, 1);
+ 	dma_fence_put(n->fence);
+ 	/* L4T idles host1x when the action completes. */
+@@ -834,23 +845,16 @@ static void nvc_notify_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
+ 	queue_work(nvc_wq, &n->work);
+ }
+ 
+-int nvhost_intr_register_notifier(struct platform_device *pdev, u32 id, u32 thresh,
+-				  void (*callback)(void *, int), void *private_data)
++static int nvc_notifier_add(struct platform_device *pdev, struct host1x_syncpt *sp, u32 thresh,
++			    void (*callback)(void *, int), void *private_data, bool always)
+ {
+-	bool client_managed;
+-	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
+ 	struct nvc_notifier *n;
+ 	int err;
+ 
+-	if (!sp || !callback || !pdev) {
+-		err = -EINVAL;
+-		goto out;
+-	}
+ 	n = kzalloc(sizeof(*n), GFP_KERNEL);
+-	if (!n) {
+-		err = -ENOMEM;
+-		goto out;
+-	}
++	if (!n)
++		return -ENOMEM;
++	n->always = always;
+ 	n->callback = callback;
+ 	n->data = private_data;
+ 	n->host1x_pdev = pdev;
+@@ -859,14 +863,14 @@ int nvhost_intr_register_notifier(struct platform_device *pdev, u32 id, u32 thre
+ 	err = pm_runtime_resume_and_get(&pdev->dev);
+ 	if (err) {
+ 		kfree(n);
+-		goto out;
++		return err;
+ 	}
+ 	n->fence = host1x_fence_create(sp, thresh, false);	/* L4T notifiers have no timeout */
+ 	if (IS_ERR(n->fence)) {
+ 		err = PTR_ERR(n->fence);
+ 		pm_runtime_put(&pdev->dev);
+ 		kfree(n);
+-		goto out;
++		return err;
+ 	}
+ 	mutex_lock(&nvc_lock);
+ 	list_add(&n->node, &nvc_notifiers);
+@@ -883,7 +887,18 @@ int nvhost_intr_register_notifier(struct platform_device *pdev, u32 id, u32 thre
+ 		pm_runtime_put(&pdev->dev);
+ 		kfree(n);
+ 	}
+-out:
++	return err;
++}
++
++int nvhost_intr_register_notifier(struct platform_device *pdev, u32 id, u32 thresh,
++				  void (*callback)(void *, int), void *private_data)
++{
++	bool client_managed;
++	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
++	int err = -EINVAL;
++
++	if (sp && callback && pdev)
++		err = nvc_notifier_add(pdev, sp, thresh, callback, private_data, false);
+ 	if (sp)
+ 		host1x_syncpt_put(sp);
+ 	return err;
+@@ -1474,6 +1489,7 @@ enum nvc_ctrl_op {
+ 	NVC_CTRL_READ_MAX,
+ 	NVC_CTRL_INCR,
+ 	NVC_CTRL_WAIT,
++	NVC_CTRL_EVENT,
+ };
+ 
+ static const char *const nvc_ctrl_op_name[] = {
+@@ -1481,6 +1497,7 @@ static const char *const nvc_ctrl_op_name[] = {
+ 	[NVC_CTRL_READ_MAX] = "read_max",
+ 	[NVC_CTRL_INCR] = "incr",
+ 	[NVC_CTRL_WAIT] = "wait",
++	[NVC_CTRL_EVENT] = "event",
+ };
+ 
+ struct nvc_ctrl_pt {
+@@ -1615,16 +1632,113 @@ static int nvc_ctrl_incr(struct platform_device *host1x_pdev, u32 id)
+ 	return 0;
+ }
+ 
++/*
++ * BSP 0197: R32 host1x.c nvhost_event_poll(): a POLL_FD_CREATE file is
++ * readable once after each POLL_FD_TRIGGER_EVENT whose syncpoint value was
++ * reached. The file and every pending event hold a reference on the record.
++ * An event that the teardown of host1x cancels is posted too.
++ *
++ * R32 sets no limit on pending events. Each one keeps memory and a host1x
++ * power reference, so a file may have NVC_EVENT_MAX_PENDING of them (then
++ * -EBUSY), and closing the file cancels those that are left.
++ */
++#define NVC_EVENT_MAX_PENDING	64
++
++struct nvc_event {
++	struct kref ref;
++	atomic_t pending;
++	spinlock_t lock;
++	wait_queue_head_t wq;
++	bool posted;
++};
++
++static void nvc_event_free(struct kref *ref)
++{
++	kfree(container_of(ref, struct nvc_event, ref));
++}
++
+ static __poll_t nvc_event_poll(struct file *filp, poll_table *wait)
+ {
+-	return 0;	/* POLL_FD_TRIGGER_EVENT is refused, so nothing is posted */
++	struct nvc_event *ev = filp->private_data;
++	__poll_t mask = 0;
++
++	poll_wait(filp, &ev->wq, wait);
++	spin_lock(&ev->lock);
++	if (ev->posted) {
++		mask = EPOLLPRI | EPOLLIN;
++		ev->posted = false;
++	}
++	spin_unlock(&ev->lock);
++	return mask;
++}
++
++static int nvc_event_release(struct inode *inode, struct file *filp)
++{
++	struct nvc_event *ev = filp->private_data;
++	struct nvc_notifier *n;
++
++	/* No trigger can run now: it holds a reference on the file. */
++	mutex_lock(&nvc_lock);
++	list_for_each_entry(n, &nvc_notifiers, node)
++		if (n->always && n->data == ev && !dma_fence_is_signaled(n->fence))
++			host1x_fence_cancel(n->fence);
++	mutex_unlock(&nvc_lock);
++	kref_put(&ev->ref, nvc_event_free);
++	return 0;
+ }
+ 
+ static const struct file_operations nvc_event_fops = {
+ 	.owner = THIS_MODULE,
+ 	.poll = nvc_event_poll,
++	.release = nvc_event_release,
+ };
+ 
++/* Notifier callback, from the nvhost-compat workqueue. */
++static void nvc_event_post(void *data, int nr_completed)
++{
++	struct nvc_event *ev = data;
++
++	spin_lock(&ev->lock);
++	ev->posted = true;
++	spin_unlock(&ev->lock);
++	wake_up_interruptible(&ev->wq);
++	atomic_dec(&ev->pending);
++	kref_put(&ev->ref, nvc_event_free);
++}
++
++static int nvc_ctrl_event_trigger(struct platform_device *host1x_pdev,
++				  const struct nvhost_ctrl_poll_fd_trigger_event_args *args)
++{
++	struct file *file = fget(args->fd);
++	struct nvc_event *ev;
++	struct nvc_ctrl_pt pt;
++	int err = -EINVAL;
++
++	if (!file)
++		return -EINVAL;
++	if (file->f_op != &nvc_event_fops)
++		goto out;
++	err = nvc_ctrl_pt_get(host1x_pdev, NVC_CTRL_EVENT, args->id,
++			      READ_ONCE(nvc_ctrl_r32_points), &pt);
++	if (err)
++		goto out;
++	ev = file->private_data;
++	if (atomic_inc_return(&ev->pending) > NVC_EVENT_MAX_PENDING) {
++		err = -EBUSY;
++	} else {
++		kref_get(&ev->ref);
++		err = nvc_notifier_add(host1x_pdev, pt.sp, args->thresh, nvc_event_post, ev, true);
++		if (err)
++			kref_put(&ev->ref, nvc_event_free);
++	}
++	if (err)
++		atomic_dec(&ev->pending);
++	nvc_ctrl_pt_put(&pt);
++out:
++	fput(file);
++	return err;
++}
++
+ static bool nvc_fence_trace;
+ module_param_named(sync_fence_trace, nvc_fence_trace, bool, 0644);
+ MODULE_PARM_DESC(sync_fence_trace, "log every nvhost-ctrl sync_fence_create request and result");
+@@ -1769,20 +1883,32 @@ static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_
+ 	}
+ 	case NVHOST_IOCTL_CTRL_POLL_FD_CREATE: {
+ 		struct nvhost_ctrl_poll_fd_create_args *args = buf;
++		struct nvc_event *ev;
+ 		struct file *file;
+ 		int fd = get_unused_fd_flags(O_RDWR);
+ 
+ 		if (fd < 0)
+ 			return fd;
+-		file = anon_inode_getfile("nvhost-event-poll-fd", &nvc_event_fops, NULL, O_RDWR);
++		ev = kzalloc(sizeof(*ev), GFP_KERNEL);
++		if (!ev) {
++			put_unused_fd(fd);
++			return -ENOMEM;
++		}
++		kref_init(&ev->ref);
++		spin_lock_init(&ev->lock);
++		init_waitqueue_head(&ev->wq);
++		file = anon_inode_getfile("nvhost-event-poll-fd", &nvc_event_fops, ev, O_RDWR);
+ 		if (IS_ERR(file)) {
+ 			put_unused_fd(fd);
++			kfree(ev);
+ 			return PTR_ERR(file);
+ 		}
+ 		fd_install(fd, file);
+ 		args->fd = fd;
+ 		return 0;
+ 	}
++	case NVHOST_IOCTL_CTRL_POLL_FD_TRIGGER_EVENT:
++		return nvc_ctrl_event_trigger(host1x_pdev, buf);
+ 	case NVHOST_IOCTL_CTRL_SYNCPT_READ: {
+ 		struct nvhost_ctrl_syncpt_read_args *args = buf;
+ 
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -1501,7 +1501,15 @@ static long nvhost_chan_dispatch(struct nvhost_chan_fd *cfd, unsigned int cmd, v
+ {
+ 	long err;
+ 
+-	if (cfd->dev->r32_moduleid) {
++	/*
++	 * BSP 0197: R32 bus_client.c nvhost_channelctl() has one set of
++	 * requests for every channel. Only the 32-bit submit of an engine
++	 * channel has its own case below (nvhost_submit32_all). The raw
++	 * register request (MODULE_REGRDWR) still answers -EINVAL on VIC,
++	 * NVENC, NVDEC and NVJPG: only VI and ISP register an aperture
++	 * (desc->regs).
++	 */
++	if (cfd->dev->r32_moduleid || cmd != NVHOST32_IOCTL_CHANNEL_SUBMIT) {
+ 		err = nvhost_chan_dispatch_camera(cfd, cmd, buf);
+ 		if (err != -ENOTTY)
+ 			return err;
+@@ -1755,6 +1763,16 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ 	dev->r32_moduleid = desc->r32_moduleid;
+ 	memcpy(dev->modmutexes, desc->modmutexes, sizeof(dev->modmutexes));
+ 	dev->num_modmutexes = desc->num_modmutexes;
++	if (!dev->num_modmutexes) {
++		/* BSP 0197: R32 t210.c .modulemutexes (nvhost.h NVMODMUTEX_*) */
++		u32 mutex = desc->engine_class == HOST1X_CLASS_VIC ? 10 :
++			    desc->engine_class == HOST1X_CLASS_NVENC ? 5 :
++			    desc->engine_class == HOST1X_CLASS_NVDEC ? 4 :
++			    desc->engine_class == HOST1X_CLASS_NVJPG ? 3 : 0;
++
++		dev->modmutexes[0] = mutex;
++		dev->num_modmutexes = mutex != 0;
++	}
+ 	dev->keepalive = desc->keepalive;
+ 	dev->power_get = desc->power_get;
+ 	dev->power_put = desc->power_put;

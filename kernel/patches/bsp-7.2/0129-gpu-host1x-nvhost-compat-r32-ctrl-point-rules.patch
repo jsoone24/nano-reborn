@@ -1,0 +1,298 @@
+gpu: host1x: nvhost-compat: R32 nvhost-ctrl point rules for READ, READ_MAX, INCR and the waits
+
+0128 makes SYNC_FENCE_CREATE accept every syncpoint id R32 accepts, but the
+other nvhost-ctrl point requests still resolved only through the compat
+registry (nvc_syncpt_get()): id 0 and any syncpoint not allocated through this
+module (tegra-video, tegra-drm, or a point another fd released) were refused
+with EINVAL by SYNCPT_WAIT/WAITEX/WAITMEX, INCR and READ_MAX, and READ reached
+them only through its own fallback (BSP 0017). A fence created over such a
+point by 0128 could then be waited on through the fence fd but not through
+ctrl WAITEX.
+
+R32 (host1x.c ctrl handlers, nvhost_syncpt.c) accepts:
+ - READ, READ_MAX: nvhost_syncpt_is_valid_hw_pt(), any id below the hardware
+   count, id 0 included, allocated or not.
+ - WAIT/WAITEX/WAITMEX: the same, and nvhost_syncpt_wait_timeout() refuses id
+   0.
+ - INCR: nvhost_get_syncpt_owner(), pts_base (0 on T210) to pts_limit;
+   nvhost_syncpt_incr() moves max for a client-managed point, refuses to
+   increment a host-managed point at min == max ("beyond max"), and the
+   ioctl returns 0 for every valid id, incremented or not.
+Every invalid id is EINVAL.
+
+With nvhost_compat.ctrl_r32_points=Y (module nvhost-compat, 0644,
+default Y) a ctrl point resolves to the registry syncpoint (its own
+reference and expiry mode), else to any allocated host1x syncpoint with a
+reference (host1x_syncpt_get_by_id(); id 0 is host1x's reserved-nop),
+else to the unallocated hardware syncpoint without one (the array lives as
+long as the bound host1x device). Outside the registry the host1x
+client-managed flag selects the expiry, which syncpt_release() resets to
+the R32 free state (host managed, max = value), so the waits keep R32's
+nvhost_syncpt_is_expired() cases through the host1x fence wait. Ids at or
+above 192, and id 0 for the waits, are EINVAL. INCR follows R32: client
+managed moves max, host1x syncpt_cpu_incr() refuses the min == max host
+managed case like R32, and the result is 0 for every valid id; host1x is
+runtime-resumed around it like R32's nvhost_module_busy(). INCR on a point
+outside the registry is kept and logged (rate limited).
+
+This also changes INCR on a host-managed registry point: 0085 moved max
+before incrementing ("a host-managed point also moves max"), which is the
+reverse of R32.
+
+ctrl_r32_points=N restores the previous rules exactly (registry only, READ
+fallback of BSP 0017, 0085 INCR) for attribution. Each refused point logs one
+rate-limited line "nvhost-ctrl: <op> id <id> refused <err>
+(ctrl_r32_points=<0|1>)". Read-only counters ctrl_foreign_points and
+ctrl_refused_points count points resolved outside the registry and refusals.
+
+The exported nvhost_syncpt_*_ext helpers used by the channel shims keep
+the registry-only rules.
+
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -73,6 +73,8 @@
+ #include <linux/wait.h>
+ #include <linux/workqueue.h>
+ 
++#include "syncpt.h"
++
+ /* ---- R32 UAPI subset (include/uapi/linux/nvhost_ioctl.h, staging sync.h) */
+ 
+ #define NVHOST_NO_TIMEOUT		(-1)
+@@ -1292,45 +1294,172 @@ static void nvc_exit(void)
+ 	mutex_unlock(&nvc_lock);
+ }
+ 
++/*
++ * nvhost-ctrl point rules. With ctrl_r32_points (default) a point is any
++ * hardware syncpoint id R32 accepts (host1x.c ctrl handlers):
++ * nvhost_syncpt_is_valid_hw_pt() for READ, READ_MAX and the waits, plus the
++ * "!id" refusal of nvhost_syncpt_wait_timeout() for the waits, and
++ * nvhost_get_syncpt_owner() (pts_base 0 .. pts_limit on T210) for INCR. Invalid
++ * ids give -EINVAL as in R32. A registry point keeps its own reference and
++ * flag; any other id takes a reference when it is allocated
++ * (host1x_syncpt_get_by_id) and is otherwise used without one (the syncpoint
++ * array lives as long as the bound host1x device), with the host1x
++ * client-managed flag, which syncpt_release() resets to the R32 free state
++ * (host managed, max = value). Off (N) restores the registry-only rules: id 0
++ * and points outside the registry are refused, except the READ fallback.
++ */
++static bool nvc_ctrl_r32_points = true;
++module_param_named(ctrl_r32_points, nvc_ctrl_r32_points, bool, 0644);
++MODULE_PARM_DESC(ctrl_r32_points, "nvhost-ctrl READ/READ_MAX/INCR/WAIT accept every R32-valid hardware syncpoint id (N: registry-only rules)");
++
++static atomic_t nvc_ctrl_foreign = ATOMIC_INIT(0);
++module_param_named(ctrl_foreign_points, nvc_ctrl_foreign.counter, int, 0444);
++static atomic_t nvc_ctrl_refused = ATOMIC_INIT(0);
++module_param_named(ctrl_refused_points, nvc_ctrl_refused.counter, int, 0444);
++
++enum nvc_ctrl_op {
++	NVC_CTRL_READ,
++	NVC_CTRL_READ_MAX,
++	NVC_CTRL_INCR,
++	NVC_CTRL_WAIT,
++};
++
++static const char *const nvc_ctrl_op_name[] = {
++	[NVC_CTRL_READ] = "read",
++	[NVC_CTRL_READ_MAX] = "read_max",
++	[NVC_CTRL_INCR] = "incr",
++	[NVC_CTRL_WAIT] = "wait",
++};
++
++struct nvc_ctrl_pt {
++	struct host1x_syncpt *sp;
++	bool sp_ref;
++	bool client_managed;
++	bool foreign;	/* not in the nvhost-compat registry */
++};
++
++/* One rate-limited line per refused nvhost-ctrl point. */
++static void nvc_ctrl_refuse(enum nvc_ctrl_op op, u32 id, int err, bool r32)
++{
++	atomic_inc(&nvc_ctrl_refused);
++	pr_warn_ratelimited("nvhost-ctrl: %s id %u refused %d (ctrl_r32_points=%d)\n",
++			    nvc_ctrl_op_name[op], id, err, r32);
++}
++
++static int nvc_ctrl_pt_get(struct platform_device *host1x_pdev, enum nvc_ctrl_op op,
++			   u32 id, bool r32, struct nvc_ctrl_pt *pt)
++{
++	struct host1x *host = nvc_host(host1x_pdev);
++	struct host1x_syncpt *sp;
++
++	*pt = (struct nvc_ctrl_pt){ };
++	if (!host || id >= NVHOST_COMPAT_SYNCPTS)
++		goto refuse;
++	pt->sp = nvc_syncpt_get(id, &pt->client_managed);	/* refuses id 0 */
++	if (pt->sp) {
++		pt->sp_ref = true;
++		return 0;
++	}
++	if (r32 ? (op == NVC_CTRL_WAIT && !id) : op != NVC_CTRL_READ)
++		goto refuse;
++	sp = r32 ? host1x_syncpt_get_by_id(host, id) : NULL;
++	pt->sp_ref = !!sp;
++	if (!sp)
++		sp = host1x_syncpt_get_by_id_noref(host, id);
++	if (!sp)
++		goto refuse;
++	pt->sp = sp;
++	pt->client_managed = host1x_syncpt_client_managed(sp);
++	pt->foreign = true;
++	atomic_inc(&nvc_ctrl_foreign);
++	return 0;
++refuse:
++	nvc_ctrl_refuse(op, id, -EINVAL, r32);
++	return -EINVAL;
++}
++
++static void nvc_ctrl_pt_put(struct nvc_ctrl_pt *pt)
++{
++	if (pt->sp_ref)
++		host1x_syncpt_put(pt->sp);
++}
++
+ static int nvc_ctrl_wait(struct platform_device *host1x_pdev, u32 id, u32 thresh,
+ 			 s32 timeout_ms, u32 *value, struct timespec64 *ts)
+ {
+-	bool client_managed = false;
+-	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
++	struct nvc_ctrl_pt pt;
+ 	int err;
+ 
+ 	*value = 0;
+-	if (!sp)
+-		return -EINVAL;
+-	err = nvc_wait_sp(host1x_pdev, sp, client_managed, thresh,
++	err = nvc_ctrl_pt_get(host1x_pdev, NVC_CTRL_WAIT, id,
++			      READ_ONCE(nvc_ctrl_r32_points), &pt);
++	if (err)
++		return err;
++	err = nvc_wait_sp(host1x_pdev, pt.sp, pt.client_managed, thresh,
+ 			  timeout_ms == NVHOST_NO_TIMEOUT ? MAX_SCHEDULE_TIMEOUT :
+ 			  (long)msecs_to_jiffies((u32)timeout_ms), value);
+ 	if (!err && ts)
+ 		ktime_get_ts64(ts);
+-	host1x_syncpt_put(sp);
++	nvc_ctrl_pt_put(&pt);
+ 	return err;
+ }
+ 
+-static int nvc_ctrl_read(u32 id, bool max, u32 *value)
++/*
++ * READ reads the hardware value (id 0 included, as R32); READ_MAX the cached
++ * maximum.
++ */
++static int nvc_ctrl_read(struct platform_device *host1x_pdev, u32 id, bool max,
++			 u32 *value)
+ {
+-	struct host1x *host;
+-	struct host1x_syncpt *sp;
++	struct nvc_ctrl_pt pt;
++	int err;
+ 
+-	if (max)
+-		return NVC_WITH_SP(id, (*value = host1x_syncpt_read_max(sp), 0), -EINVAL);
+-	if (!NVC_WITH_SP(id, (*value = host1x_syncpt_read(sp), 0), -EINVAL))
+-		return 0;
+-	/*
+-	 * L4T nvhost_ioctl_ctrl_syncpt_read() reads any hardware syncpoint
+-	 * below the count, allocated or not, id 0 included, and returns
+-	 * its value (host1x.c). Read the hardware value here
+-	 * too; the host1x device is bound while /dev/nvhost-ctrl exists.
+-	 */
+-	host = nvc_host1x ? platform_get_drvdata(nvc_host1x) : NULL;
+-	sp = host ? host1x_syncpt_get_by_id_noref(host, id) : NULL;
+-	if (!sp)
+-		return -EINVAL;
+-	*value = host1x_syncpt_read(sp);
++	err = nvc_ctrl_pt_get(host1x_pdev, max ? NVC_CTRL_READ_MAX : NVC_CTRL_READ, id,
++			      READ_ONCE(nvc_ctrl_r32_points), &pt);
++	if (err)
++		return err;
++	*value = max ? host1x_syncpt_read_max(pt.sp) : host1x_syncpt_read(pt.sp);
++	nvc_ctrl_pt_put(&pt);
++	return 0;
++}
++
++/*
++ * R32 nvhost_ioctl_ctrl_syncpt_incr() -> nvhost_syncpt_incr(): a client-managed
++ * point also moves max; a host-managed point at min == max is not incremented
++ * ("beyond max", host1x syncpt_cpu_incr() refuses the same case), and the ioctl
++ * returns 0 for every valid id. The previous rule (N) moved max for
++ * host-managed points instead.
++ */
++static int nvc_ctrl_incr(struct platform_device *host1x_pdev, u32 id)
++{
++	bool r32 = READ_ONCE(nvc_ctrl_r32_points);
++	struct nvc_ctrl_pt pt;
++	int err;
++
++	err = nvc_ctrl_pt_get(host1x_pdev, NVC_CTRL_INCR, id, r32, &pt);
++	if (err)
++		return err;
++	if (!r32) {
++		if (!pt.client_managed)
++			host1x_syncpt_incr_max(pt.sp, 1);
++		err = host1x_syncpt_incr(pt.sp);
++		nvc_ctrl_pt_put(&pt);
++		return err;
++	}
++	if (pt.foreign)
++		pr_info_ratelimited("nvhost-ctrl: incr id %u outside the nvhost-compat registry (%s, %s)\n",
++				    id, pt.sp_ref ? "allocated" : "unallocated",
++				    pt.client_managed ? "client managed" : "host managed");
++	err = pm_runtime_resume_and_get(&host1x_pdev->dev);
++	if (!err) {
++		if (pt.client_managed)
++			host1x_syncpt_incr_max(pt.sp, 1);
++		err = host1x_syncpt_incr(pt.sp);
++		pm_runtime_put(&host1x_pdev->dev);
++	}
++	if (err)
++		nvc_ctrl_refuse(NVC_CTRL_INCR, id, err, r32);
++	nvc_ctrl_pt_put(&pt);
+ 	return 0;
+ }
+ 
+@@ -1442,21 +1571,9 @@ static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_
+ 			      unsigned int cmd, void *buf)
+ {
+ 	switch (cmd) {
+-	case NVHOST_IOCTL_CTRL_SYNCPT_INCR: {
+-		struct nvhost_ctrl_syncpt_incr_args *args = buf;
+-		bool client_managed = false;
+-		struct host1x_syncpt *sp = nvc_syncpt_get(args->id, &client_managed);
+-		int err;
+-
+-		if (!sp)
+-			return -EINVAL;
+-		/* R32 nvhost_syncpt_incr(): a host-managed point also moves max. */
+-		if (!client_managed)
+-			host1x_syncpt_incr_max(sp, 1);
+-		err = host1x_syncpt_incr(sp);
+-		host1x_syncpt_put(sp);
+-		return err;
+-	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_INCR:
++		return nvc_ctrl_incr(host1x_pdev,
++				     ((struct nvhost_ctrl_syncpt_incr_args *)buf)->id);
+ 	case NVHOST_IOCTL_CTRL_MODULE_MUTEX:
+ 		return nvc_ctrl_module_mutex(filp, buf);
+ 	case NVHOST_IOCTL_CTRL_CHECK_MODULE_SUPPORT: {
+@@ -1517,12 +1634,12 @@ static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_
+ 	case NVHOST_IOCTL_CTRL_SYNCPT_READ: {
+ 		struct nvhost_ctrl_syncpt_read_args *args = buf;
+ 
+-		return nvc_ctrl_read(args->id, false, &args->value);
++		return nvc_ctrl_read(host1x_pdev, args->id, false, &args->value);
+ 	}
+ 	case NVHOST_IOCTL_CTRL_SYNCPT_READ_MAX: {
+ 		struct nvhost_ctrl_syncpt_read_args *args = buf;
+ 
+-		return nvc_ctrl_read(args->id, true, &args->value);
++		return nvc_ctrl_read(host1x_pdev, args->id, true, &args->value);
+ 	}
+ 	case NVHOST_IOCTL_CTRL_SYNCPT_WAIT:
+ 	case NVHOST_IOCTL_CTRL_SYNCPT_WAITEX: {

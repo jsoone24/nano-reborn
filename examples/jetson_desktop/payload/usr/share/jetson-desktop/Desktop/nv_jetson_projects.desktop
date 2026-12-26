@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NVIDIA Jetson Community Projects
+Comment=NVIDIA Jetson community projects
+Icon=/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg
+Exec=xdg-open https://developer.nvidia.com/embedded/community/jetson-projects
+Terminal=false
+StartupNotify=true
+Categories=Documentation;
+X-Nano-Reborn=jetson-desktop

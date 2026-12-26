@@ -1,0 +1,92 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -95,3 +95,89 @@
+ 		};
+ 	};
+ };
++
++/*
++ * Thermal/power-monitor parity with the stock Nano DT.
++ * - CPU passive throttling: cpufreq-dt (driven by the T210 DFLL through
++ *   tegra124-cpufreq) becomes a cooling device and cpu-thermal gains a
++ *   passive trip. Stock uses 97 C with a 102 C critical; upstream p3450 keeps
++ *   its 96.5 C board critical, so the passive trip sits below it at 90 C.
++ * - PMIC-Die zone on the MAX77620 thermal alarm (stock: active trip at
++ *   120 C, no cooling map). Needs CONFIG_MAX77620_THERMAL.
++ * - INA3221 rail monitor at 0x40 on the VI I2C bus (stock i2c@546c0000:
++ *   POM_5V_GPU, POM_5V_IN, POM_5V_CPU, 5 mOhm shunts), upstream binding.
++ */
++#include <dt-bindings/thermal/thermal.h>
++
++&{/cpus/cpu@0} {
++	#cooling-cells = <2>;
++};
++
++&{/thermal-zones/cpu-thermal} {
++	trips {
++		cpu_passive_jnr: cpu-passive-jnr {
++			temperature = <90000>;
++			hysteresis = <2000>;
++			type = "passive";
++		};
++	};
++
++	cooling-maps {
++		map-cpufreq-jnr {
++			trip = <&cpu_passive_jnr>;
++			cooling-device = <&{/cpus/cpu@0} THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++		};
++	};
++};
++
++&pmic {
++	#thermal-sensor-cells = <0>;
++};
++
++/ {
++	thermal-zones {
++		pmic-die {
++			polling-delay = <0>;
++			polling-delay-passive = <0>;
++			thermal-sensors = <&pmic>;
++
++			trips {
++				pmic_die_hot: hot-die {
++					temperature = <120000>;
++					hysteresis = <0>;
++					type = "active";
++				};
++			};
++		};
++	};
++};
++
++&{/host1x@50000000/i2c@546c0000} {
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	power-sensor@40 {
++		compatible = "ti,ina3221";
++		reg = <0x40>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		input@0 {
++			reg = <0x0>;
++			label = "POM_5V_GPU";
++			shunt-resistor-micro-ohms = <5000>;
++		};
++
++		input@1 {
++			reg = <0x1>;
++			label = "POM_5V_IN";
++			shunt-resistor-micro-ohms = <5000>;
++		};
++
++		input@2 {
++			reg = <0x2>;
++			label = "POM_5V_CPU";
++			shunt-resistor-micro-ohms = <5000>;
++		};
++	};
++};

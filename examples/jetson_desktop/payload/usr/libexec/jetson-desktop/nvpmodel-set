@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: privileged helper behind the power-mode indicator (polkit action
+# org.nanoreborn.nvpmodel-set).  It only switches between the modes of the system configuration:
+# one mode ID and no option, so the passwordless polkit grant cannot be used to write other files as root.
+set -eu
+case "${1:-}" in
+    ''|*[!0-9]*) echo "usage: nvpmodel-set <mode id>" >&2; exit 2 ;;
+esac
+[ "$#" -eq 1 ] || { echo "usage: nvpmodel-set <mode id>" >&2; exit 2; }
+unset SYSFS_PATH NANO_REBORN_STATE_DIR NANO_REBORN_STOCK_STATUS     # test overrides of nvpmodel
+exec /usr/sbin/nvpmodel -m "$1"

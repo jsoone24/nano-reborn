@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Jetson Support Forums
+Comment=NVIDIA Jetson forums
+Icon=/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg
+Exec=xdg-open https://forums.developer.nvidia.com/c/robotics-edge-computing/jetson-systems/70
+Terminal=false
+StartupNotify=true
+Categories=Documentation;
+X-Nano-Reborn=jetson-desktop

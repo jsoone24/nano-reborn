@@ -1,0 +1,154 @@
+memory: tegra210-emc: park for SC7 in suspend_late like stock
+
+Stock R32.7.6 parks the EMC at 204 MHz for SC7 from suspend_late and
+restores it from resume_early (kernel-4.9 tegra210-emc.c:2489-2517,
+SET_LATE_SYSTEM_SLEEP_PM_OPS via emc_override_clk). Upstream 7.2.8 with
+BSP 0036/0067 parks at the same rate but in the normal suspend phase, so
+devices whose suspend_late/noirq run after it see the parked clock and
+resume_early/noirq of every device runs before the EMC is restored.
+Both kernels leave the warm-boot SDRAM parameters to the boot chain
+(neither writes PMC scratch SDRAM fields), so the park rate itself is
+not the difference; the phase is.
+
+Move the park/unpark to suspend_late/resume_early by default and keep the
+normal-phase park behind tegra210_emc.sc7_late_park=0 (0644) for A/B
+tests. Hibernation callbacks keep the normal phase. Each park and unpark
+logs the rate and phase so a serial capture shows the last EMC clock
+change before SC7 entry and the first after warm boot.
+
+This is stock parity; it is not evidence that the EMC phase causes any fault.
+
+--- a/drivers/memory/tegra/tegra210-emc-core.c
++++ b/drivers/memory/tegra/tegra210-emc-core.c
+@@ -2501,7 +2501,18 @@ static void tegra210_emc_remove(struct platform_device *pdev)
+ 	of_reserved_mem_device_release(emc->dev);
+ }
+ 
+-static int __maybe_unused tegra210_emc_suspend(struct device *dev)
++/*
++ * Stock R32.7.6 parks the EMC for SC7 from suspend_late and restores it from
++ * resume_early (tegra210-emc.c SET_LATE_SYSTEM_SLEEP_PM_OPS), so every other
++ * device's normal-phase suspend and resume runs at the full rate and the park
++ * is the last EMC clock change before SC7 entry. BSP 0112 matches that phase
++ * by default; sc7_late_park=0 restores the normal-phase park for A/B tests.
++ */
++static bool tegra210_emc_sc7_late_park = true;
++module_param_named(sc7_late_park, tegra210_emc_sc7_late_park, bool, 0644);
++MODULE_PARM_DESC(sc7_late_park, "park the EMC for SC7 in suspend_late like stock (default Y)");
++
++static int __maybe_unused tegra210_emc_park(struct device *dev)
+ {
+ 	struct tegra210_emc *emc = dev_get_drvdata(dev);
+ 	int err;
+@@ -2553,7 +2564,7 @@ static int __maybe_unused tegra210_emc_suspend(struct device *dev)
+ 	return 0;
+ }
+ 
+-static int __maybe_unused tegra210_emc_resume(struct device *dev)
++static int __maybe_unused tegra210_emc_unpark(struct device *dev)
+ {
+ 	struct tegra210_emc *emc = dev_get_drvdata(dev);
+ 	int err;
+@@ -2580,8 +2591,90 @@ static int __maybe_unused tegra210_emc_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++static int __maybe_unused tegra210_emc_park_phase(struct device *dev, unsigned int phase)
++{
++	struct tegra210_emc *emc = dev_get_drvdata(dev);
++	int err;
++
++	err = tegra210_emc_park(dev);
++	if (err < 0)
++		return err;
++
++	emc->sc7_park_phase = phase;
++	dev_info(dev, "SC7 park at %lu Hz in %s phase (resume rate %lu Hz)\n",
++		 clk_get_rate(emc->clk), phase == 2 ? "late" : "normal",
++		 emc->resume_rate);
++
++	return 0;
++}
++
++static int __maybe_unused tegra210_emc_unpark_phase(struct device *dev, unsigned int phase)
++{
++	struct tegra210_emc *emc = dev_get_drvdata(dev);
++	int err;
++
++	if (emc->sc7_park_phase != phase)
++		return 0;
++
++	err = tegra210_emc_unpark(dev);
++	if (err < 0)
++		return err;
++
++	emc->sc7_park_phase = 0;
++	dev_info(dev, "SC7 unpark in %s phase at %lu Hz\n",
++		 phase == 2 ? "early" : "normal", clk_get_rate(emc->clk));
++
++	return 0;
++}
++
++static int __maybe_unused tegra210_emc_suspend(struct device *dev)
++{
++	if (READ_ONCE(tegra210_emc_sc7_late_park))
++		return 0;
++
++	return tegra210_emc_park_phase(dev, 1);
++}
++
++static int __maybe_unused tegra210_emc_resume(struct device *dev)
++{
++	return tegra210_emc_unpark_phase(dev, 1);
++}
++
++static int __maybe_unused tegra210_emc_suspend_late(struct device *dev)
++{
++	if (!READ_ONCE(tegra210_emc_sc7_late_park))
++		return 0;
++
++	return tegra210_emc_park_phase(dev, 2);
++}
++
++static int __maybe_unused tegra210_emc_resume_early(struct device *dev)
++{
++	return tegra210_emc_unpark_phase(dev, 2);
++}
++
++/* Hibernation keeps the normal-phase park; only system sleep moves (0112). */
++static int __maybe_unused tegra210_emc_freeze(struct device *dev)
++{
++	return tegra210_emc_park_phase(dev, 1);
++}
++
++static int __maybe_unused tegra210_emc_thaw(struct device *dev)
++{
++	return tegra210_emc_unpark_phase(dev, 1);
++}
++
+ static const struct dev_pm_ops tegra210_emc_pm_ops = {
+-	SET_SYSTEM_SLEEP_PM_OPS(tegra210_emc_suspend, tegra210_emc_resume)
++#ifdef CONFIG_PM_SLEEP
++	.suspend = tegra210_emc_suspend,
++	.resume = tegra210_emc_resume,
++	.suspend_late = tegra210_emc_suspend_late,
++	.resume_early = tegra210_emc_resume_early,
++	.freeze = tegra210_emc_freeze,
++	.thaw = tegra210_emc_thaw,
++	.poweroff = tegra210_emc_freeze,
++	.restore = tegra210_emc_thaw,
++#endif
+ };
+ 
+ static const struct of_device_id tegra210_emc_of_match[] = {
+--- a/drivers/memory/tegra/tegra210-emc.h
++++ b/drivers/memory/tegra/tegra210-emc.h
+@@ -925,6 +925,8 @@ struct tegra210_emc {
+ 	int clkchange_delay;
+ 
+ 	unsigned long resume_rate;
++	/* PM phase that parked the EMC for SC7 (BSP 0112): 0 none, 1 normal, 2 late. */
++	unsigned int sc7_park_phase;
+ 
+ 	struct {
+ 		struct dentry *root;

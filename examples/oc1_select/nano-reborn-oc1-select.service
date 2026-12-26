@@ -1,0 +1,25 @@
+[Unit]
+Description=Nano Reborn: device tree with or without over-current alarm 1 for the next start
+Documentation=file:///usr/share/doc/nano-reborn/L4T-README/README-nano-reborn.txt
+After=local-fs.target systemd-udev-trigger.service
+ConditionFirmware=device-tree-compatible(nvidia,p3450-0000)
+ConditionPathExists=/boot/extlinux/extlinux.conf
+ConditionPathExists=!/etc/nano-reborn/oc1-select.off
+
+[Service]
+Type=oneshot
+# one run for each start of the board, and no second one after an error
+RemainAfterExit=yes
+Restart=no
+ExecStart=/usr/bin/python3 -I /usr/lib/nano-reborn/oc1-select --wait 10
+TimeoutStartSec=120
+ProtectSystem=strict
+ReadWritePaths=/boot/extlinux
+StateDirectory=nano-reborn
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

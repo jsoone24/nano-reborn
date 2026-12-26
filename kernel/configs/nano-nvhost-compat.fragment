@@ -1,0 +1,2 @@
+# L4T R32 nvhost compatibility (registry, nvhost-ctrl, sync_fence) on host1x.
+CONFIG_TEGRA_NVHOST_COMPAT=m

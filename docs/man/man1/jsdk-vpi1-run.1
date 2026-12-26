@@ -1,0 +1,49 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JSDK\-VPI1\-RUN 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jsdk\-vpi1\-run \- run a program that uses VPI 1.2
+.SH SYNOPSIS
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-vpi1\-run
+.RB [ \-\-opencv ]
+.I program
+.RI [ argument ...]
+.SH DESCRIPTION
+VPI 1.2 is the version of JetPack 4.6.1 and later 4.6 releases; this system has 1.2.3. It needs the driver files of Jetson Linux R32.7.6, and the rest of the system uses those of R36.4.4. This program starts
+.I program
+in a clean environment with VPI 1.2, CUDA 10.2 and the R32 driver files.
+.PP
+The program is there after
+.BR "sudo nano\-reborn\-sdk install" .
+.SH OPTIONS
+.TP
+.B \-\-opencv
+Also offer the OpenCV 4 libraries of this system, for example for the VPI samples that read and write pictures. This option must come first.
+.SH ENVIRONMENT
+.TP
+.BI JSDK_VPI1_KEEP_ENV= NAME\fR[\fB,\fINAME\fR...]
+Pass these variables to the program, for example DISPLAY. Variables that change libraries (LD_, EGL_, GST_, PYTHON and others) are refused.
+.SH EXIT STATUS
+.TP
+.B 64
+No program was given.
+.TP
+.B 65
+A variable was refused.
+.TP
+.B 69
+Files are missing.
+.TP
+.B 127
+The program was not found.
+.PP
+Other values come from the program that it starts.
+.SH EXAMPLES
+.nf
+vpi1_install_samples.sh ~      # then build a sample, see the VPI documentation
+/opt/nano\-reborn/sdk\-kit/bin/jsdk\-vpi1\-run \-\-opencv ./vpi_sample_01_convolve_2d cuda photo.png
+.fi
+.SH SEE ALSO
+.BR nano\-reborn\-sdk (8)
+.PP
+VPI 1.2 documentation: https://docs.nvidia.com/vpi/1.2/index.html

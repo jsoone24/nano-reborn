@@ -1,0 +1,78 @@
+serial: 8250_tegra: service line-status interrupts that IIR does not report
+
+When the other end of the debug UART loses power, the port can raise
+interrupts with IIR = "no interrupt pending". serial8250_interrupt() then
+returns IRQ_NONE, and after 99,900 of 100,000 such interrupts the kernel
+disables the line (kernel/irq/spurious.c) and polls the console for the rest
+of the boot. 8250_port.c already notes for PORT_TEGRA that the hardware may
+raise the interrupt while IIR reads no-int (UART_BUG_NOMSR).
+
+Give 8250_tegra its own handle_irq: run the normal path, and when IIR
+reports nothing read LSR and MSR (both reads clear their sources) and
+service received data, breaks and framing/parity/overrun errors from a
+floating or grounded RX line. Only a pass that found such a source counts
+as handled, so a genuinely spurious interrupt still reaches the detector.
+A dyndbg line (file 8250_tegra.c) records IIR/LSR/MSR for attribution.
+
+The exact hardware source is not known.
+
+--- a/drivers/tty/serial/8250/8250_tegra.c
++++ b/drivers/tty/serial/8250/8250_tegra.c
+@@ -57,6 +57,44 @@ static void tegra_uart_handle_break(struct uart_port *p)
+ 	}
+ }
+ 
++/*
++ * The Tegra UART can hold its (level) interrupt asserted while IIR reads "no
++ * interrupt pending" (8250_port.c sets UART_BUG_NOMSR for PORT_TEGRA for the
++ * same reason).
++ *
++ * When IIR reports nothing, read LSR and MSR, which clears the line-status
++ * and modem-status sources, and service received data and line errors (a
++ * break or framing errors from a floating RX line). Only a pass that found
++ * such a source is reported as handled, so a genuinely spurious interrupt is
++ * still seen by the detector.
++ */
++static int tegra_uart_handle_irq(struct uart_port *p)
++{
++	struct uart_8250_port *up = up_to_u8250p(p);
++	unsigned int iir;
++	u16 lsr;
++	u8 msr;
++
++	iir = serial_port_in(p, UART_IIR);
++	if (serial8250_handle_irq(p, iir))
++		return 1;
++
++	guard(uart_port_lock_check_sysrq_irqsave)(p);
++
++	lsr = serial_lsr_in(up);
++	msr = serial_port_in(p, UART_MSR);
++
++	dev_dbg_ratelimited(p->dev, "IRQ with IIR %02x: LSR %02x MSR %02x\n",
++			    iir, lsr, msr);
++
++	if (lsr & (UART_LSR_DR | UART_LSR_BRK_ERROR_BITS)) {
++		serial8250_handle_irq_locked(p, UART_IIR_RLSI);
++		return 1;
++	}
++
++	return !!(msr & UART_MSR_ANY_DELTA);
++}
++
+ static int tegra_uart_probe(struct platform_device *pdev)
+ {
+ 	struct uart_8250_port port8250;
+@@ -78,6 +116,7 @@ static int tegra_uart_probe(struct platform_device *pdev)
+ 	port->type = PORT_TEGRA;
+ 	port->dev = &pdev->dev;
+ 	port->handle_break = tegra_uart_handle_break;
++	port->handle_irq = tegra_uart_handle_irq;
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	if (!res)
+@@ -209,3 +248,4 @@ module_platform_driver(tegra_uart_driver);
+ MODULE_AUTHOR("Jeff Brasen <jbrasen@nvidia.com>");
+ MODULE_DESCRIPTION("NVIDIA Tegra 8250 Driver");
+ MODULE_LICENSE("GPL v2");
++MODULE_IMPORT_NS("SERIAL_8250");

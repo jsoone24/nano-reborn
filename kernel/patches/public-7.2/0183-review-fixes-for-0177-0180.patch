@@ -1,0 +1,335 @@
+BSP 0183.
+
+0178:
+- host1x.timeout_ring showed the oldest records that fit one page and
+  dropped the newest once the ring was full; it now shows the newest that
+  fit, oldest first.
+- host1x.timeout_console=Y: one deferred KERN_ERR line at the start of each
+  recovery stage ("host1x <dev>: timeout recovery stage begin: channel C
+  syncpt S stage NAME (BSP 0178)"; snapshot, freeze, sync_queue,
+  engine_reset, cpu_incr or cancel, camera, resume, release), so a hang
+  inside a stage is attributable from the console or the pstore console
+  record. The duration lines after the recovery are unchanged.
+0179:
+- host1x.camera_max_rounds=1 is refused (-EINVAL): the count includes the
+  first timeout, so K means "abandon at the Kth consecutive timeout without
+  progress"; accepted values are 0 and 2..1000.
+- Abandon: the cancelled jobs' extra syncpoints are completed from the CPU
+  (their increments were reserved at submit); the abandoned job syncpoint
+  stays as it is and locked.
+0177:
+- The checks also run around a plain V4L2 (non-bypass) capture
+  (tegra_argus_raw_check() from vi.c): detection is counted and logged at
+  stream-on and stream-off, and with argus_wedge_repair=1 the stale state is
+  cleared; the raw stream-on is not refused early.
+0180:
+- Comment only: with two VIC channels the bit serializes DRM jobs among
+  themselves; cross-UAPI serialization needs vic_single_channel=Y.
+
+Defaults: unchanged.
+
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -947,11 +947,15 @@ static void vic_job_timeout_hooks(struct tegra_drm_client *client, struct host1x
+ 	/*
+ 	 * BSP 0180: tegra_drm.nvhost_vic_tail_wait bit 2: the R32 end-of-job
+ 	 * wait (BSP 0169 mode 2: host1x WAIT on the job syncpoint's end value,
+-	 * no work-done increment) for DRM UAPI v2 jobs too, so that the next
+-	 * job of either UAPI enters VIC only after this one completed. With
+-	 * one or two VIC channels (before the vic_single_channel return
+-	 * below). host1x emits the wait before Tegra186 only (channel_hw.c):
+-	 * refused elsewhere, the job is submitted without it.
++	 * no work-done increment) for DRM UAPI v2 jobs too. The wait holds
++	 * only the channel the job was submitted on: with vic_single_channel=Y
++	 * (default) that is the one VIC channel, so the next job of either
++	 * UAPI enters VIC only after this one completed; with two channels
++	 * (set before the vic_single_channel return below) it serializes DRM
++	 * jobs among themselves only, and an nvhost-vic job can still enter
++	 * VIC meanwhile (no MLOCK on T210). host1x emits the wait before
++	 * Tegra186 only (channel_hw.c): refused elsewhere, the job is
++	 * submitted without it. (Text corrected by BSP 0183.)
+ 	 */
+ 	if (tegra_nvhost_vic_tail_wait_drm()) {
+ 		if (vic->config->version == 0x21)
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -550,6 +550,10 @@ static void host1x_tring_add(struct host1x_cdma *cdma, u8 stage, u32 dur_us)
+ 	spin_unlock_irqrestore(&host1x_tring_lock, flags);
+ }
+ 
++#define HOST1X_TRING_FMT	"t_ns=%llu channel=%u syncpt=%u class=%#x stage=%s us=%u\n"
++#define HOST1X_TRING_ARGS(r)	(r)->t_ns, (r)->channel, (r)->syncpt, (r)->class, \
++	(r)->stage < HOST1X_TSTAGE_N ? host1x_tstage_names[(r)->stage] : "?", (r)->dur_us
++
+ static int host1x_tring_get(char *buf, const struct kernel_param *kp)
+ {
+ 	struct host1x_trec *recs;
+@@ -566,12 +570,21 @@ static int host1x_tring_get(char *buf, const struct kernel_param *kp)
+ 	for (i = 0; i < n; i++)
+ 		recs[i] = host1x_tring[(first + i) % HOST1X_TRING_N];
+ 	spin_unlock_irqrestore(&host1x_tring_lock, flags);
+-	for (i = 0; i < n && len < PAGE_SIZE - 80; i++)
+-		len += scnprintf(buf + len, PAGE_SIZE - len,
+-				 "t_ns=%llu channel=%u syncpt=%u class=%#x stage=%s us=%u\n",
+-				 recs[i].t_ns, recs[i].channel, recs[i].syncpt, recs[i].class,
+-				 recs[i].stage < HOST1X_TSTAGE_N ? host1x_tstage_names[recs[i].stage] : "?",
+-				 recs[i].dur_us);
++	/*
++	 * BSP 0183: one page holds fewer than 64 lines. Keep the newest: find
++	 * the first record from which everything up to the newest fits.
++	 */
++	for (first = n; first > 0; first--) {
++		int l = snprintf(NULL, 0, HOST1X_TRING_FMT, HOST1X_TRING_ARGS(&recs[first - 1]));
++
++		if (len + l >= PAGE_SIZE)
++			break;
++		len += l;
++	}
++	len = 0;
++	for (i = first; i < n; i++)
++		len += scnprintf(buf + len, PAGE_SIZE - len, HOST1X_TRING_FMT,
++				 HOST1X_TRING_ARGS(&recs[i]));
+ 	kfree(recs);
+ 	return len;
+ }
+@@ -580,7 +593,7 @@ static const struct kernel_param_ops host1x_tring_ops = {
+ 	.get = host1x_tring_get,
+ };
+ module_param_cb(timeout_ring, &host1x_tring_ops, NULL, 0444);
+-MODULE_PARM_DESC(timeout_ring, "The last timeout recovery stages, oldest first (BSP 0178)");
++MODULE_PARM_DESC(timeout_ring, "The newest timeout recovery stage records that fit one page, oldest first (BSP 0178)");
+ 
+ static u32 host1x_tstage_us(ktime_t from, ktime_t to)
+ {
+@@ -607,6 +620,24 @@ void host1x_tstage_begin(struct host1x_cdma *cdma, u32 syncpt, u32 class, ktime_
+ 				dev_name(host1x->dev), cdma_to_channel(cdma)->id, syncpt, class,
+ 				armed_ms);
+ 	host1x_tstage_mark(cdma, HOST1X_TSTAGE_BEGIN);
++	host1x_tstage_enter(cdma, "snapshot");
++}
++
++/*
++ * BSP 0183: with host1x.timeout_console, one deferred KERN_ERR line when a
++ * recovery stage starts (cdma lock held), so the last line on the console or in
++ * the pstore console record names the stage a silent hang happened in. The
++ * duration lines of the report need the recovery to finish.
++ */
++void host1x_tstage_enter(struct host1x_cdma *cdma, const char *stage)
++{
++	struct host1x_tstage_log *l = &cdma->tstage;
++	struct host1x *host1x = cdma_to_host1x(cdma);
++
++	if (!l->active || !READ_ONCE(host1x_timeout_console))
++		return;
++	printk_deferred(KERN_ERR "host1x %s: timeout recovery stage begin: channel %u syncpt %u stage %s (BSP 0178)\n",
++			dev_name(host1x->dev), cdma_to_channel(cdma)->id, l->syncpt, stage);
+ }
+ 
+ void host1x_tstage_mark(struct host1x_cdma *cdma, enum host1x_tstage stage)
+@@ -688,6 +719,23 @@ static void job_cpu_complete(struct host1x_job *job)
+ 	}
+ }
+ 
++/* BSP 0183: complete the extra syncpoints of @job from the CPU (not its own). */
++static void job_cpu_complete_extras(struct host1x_job *job)
++{
++	unsigned int i;
++
++	for (i = 0; i < job->num_extra_syncpts; i++) {
++		struct host1x_job_syncpt *x = &job->extra_syncpts[i];
++		u32 val = host1x_syncpt_load(x->syncpt);
++
++		while ((s32)(x->end - val) > 0) {
++			host1x_syncpt_incr(x->syncpt);
++			val++;
++		}
++		host1x_syncpt_load(x->syncpt);
++	}
++}
++
+ /*
+  * BSP 0170: the following jobs (from @next) and the restart address. Prints
+  * each job's progress (host1x.timeout_dump >= 1) and, with
+@@ -795,7 +843,19 @@ static unsigned int host1x_camera_max_rounds;
+ 
+ static int host1x_camera_max_rounds_set(const char *val, const struct kernel_param *kp)
+ {
+-	return param_set_uint_minmax(val, kp, 0, 1000);
++	unsigned int v;
++	int err = kstrtouint(val, 0, &v);
++
++	if (err)
++		return err;
++	/*
++	 * BSP 0183: a round count includes the first timeout, so 1 would
++	 * abandon a syncpoint on a single timeout: refused.
++	 */
++	if (v == 1 || v > 1000)
++		return -EINVAL;
++	WRITE_ONCE(*(unsigned int *)kp->arg, v);
++	return 0;
+ }
+ 
+ static const struct kernel_param_ops host1x_camera_max_rounds_ops = {
+@@ -804,7 +864,7 @@ static const struct kernel_param_ops host1x_camera_max_rounds_ops = {
+ };
+ module_param_cb(camera_max_rounds, &host1x_camera_max_rounds_ops, &host1x_camera_max_rounds, 0644);
+ MODULE_PARM_DESC(camera_max_rounds,
+-		 "With camera_ctx_cleanup: abandon a VI/ISP syncpoint after this many timeouts with no progress, 0 never (default) (BSP 0179)");
++		 "With camera_ctx_cleanup: abandon a VI/ISP syncpoint at its Kth consecutive timeout without progress in between (the first one counts), 0 never (default), 2..1000 (BSP 0179)");
+ 
+ static bool host1x_camera_map_known;
+ module_param_named(camera_map_known, host1x_camera_map_known, bool, 0644);
+@@ -968,6 +1028,7 @@ static struct host1x_job *camera_ctx_cleanup(struct host1x_cdma *cdma, struct ho
+ 		return next;
+ 	}
+ 
++	host1x_tstage_enter(cdma, "camera");	/* BSP 0183 */
+ 	rounds = host1x_camera_round(id, before);
+ 	abandon = max && rounds >= max;
+ 	if (!abandon) {
+@@ -992,6 +1053,15 @@ static struct host1x_job *camera_ctx_cleanup(struct host1x_cdma *cdma, struct ho
+ 			if (j->syncpt != head->syncpt || j->cancelled)
+ 				continue;
+ 			cdma_nop_job(cdma, j);
++			/*
++			 * BSP 0183: a cancelled job's other syncpoints are
++			 * completed from the CPU: its increments on them were
++			 * reserved at submit, and another job waiting for
++			 * them would stall for its full timeout. The
++			 * abandoned (locked) job syncpoint is left as it is,
++			 * so the cancelled jobs' fences do not signal.
++			 */
++			job_cpu_complete_extras(j);
+ 			j->cancelled = true;
+ 			cancelled++;
+ 		}
+@@ -1361,6 +1431,7 @@ syncpt_incr:
+ 		if (job->engine_reset_ex || job->engine_reset) {
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "pre_reset");
+ 			host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESET_BEGIN);	/* BSP 0178 */
++			host1x_tstage_enter(cdma, "engine_reset");
+ 			if (job->engine_reset_ex)	/* BSP 0171 */
+ 				job->engine_reset_ex(job->engine_reset_data, cdma->timeout_flags);
+ 			else
+@@ -1369,6 +1440,7 @@ syncpt_incr:
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "engine_reset");
+ 		}
+ 
++		host1x_tstage_enter(cdma, "cpu_incr");	/* BSP 0183 */
+ 		if (job->num_extra_syncpts) {
+ 			unsigned int i;
+ 
+@@ -1427,6 +1499,7 @@ syncpt_incr:
+ 		if (job->engine_reset_ex) {
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "pre_reset");
+ 			host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESET_BEGIN);	/* BSP 0178 */
++			host1x_tstage_enter(cdma, "engine_reset");
+ 			job->engine_reset_ex(job->engine_reset_data, cdma->timeout_flags);
+ 			host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESET_END);
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "engine_reset");
+@@ -1434,6 +1507,7 @@ syncpt_incr:
+ 
+ 		host1x_job_dump(dev, job);
+ 
++		host1x_tstage_enter(cdma, "cancel");	/* BSP 0183 */
+ 		host1x_syncpt_set_locked(job->syncpt);
+ 		failed_job->cancelled = true;
+ 
+@@ -1494,8 +1568,10 @@ syncpt_incr:
+ 
+ resume:
+ 	/* roll back DMAGET and start up channel again */
++	host1x_tstage_enter(cdma, "resume");	/* BSP 0183 */
+ 	host1x_hw_cdma_resume(host1x, cdma, restart_addr);
+ 	host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESUME);	/* BSP 0178 */
++	host1x_tstage_enter(cdma, "release");
+ }
+ 
+ static void cdma_update_work(struct work_struct *work)
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -383,5 +383,6 @@ void host1x_camera_syncpt_forget(u32 id);
+ void host1x_tstage_begin(struct host1x_cdma *cdma, u32 syncpt, u32 class, ktime_t entry,
+ 			 s64 armed_ms);
+ void host1x_tstage_mark(struct host1x_cdma *cdma, enum host1x_tstage stage);
++void host1x_tstage_enter(struct host1x_cdma *cdma, const char *stage);
+ void host1x_tstage_report(struct host1x_cdma *cdma);
+ #endif
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -750,6 +750,7 @@ take_lock:
+ 		host1x_cdma_owed_sample(cdma, &cdma->owed, "snapshot");
+ 	}
+ 	host1x_tstage_mark(cdma, HOST1X_TSTAGE_SNAPSHOT);	/* BSP 0178 */
++	host1x_tstage_enter(cdma, "freeze");
+ 
+ 	/* stop HW, resetting channel/module */
+ 	host1x_hw_cdma_freeze(host1x, cdma);
+@@ -757,6 +758,7 @@ take_lock:
+ 	/* release any held MLOCK */
+ 	timeout_release_mlock(cdma);
+ 	host1x_tstage_mark(cdma, HOST1X_TSTAGE_FREEZE);	/* BSP 0178 */
++	host1x_tstage_enter(cdma, "sync_queue");
+ 
+ 	host1x_cdma_update_sync_queue(cdma, ch->dev);
+ 	cdma_timeout_restart_siblings(host1x, stopped);
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -1232,6 +1232,27 @@ put_vi:
+ 	return ret;
+ }
+ 
++/*
++ * BSP 0183: the same checks around a plain V4L2 (non-bypass) capture, whose
++ * sensor stream-off goes through the CSI subdev (vi.c, csi.c) and can leave the
++ * sensor wedged in the same way. @start: before the VI/CSI stream-on; detection
++ * is counted and logged, and with argus_wedge_repair=1 the stale state is
++ * cleared. The stream-on is not refused here: without the repair it fails in
++ * the sensor's s_stream as before. !@start: after the stream-off.
++ */
++void tegra_argus_raw_check(struct tegra_vi_channel *chan, bool start)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++	bool repaired = false;
++
++	if (!ac || !ac->ready || !ac->sensor)
++		return;
++	if (start)
++		tegra_argus_sensor_precheck(ac, "raw capture", &repaired);
++	else
++		tegra_argus_sensor_stop_check(ac);
++}
++
+ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan)
+ {
+ 	struct tegra_argus_chan *ac = chan->argus;
+--- a/drivers/staging/media/tegra-video/argus.h
++++ b/drivers/staging/media/tegra-video/argus.h
+@@ -23,5 +23,6 @@ bool tegra_argus_bypass(struct tegra_vi_channel *chan);
+ bool tegra_argus_streaming(struct tegra_vi_channel *chan);
+ int tegra_argus_start_streaming(struct tegra_vi_channel *chan);
+ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan);
++void tegra_argus_raw_check(struct tegra_vi_channel *chan, bool start);
+ 
+ #endif
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -496,6 +496,9 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 		return ret;
+ 	}
+ 
++	/* BSP 0183: a sensor left streaming by a failed stop (0177) */
++	tegra_argus_raw_check(chan, true);
++
+ 	/* Bandwidth and EMC floor before the sensor streams (BSP 0084). */
+ 	tegra_channel_bw_start(chan);
+ 
+@@ -520,6 +523,7 @@ static void tegra_channel_stop_streaming(struct vb2_queue *vq)
+ 	}
+ 
+ 	chan->vi->ops->vi_stop_streaming(vq);
++	tegra_argus_raw_check(chan, false);	/* BSP 0183 */
+ 	tegra_channel_bw_stop(chan);
+ 	pm_runtime_put(chan->vi->dev);
+ }

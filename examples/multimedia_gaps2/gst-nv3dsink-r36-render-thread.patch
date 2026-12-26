@@ -1,0 +1,272 @@
+Make nv3dsink work without the CUDA runtime library, and report failures.
+
+- In the published code the render thread calls cudaSetDevice first. When that fails, the thread ends without a signal and
+  the pipeline waits for it for ever. This build does not use the CUDA runtime library. It makes a CUDA context with the driver API only
+  for a buffer in CUDA memory (NvBufSurface memType). The camera, the decoders and nvvidconv of a Jetson give surface
+  arrays, which are drawn as EGL images.
+- A failure of the EGL setup or of the drawing stops the pipeline with an error message. The published code ignores it.
+- The element sets EGL_PLATFORM=x11 unless it is set. Without it the surface library gets no EGL display.
+- The end-of-stream event no longer ends the render thread, so a seek after the end of the stream plays again.
+- The window is jnr_x11_window.c, which is MIT. common/x11/window_x11.c and window_x11.h are under NVIDIA's own licence, so a
+  source archive cannot hold them, and the build does not read them.
+- The plugin information says LGPL, the licence of the files, and names this build.
+
+The files are under LGPL-2.1 (LICENSE.libgstnvvideosinks in the archive), and so is this patch.
+
+--- a/gst-plugins-nv-video-sinks/common/context.c
++++ b/gst-plugins-nv-video-sinks/common/context.c
+@@ -33,6 +33,7 @@
+ 
+   GThread *render_thread;
+   gboolean render_thread_active;
++  gboolean render_thread_failed;
+   gboolean eos_handled;
+   GstFlowReturn last_ret;
+ 
+@@ -65,13 +66,13 @@
+ 
+   GST_DEBUG_OBJECT (context, "render thread started");
+ 
+-  context_class->setup (context);
+-
+-  cudaError_t CUerr = cudaSuccess;
+-  GST_LOG_OBJECT (context, "SETTING CUDA DEVICE = %d in func=%s\n", context->gpu_id, __func__);
+-  CUerr = cudaSetDevice(context->gpu_id);
+-  if (CUerr != cudaSuccess) {
+-    GST_LOG_OBJECT (context,"\n *** Unable to set device in %s Line %d\n", __func__, __LINE__);
++  if (!context_class->setup (context)) {
++    GST_ERROR_OBJECT (context, "render context setup failed");
++    g_mutex_lock (&context->priv->render_lock);
++    context->priv->render_thread_failed = TRUE;
++    context->priv->last_ret = GST_FLOW_ERROR;
++    g_cond_signal (&context->priv->create_cond);
++    g_mutex_unlock (&context->priv->render_lock);
+     return NULL;
+   }
+ 
+@@ -100,6 +101,7 @@
+       GST_TRACE_OBJECT (context, "render thread: handle EOS");
+ 
+       context_class->handle_eos (context);
++      ret = GST_FLOW_OK;
+ 
+       g_mutex_lock (&context->priv->render_lock);
+       g_cond_signal (&context->priv->eos_cond);
+@@ -238,6 +240,7 @@
+   context->priv->queue = NULL;
+   context->priv->render_thread = NULL;
+   context->priv->render_thread_active = FALSE;
++  context->priv->render_thread_failed = FALSE;
+   context->priv->eos_handled = FALSE;
+ 
+   context->using_NVMM = 0;
+@@ -397,23 +400,35 @@
+ void
+ gst_nv_video_context_destroy_render_thread (GstNvVideoContext * context)
+ {
++  GThread *thread;
++
+   if (context->priv->queue) {
+     gst_data_queue_set_flushing (context->priv->queue, TRUE);
+     gst_data_queue_flush (context->priv->queue);
+   }
+ 
+   g_mutex_lock (&context->priv->render_lock);
++  thread = context->priv->render_thread;
++  context->priv->render_thread = NULL;
++  g_mutex_unlock (&context->priv->render_lock);
+ 
+-  if (context->priv->render_thread_active) {
++  if (thread) {
+     GST_DEBUG_OBJECT (context, "destroying render thread");
+-    while (context->priv->render_thread_active) {
+-      g_cond_wait (&context->priv->quit_cond, &context->priv->render_lock);
+-    }
+-    g_thread_join (context->priv->render_thread);
++    g_thread_join (thread);
+     GST_DEBUG_OBJECT (context, "render thread destroyed");
+   }
++}
+ 
++gboolean
++gst_nv_video_context_render_failed (GstNvVideoContext * context)
++{
++  gboolean failed;
++
++  g_mutex_lock (&context->priv->render_lock);
++  failed = context->priv->last_ret == GST_FLOW_ERROR;
+   g_mutex_unlock (&context->priv->render_lock);
++
++  return failed;
+ }
+ 
+ gboolean
+@@ -440,11 +455,19 @@
+         g_thread_new ("NvVideoRenderThread",
+         (GThreadFunc) gst_nv_video_context_render_thread_func, context);
+ 
+-    while (!context->priv->render_thread_active) {
++    while (!context->priv->render_thread_active
++        && !context->priv->render_thread_failed) {
+       g_cond_wait (&context->priv->create_cond, &context->priv->render_lock);
+     }
+ 
+-    if (context->priv->last_ret != GST_FLOW_OK) {
++    if (context->priv->render_thread_failed) {
++      GThread *thread = context->priv->render_thread;
++
++      context->priv->render_thread = NULL;
++      context->priv->render_thread_failed = FALSE;
++      g_mutex_unlock (&context->priv->render_lock);
++      g_thread_join (thread);
++      g_mutex_lock (&context->priv->render_lock);
+       g_object_unref (context->priv->queue);
+       context->priv->queue = NULL;
+       g_mutex_unlock (&context->priv->render_lock);
+--- a/gst-plugins-nv-video-sinks/common/context.h
++++ b/gst-plugins-nv-video-sinks/common/context.h
+@@ -31,7 +31,6 @@
+ 
+ #include <cuda.h>
+ #include <cudaGL.h>
+-#include <cuda_runtime.h>
+ 
+ G_BEGIN_DECLS
+ 
+@@ -103,6 +102,8 @@
+ GST_EXPORT
+ gboolean gst_nv_video_context_show_frame (GstNvVideoContext * context, GstBuffer * buf);
+ GST_EXPORT
++gboolean gst_nv_video_context_render_failed (GstNvVideoContext * context);
++GST_EXPORT
+ void gst_nv_video_context_handle_eos (GstNvVideoContext * context);
+ GST_EXPORT
+ void gst_nv_video_context_handle_drc (GstNvVideoContext * context);
+--- a/gst-plugins-nv-video-sinks/common/egl/context_egl.c
++++ b/gst-plugins-nv-video-sinks/common/egl/context_egl.c
+@@ -104,15 +104,6 @@
+     }
+   }
+ 
+-  if (context->using_NVMM) {
+-    if (!context->is_cuda_init) {
+-      if (!gst_nv_video_renderer_cuda_init (context, context_egl->renderer)) {
+-        GST_ERROR_OBJECT (context, "cuda init failed");
+-        return FALSE;
+-      }
+-    }
+-  }
+-
+   if (gst_nv_video_context_egl_is_surface_changed (context_egl)) {
+     GST_DEBUG_OBJECT (context, "surface dimensions changed to %dx%d",
+         context_egl->surface_width, context_egl->surface_height);
+@@ -175,6 +166,13 @@
+       }
+       else {
+         /* NvBufSurface - Cuda buffer type are handled here */
++        /* CUDA is used for buffers in CUDA memory only */
++        if (!context->is_cuda_init
++            && !gst_nv_video_renderer_cuda_init (context,
++                context_egl->renderer)) {
++          GST_ERROR_OBJECT (context, "cuda init failed");
++          return FALSE;
++        }
+         if (!gst_nv_video_renderer_cuda_buffer_copy (context, context_egl->renderer, buf))
+         {
+           GST_ERROR_OBJECT (context,"cuda buffer copy failed\n");
+@@ -272,8 +270,9 @@
+   eglBindAPI (EGL_OPENGL_ES_API);
+ 
+   if (!eglChooseConfig (context_egl->display, attr, &context_egl->config, 1,
+-          &num_configs)) {
++          &num_configs) || num_configs < 1) {
+     log_egl_error (context, "eglChooseConfig");
++    return FALSE;
+   }
+ 
+   context_egl->context =
+@@ -298,7 +297,7 @@
+       context_egl->display, context_egl->surface, context_egl->context);
+ 
+   if (context_egl->renderer) {
+-    if (context->using_NVMM) {
++    if (context->cuContext) {
+       gst_nv_video_renderer_cuda_cleanup (context, context_egl->renderer);
+     }
+     gst_nv_video_renderer_cleanup (context_egl->renderer);
+--- a/gst-plugins-nv-video-sinks/common/renderer/renderer_gl.c
++++ b/gst-plugins-nv-video-sinks/common/renderer/renderer_gl.c
+@@ -24,7 +24,6 @@
+ 
+ #include <cuda.h>
+ #include <cudaGL.h>
+-#include <cuda_runtime.h>
+ 
+ #include <EGL/egl.h> // for eglGetProcAddress
+ 
+--- a/gst-plugins-nv-video-sinks/common/window.c
++++ b/gst-plugins-nv-video-sinks/common/window.c
+@@ -18,7 +18,7 @@
+ #include "window.h"
+ 
+ #if NV_VIDEO_SINKS_HAS_X11
+-#include "window_x11.h"
++#include "jnr_x11_window.h"
+ #endif
+ 
+ #define GST_CAT_DEFAULT gst_debug_nv_video_window
+@@ -67,7 +67,7 @@
+ 
+ #if NV_VIDEO_SINKS_HAS_X11
+   if (!window && (!winsys_name || g_strstr_len (winsys_name, 3, "x11"))) {
+-    window = GST_NV_VIDEO_WINDOW (gst_nv_video_window_x11_new (NULL));
++    window = jnr_x11_window_new ();
+   }
+ #endif
+ 
+--- a/gst-plugins-nv-video-sinks/gstnvvideosinks.c
++++ b/gst-plugins-nv-video-sinks/gstnvvideosinks.c
+@@ -62,5 +62,5 @@
+     GST_VERSION_MINOR,
+     nvvideosinks,
+     "Nvidia Video Sink Plugins",
+-    plugin_init, "0.0.1", "Proprietary", "Nvidia Video Sink Plugins",
+-    "http://nvidia.com/")
++    plugin_init, "0.0.1", "LGPL", "Nano Reborn build of gst-plugins-nv-video-sinks",
++    "https://developer.nvidia.com/embedded/jetson-linux")
+--- a/gst-plugins-nv-video-sinks/nv3dsink/gstnv3dsink.c
++++ b/gst-plugins-nv-video-sinks/nv3dsink/gstnv3dsink.c
+@@ -15,6 +15,8 @@
+  * <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <stdlib.h>
++
+ #include "gstnv3dsink.h"
+ #include "display.h"
+ #include "context.h"
+@@ -450,6 +452,12 @@
+       GST_VIDEO_SINK_WIDTH (nv3dsink), GST_VIDEO_SINK_HEIGHT (nv3dsink));
+ 
+   if (!gst_nv_video_context_show_frame (nv3dsink->context, buf)) {
++    if (gst_nv_video_context_render_failed (nv3dsink->context)) {
++      GST_ELEMENT_ERROR (nv3dsink, RESOURCE, WRITE,
++          ("nv3dsink cannot draw the video."),
++          ("The render thread stopped. GST_DEBUG=nvvideocontext:1 shows why."));
++      return GST_FLOW_ERROR;
++    }
+     return GST_FLOW_FLUSHING;
+   }
+ 
+@@ -484,6 +492,11 @@
+   GstStateChangeReturn ret = GST_STATE_CHANGE_SUCCESS;
+   GstNv3dSink *nv3dsink = GST_NV3DSINK (element);
+ 
++  /* The surface library asks for the default EGL display. NVIDIA's EGL library returns none unless EGL_PLATFORM
++   * names the window system, and the window of this element is an X11 window. A value from outside is kept. */
++  if (transition == GST_STATE_CHANGE_NULL_TO_READY && getenv ("DISPLAY"))
++    setenv ("EGL_PLATFORM", "x11", 0);
++
+   switch (transition) {
+     case GST_STATE_CHANGE_PAUSED_TO_READY:
+       /* call handle_eos to unref last buffer */

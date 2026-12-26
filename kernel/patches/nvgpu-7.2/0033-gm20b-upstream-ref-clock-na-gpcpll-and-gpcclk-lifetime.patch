@@ -1,0 +1,186 @@
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -155,6 +155,9 @@ nvgpu-$(CONFIG_TEGRA_GK20A) += \
+ else
+ # Upstream Tegra210 has no L4T DVFS core: nvgpu carries the GM20B rail.
+ ccflags-y += -DCONFIG_NVGPU_T210_DVFS_PROVIDER -DCONFIG_NVGPU_T210_EMC_FLOOR
++# Stock R32 Nano tegra_defconfig: CONFIG_TEGRA_USE_NA_GPCPLL=y (the DVFS
++# provider uses the NA voltage tables, so GPCPLL must run in NA/DVFS mode).
++ccflags-y += -DCONFIG_TEGRA_USE_NA_GPCPLL
+ nvgpu-$(CONFIG_TEGRA_GK20A) += os/linux/t210/dvfs_t210_gpu.o \
+ 	os/linux/t210/platform_t210.o
+ nvgpu-$(CONFIG_TEGRA_GK20A_NVHOST) += os/linux/t210/nvhost_host1x.o \
+--- a/drivers/gpu/nvgpu/gm20b/clk_gm20b.c
++++ b/drivers/gpu/nvgpu/gm20b/clk_gm20b.c
+@@ -1252,7 +1252,16 @@ int gm20b_init_clk_setup_sw(struct gk20a *g)
+ #ifdef CONFIG_TEGRA_USE_NA_GPCPLL
+ 	if (nvgpu_fuse_can_use_na_gpcpll(g)) {
+ 		/* NA mode is supported only at max update rate 38.4 MHz */
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		if (clk->gpc_pll.clk_in != gpc_pll_params.max_u) {
++			nvgpu_err(g, "NA GPCPLL needs a %u kHz reference, got %u",
++				  gpc_pll_params.max_u, clk->gpc_pll.clk_in);
++			err = -EINVAL;
++			goto fail;
++		}
++#else
+ 		BUG_ON(clk->gpc_pll.clk_in != gpc_pll_params.max_u);
++#endif
+ 		clk->gpc_pll.mode = GPC_PLL_MODE_DVFS;
+ 		gpc_pll_params.min_u = gpc_pll_params.max_u;
+ 	}
+--- a/drivers/gpu/nvgpu/os/linux/clk.c
++++ b/drivers/gpu/nvgpu/os/linux/clk.c
+@@ -103,6 +103,18 @@ static u32 nvgpu_linux_get_ref_clock_rate(struct gk20a *g)
+ {
+ 	struct clk *c;
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/*
++	 * L4T registered pllg_ref as clkdev "gpu_ref"; upstream does not.
++	 * The DT "ref" clock (platform clk[0]) is that same pllg_ref gate.
++	 */
++	c = gk20a_get_platform(dev_from_gk20a(g))->clk[0];
++	if (!c) {
++		nvgpu_err(g, "GPCPLL reference clock not acquired");
++		return 0;
++	}
++	return clk_get_rate(c);
++#endif
+ 	c = clk_get_sys("gpu_ref", "gpu_ref");
+ 	if (IS_ERR(c)) {
+ 		nvgpu_err(g, "failed to get GPCPLL reference clock");
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -60,6 +60,9 @@
+ #include "scale.h"
+ #include "pci.h"
+ #include "module.h"
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++#include "t210/platform_t210.h"
++#endif
+ #include "module_usermode.h"
+ #include "intr.h"
+ #include "ioctl.h"
+@@ -1496,6 +1499,7 @@ return_err:
+ 	 * nvhost-ctrl; release both so a later probe can succeed.
+ 	 */
+ 	nvgpu_free_nvhost_dev(gk20a);
++	nvgpu_t210_gpcclk_unregister(gk20a);
+ #endif
+ 	nvgpu_free_enabled_flags(gk20a);
+ 
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -608,8 +608,25 @@ static int gk20a_tegra_get_clocks(struct device *dev)
+ 			ret = PTR_ERR(c);
+ 			goto err_get_clock;
+ 		}
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		/*
++		 * L4T "emc"/"fuse"/"gpu_ref" were per-client request clocks;
++		 * upstream they are the real clocks, so UINT_MAX would retune
++		 * EMC or the fuse clock for the whole SoC. Only concrete rates
++		 * (pwr = pll_p_out5 204 MHz) are applied; the EMC floor goes
++		 * through clk_set_min_rate().
++		 */
++		if (rate != UINT_MAX) {
++			rate = clk_round_rate(c, rate);
++			/* L4T ignored this result too; record it. */
++			if (clk_set_rate(c, rate))
++				dev_warn(dev, "%s: cannot set %ld Hz\n",
++					 tegra_gk20a_clocks[i].dt_name, rate);
++		}
++#else
+ 		rate = clk_round_rate(c, rate);
+ 		clk_set_rate(c, rate);
++#endif
+ 		platform->clk[i] = c;
+ 	}
+ 	platform->num_clks = i;
+@@ -879,6 +896,10 @@ static const struct clk_ops gm20b_clk_ops = {
+ #endif
+ };
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++static struct clk_lookup *nvgpu_t210_gpcclk_lookup;
++#endif
++
+ static int gm20b_register_gpcclk(struct gk20a *g)
+ {
+ 	const char *parent_name = "pllg_ref";
+@@ -922,14 +943,38 @@ static int gm20b_register_gpcclk(struct gk20a *g)
+ 	}
+ 
+ 	clk->g = g;
+-	clk_register_clkdev(c, "gpcclk", "gpcclk");
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/* Kept so remove and failed probes can unregister (g holds clk->hw). */
++	nvgpu_t210_gpcclk_lookup = clkdev_create(c, "gpcclk", "gpcclk");
++	if (!nvgpu_t210_gpcclk_lookup) {
++		clk_unregister(c);
++		return -ENOMEM;
++	}
+ 	g->clk.tegra_clk = c;
+ 	g->clk.tegra_clk_parent = c;
++#else
++	clk_register_clkdev(c, "gpcclk", "gpcclk");
+ #endif
+ 
+ 	return err;
+ }
++
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++/*
++ * Undo gm20b_register_gpcclk() while g (which embeds clk->hw) is alive;
++ * devm would run after nvgpu may have freed g.
++ */
++void nvgpu_t210_gpcclk_unregister(struct gk20a *g)
++{
++	if (!g->clk.tegra_clk)
++		return;
++	clkdev_drop(nvgpu_t210_gpcclk_lookup);
++	nvgpu_t210_gpcclk_lookup = NULL;
++	clk_unregister(g->clk.tegra_clk);
++	g->clk.tegra_clk = NULL;
++	g->clk.tegra_clk_parent = NULL;
++}
++#endif
+ #endif /* CONFIG_COMMON_CLK */
+ 
+ static int gk20a_tegra_probe(struct device *dev)
+@@ -1006,7 +1051,13 @@ static int gk20a_tegra_probe(struct device *dev)
+ 	if (tegra_get_chip_id() == TEGRA132)
+ 		platform->soc_name = "tegra13x";
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	ret = gk20a_tegra_get_clocks(dev);
++	if (ret)
++		return ret;
++#else
+ 	gk20a_tegra_get_clocks(dev);
++#endif
+ 	nvgpu_linux_init_clk_support(platform->g);
+ 	ret = gk20a_tegra_init_secure_alloc(platform);
+ 	if (ret)
+@@ -1031,6 +1082,7 @@ static int gk20a_tegra_remove(struct device *dev)
+ 	/* deinitialise tegra specific scaling quirks */
+ 	gk20a_tegra_scale_exit(dev);
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	nvgpu_t210_gpcclk_unregister(get_gk20a(dev));
+ 	nvgpu_t210_dvfs_exit();
+ #endif
+ 
+--- a/drivers/gpu/nvgpu/os/linux/t210/platform_t210.h
++++ b/drivers/gpu/nvgpu/os/linux/t210/platform_t210.h
+@@ -17,7 +17,10 @@ struct device;
+ #define MC_CLIENT_GPU 34
+ 
+ /* Binds the MC hot-reset ("mc" reset) and the PMC; call on every probe. */
++struct gk20a;
++
+ int nvgpu_t210_platform_init(struct device *dev);
++void nvgpu_t210_gpcclk_unregister(struct gk20a *g);
+ 
+ /* L4T tegra_mc_flush()/tegra_mc_flush_done() via the upstream MC
+  * hot-reset of the GPU client (same register and bit). */

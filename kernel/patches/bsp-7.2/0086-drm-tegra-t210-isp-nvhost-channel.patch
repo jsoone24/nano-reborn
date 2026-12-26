@@ -1,0 +1,391 @@
+drm/tegra: T210 ISP A/B as R32 nvhost channel devices
+
+L4T R32 gives user space the Tegra210 ISP as /dev/nvhost-isp and
+/dev/nvhost-isp.1 with REGRDWR and channel SUBMITs; its platform data
+(t210.c) names no firmware. Add a tegra-drm host1x client for
+"nvidia,tegra210-isp" that registers the R32 nodes through the BSP 0085
+shim, with the R32 nvhost T210 ISP pdata:
+
+- ISPA: /dev/nvhost-isp, class 0x32, module id 3, module mutex 1.
+- ISPB: /dev/nvhost-isp.1, class 0x34, module id (1 << 16) | 3, mutex 2.
+- both exclusive, keepalive, runtime PM autosuspend 500 ms, clock at max.
+- /dev/nvhost-ctrl-isp(.1): SET_ISP_LA_BW (latency allowance/bandwidth
+  hint) is recorded only.
+
+The client is not a DRM UAPI engine. It sits in the tegra-drm shared IOVA
+domain like NVJPG so relocations from the nvhost shim are addressable. A
+failed engine setup never fails the probe, because the host1x DRM device
+waits for every listed subdevice and HDMI must not depend on the camera.
+The ISP nodes stay disabled in the default DTB; the Argus DTB
+(nvmap-integration DT 0021) enables them.
+
+--- a/drivers/gpu/drm/tegra/Makefile
++++ b/drivers/gpu/drm/tegra/Makefile
+@@ -29,7 +29,7 @@
+ 	riscv.o
+ 
+ tegra-drm-y += trace.o
+-tegra-drm-$(CONFIG_DRM_TEGRA_NVHOST_CHANNEL) += nvhost_channel.o nvhost_translate.o nvenc.o
++tegra-drm-$(CONFIG_DRM_TEGRA_NVHOST_CHANNEL) += nvhost_channel.o nvhost_translate.o nvenc.o isp.o
+ 
+ tegra-drm-$(CONFIG_DRM_FBDEV_EMULATION) += fbdev.o
+ 
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -217,5 +217,6 @@
+ extern struct platform_driver tegra_nvdec_driver;
+ extern struct platform_driver tegra_nvjpg_driver;
+ extern struct platform_driver tegra_nvenc_driver;
++extern struct platform_driver tegra_isp_driver;
+ 
+ #endif /* HOST1X_DRM_H */
+--- a/drivers/gpu/drm/tegra/drm.c
++++ b/drivers/gpu/drm/tegra/drm.c
+@@ -1385,6 +1385,7 @@
+ 	{ .compatible = "nvidia,tegra210-nvjpg", },
+ #if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
+ 	{ .compatible = "nvidia,tegra210-nvenc", },
++	{ .compatible = "nvidia,tegra210-isp", },
+ #endif
+ 	{ .compatible = "nvidia,tegra186-display", },
+ 	{ .compatible = "nvidia,tegra186-dc", },
+@@ -1427,6 +1428,7 @@
+ 	&tegra_nvjpg_driver,
+ #if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
+ 	&tegra_nvenc_driver,
++	&tegra_isp_driver,
+ #endif
+ };
+ 
+--- /dev/null
++++ b/drivers/gpu/drm/tegra/isp.c
+@@ -0,0 +1,329 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Tegra210 ISP A/B as L4T R32 nvhost channel devices for the stock camera
++ * userspace (nvargus-daemon), BSP 0086.
++ *
++ * R32 (nvhost t210 ISP pdata): ISPA = /dev/nvhost-isp, class 0x32, module
++ * id 3, module mutex 1; ISPB = /dev/nvhost-isp.1, class 0x34, module id
++ * (1 << 16) | 3, module mutex 2; both exclusive, keepalive, autosuspend
++ * 500 ms, no firmware name. User space programs it with REGRDWR and
++ * channel SUBMITs. /dev/nvhost-ctrl-isp(.1) carries SET_ISP_LA_BW (latency
++ * allowance / bandwidth hint), recorded only.
++ *
++ * The client is not a DRM UAPI engine; it sits in the tegra-drm shared
++ * IOVA domain like NVJPG so relocations from the nvhost shim are
++ * addressable. A failed engine setup never fails the probe: the host1x
++ * DRM device waits for every listed subdevice, and HDMI must not depend
++ * on the camera path.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/fs.h>
++#include <linux/host1x.h>
++#include <linux/iommu.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/uaccess.h>
++
++#include "drm.h"
++#include "nvhost_channel.h"
++
++#define TEGRA210_ISP_CLASS_A		0x32
++#define TEGRA210_ISP_CLASS_B		0x34
++#define TEGRA210_ISP_MODULE_ID		3	/* R32 NVHOST_MODULE_ISP */
++#define TEGRA210_ISP_APERTURE		0x40000
++
++/* R32 uapi linux/nvhost_isp_ioctl.h */
++struct isp_la_bw {
++	__u32 isp_la_bw;
++	bool is_iso;
++};
++
++#define NVHOST_ISP_IOCTL_MAGIC		'I'
++#define NVHOST_ISP_IOCTL_SET_ISP_LA_BW	_IOW(NVHOST_ISP_IOCTL_MAGIC, 4, struct isp_la_bw)
++static_assert(NVHOST_ISP_IOCTL_SET_ISP_LA_BW == 0x40084904);
++
++struct tegra_isp_unit {
++	u32 class;
++	u32 moduleid;
++	u32 modmutex;
++	const char *engine;		/* "isp" -> /dev/nvhost-isp */
++	const char *ctrl;		/* /dev/nvhost-ctrl-isp */
++};
++
++static const struct tegra_isp_unit tegra210_isp_units[] = {
++	{ TEGRA210_ISP_CLASS_A, TEGRA210_ISP_MODULE_ID, 1, "isp", "nvhost-ctrl-isp" },
++	{ TEGRA210_ISP_CLASS_B, (1 << 16) | TEGRA210_ISP_MODULE_ID, 2, "isp.1", "nvhost-ctrl-isp.1" },
++};
++
++struct tegra_isp {
++	struct host1x_client client;
++	struct device *dev;
++	void __iomem *regs;
++	struct clk *clk;
++	const struct tegra_isp_unit *unit;
++	struct host1x_channel *channel;
++	struct nvhost_chan_dev *nvhost;
++	bool attached;
++	struct miscdevice ctrl;
++	bool ctrl_registered;
++	struct isp_la_bw la_bw;		/* last SET_ISP_LA_BW */
++	struct mutex la_lock;
++};
++
++static struct tegra_isp *to_isp(struct host1x_client *client)
++{
++	return container_of(client, struct tegra_isp, client);
++}
++
++static int tegra_isp_power_get(void *data)
++{
++	struct tegra_isp *isp = data;
++
++	return pm_runtime_resume_and_get(isp->dev);
++}
++
++static void tegra_isp_power_put(void *data)
++{
++	struct tegra_isp *isp = data;
++
++	pm_runtime_mark_last_busy(isp->dev);
++	pm_runtime_put_autosuspend(isp->dev);
++}
++
++static long tegra_isp_ctrl_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct tegra_isp *isp = container_of(file->private_data, struct tegra_isp, ctrl);
++	struct isp_la_bw bw;
++
++	switch (cmd) {
++	case NVHOST_ISP_IOCTL_SET_ISP_LA_BW:
++		if (copy_from_user(&bw, (void __user *)arg, sizeof(bw)))
++			return -EFAULT;
++		/* Recorded: upstream T210 has no ISP latency-allowance API. */
++		mutex_lock(&isp->la_lock);
++		isp->la_bw = bw;
++		mutex_unlock(&isp->la_lock);
++		dev_dbg(isp->dev, "ISP LA/BW %u iso %d\n", bw.isp_la_bw, bw.is_iso);
++		return 0;
++	default:
++		return -ENOIOCTLCMD;
++	}
++}
++
++static const struct file_operations tegra_isp_ctrl_fops = {
++	.owner = THIS_MODULE,
++	.open = nonseekable_open,
++	.unlocked_ioctl = tegra_isp_ctrl_ioctl,
++	.compat_ioctl = tegra_isp_ctrl_ioctl,
++};
++
++static int tegra_isp_init(struct host1x_client *client)
++{
++	struct tegra_isp *isp = to_isp(client);
++	struct tegra_nvhost_chan_desc desc = {
++		.client = client,
++		.clk = isp->clk,
++		.engine_class = isp->unit->class,
++		.engine = isp->unit->engine,
++		.drm = true,
++		.regs = isp->regs,
++		.regs_size = TEGRA210_ISP_APERTURE,
++		.r32_moduleid = isp->unit->moduleid,
++		.modmutexes = { isp->unit->modmutex },
++		.num_modmutexes = 1,
++		.keepalive = true,
++		.power_get = tegra_isp_power_get,
++		.power_put = tegra_isp_power_put,
++		.power_data = isp,
++	};
++	int err;
++
++	/* Errors below disable the camera engine, never the DRM device. */
++	err = host1x_client_iommu_attach(client);
++	if (err < 0 && err != -ENODEV) {
++		dev_warn(isp->dev, "no shared IOMMU domain (%d), ISP channel disabled\n", err);
++		return 0;
++	}
++	isp->attached = !err;
++
++	isp->channel = host1x_channel_request(client);
++	if (!isp->channel) {
++		dev_warn(isp->dev, "no host1x channel, ISP channel disabled\n");
++		return 0;
++	}
++	desc.channel = isp->channel;
++	isp->nvhost = tegra_nvhost_channel_register_ext(&desc);
++	if (IS_ERR(isp->nvhost)) {
++		dev_warn(isp->dev, "no /dev/nvhost-%s: %ld\n", isp->unit->engine,
++			 PTR_ERR(isp->nvhost));
++		isp->nvhost = NULL;
++		return 0;
++	}
++
++	isp->ctrl.minor = MISC_DYNAMIC_MINOR;
++	isp->ctrl.name = isp->unit->ctrl;
++	isp->ctrl.fops = &tegra_isp_ctrl_fops;
++	err = misc_register(&isp->ctrl);
++	if (err)
++		dev_warn(isp->dev, "no /dev/%s: %d\n", isp->unit->ctrl, err);
++	else
++		isp->ctrl_registered = true;
++
++	client->dev->dma_parms = client->host->dma_parms;
++	dev_info(isp->dev, "/dev/nvhost-%s class 0x%x module 0x%x\n", isp->unit->engine,
++		 isp->unit->class, isp->unit->moduleid);
++	return 0;
++}
++
++static int tegra_isp_exit(struct host1x_client *client)
++{
++	struct tegra_isp *isp = to_isp(client);
++
++	if (isp->ctrl_registered)
++		misc_deregister(&isp->ctrl);
++	isp->ctrl_registered = false;
++	/* Drains channel users and returns their keepalive power. */
++	tegra_nvhost_channel_unregister(isp->nvhost);
++	isp->nvhost = NULL;
++	client->dev->dma_parms = NULL;
++
++	pm_runtime_dont_use_autosuspend(client->dev);
++	pm_runtime_force_suspend(client->dev);
++
++	if (isp->channel)
++		host1x_channel_put(isp->channel);
++	isp->channel = NULL;
++	if (isp->attached)
++		host1x_client_iommu_detach(client);
++	isp->attached = false;
++	return 0;
++}
++
++static const struct host1x_client_ops tegra_isp_client_ops = {
++	.init = tegra_isp_init,
++	.exit = tegra_isp_exit,
++};
++
++static __maybe_unused int tegra_isp_runtime_resume(struct device *dev)
++{
++	struct tegra_isp *isp = dev_get_drvdata(dev);
++	int err;
++
++	if (!isp->clk)
++		return -ENODEV;
++	err = clk_prepare_enable(isp->clk);
++	if (err < 0)
++		return err;
++	usleep_range(10, 20);
++	return 0;
++}
++
++static __maybe_unused int tegra_isp_runtime_suspend(struct device *dev)
++{
++	struct tegra_isp *isp = dev_get_drvdata(dev);
++
++	if (isp->clk)
++		clk_disable_unprepare(isp->clk);
++	return 0;
++}
++
++static const struct of_device_id tegra_isp_of_match[] = {
++	{ .compatible = "nvidia,tegra210-isp" },
++	{ },
++};
++MODULE_DEVICE_TABLE(of, tegra_isp_of_match);
++
++static int tegra_isp_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct resource *res;
++	struct tegra_isp *isp;
++	int err;
++
++	err = dma_coerce_mask_and_coherent(dev, *dev->parent->dma_mask);
++	if (err < 0)
++		return err;
++
++	isp = devm_kzalloc(dev, sizeof(*isp), GFP_KERNEL);
++	if (!isp)
++		return -ENOMEM;
++	isp->dev = dev;
++	mutex_init(&isp->la_lock);
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return -EINVAL;
++	/* R32: ISPA at 0x54600000, ISPB at 0x54680000 (unit by address). */
++	isp->unit = &tegra210_isp_units[(res->start & 0x80000) ? 1 : 0];
++	isp->regs = devm_ioremap_resource(dev, res);
++	if (IS_ERR(isp->regs))
++		return PTR_ERR(isp->regs);
++	if (resource_size(res) < TEGRA210_ISP_APERTURE) {
++		dev_warn(dev, "aperture %pR below 0x%x, ISP channel disabled\n", res,
++			 TEGRA210_ISP_APERTURE);
++		isp->regs = NULL;
++	}
++
++	isp->clk = devm_clk_get(dev, NULL);
++	if (IS_ERR(isp->clk)) {
++		err = PTR_ERR(isp->clk);
++		if (err == -EPROBE_DEFER)
++			return err;
++		dev_warn(dev, "no clock (%d), ISP channel disabled\n", err);
++		isp->clk = NULL;
++	} else {
++		/* R32 runs the ISP at its maximum clock. */
++		err = clk_set_rate(isp->clk, ULONG_MAX);
++		if (err)
++			dev_warn(dev, "clock rate not raised: %d (%lu Hz)\n", err,
++				 clk_get_rate(isp->clk));
++	}
++	if (!isp->clk)
++		isp->regs = NULL;
++
++	platform_set_drvdata(pdev, isp);
++	INIT_LIST_HEAD(&isp->client.list);
++	isp->client.ops = &tegra_isp_client_ops;
++	isp->client.dev = dev;
++	isp->client.class = isp->unit->class;
++
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_set_autosuspend_delay(dev, 500);
++	err = devm_pm_runtime_enable(dev);
++	if (err)
++		return err;
++
++	err = host1x_client_register(&isp->client);
++	if (err < 0) {
++		dev_err(dev, "failed to register host1x client: %d\n", err);
++		return err;
++	}
++	return 0;
++}
++
++static void tegra_isp_remove(struct platform_device *pdev)
++{
++	struct tegra_isp *isp = platform_get_drvdata(pdev);
++
++	host1x_client_unregister(&isp->client);
++}
++
++static const struct dev_pm_ops tegra_isp_pm_ops = {
++	RUNTIME_PM_OPS(tegra_isp_runtime_suspend, tegra_isp_runtime_resume, NULL)
++	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
++};
++
++struct platform_driver tegra_isp_driver = {
++	.driver = {
++		.name = "tegra-isp",
++		.of_match_table = tegra_isp_of_match,
++		.pm = &tegra_isp_pm_ops,
++	},
++	.probe = tegra_isp_probe,
++	.remove = tegra_isp_remove,
++};

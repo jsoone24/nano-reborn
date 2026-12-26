@@ -1,0 +1,78 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2019-2020 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice, this
+# list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+# this list of conditions and the following disclaimer in the documentation
+# and/or other materials provided with the distribution.
+#
+# 3. Neither the name of the copyright holder nor the names of its
+# contributors may be used to endorse or promote products derived from
+# this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+# CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+# OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+# Nano Reborn: generate the debconf templates of the text license page from this image's notice.
+# Adapted from NVIDIA nvidia-l4t-oem-config 32.7.6 /usr/lib/nvidia/license/nvlicense-templates.sh (license
+# above). Changes: notice file and template names; output under /run; no gzip handling (plain
+# text); a line that tells which keys continue.
+
+set -e
+license_file="/usr/share/doc/nano-reborn/licenses/Nano-Reborn-notice.txt"
+templates_file="/run/nano-reborn/jnrlicense.templates"
+mkdir -p /run/nano-reborn
+
+cat > "${templates_file}" << ENDOFHERE
+Template: ubiquity/text/jnrlicense_heading_label
+Type: text
+Description: Licenses of the Nano Reborn software
+
+Template: jnrlicense/welcome
+Type: text
+Description: Welcome to Jetson Nano system configuration
+
+Template: jnrlicense/notice
+Type: note
+ENDOFHERE
+
+exec < "${license_file}"
+
+# The first non-blank line is the short description
+while read -r line; do
+	if [ -n "${line}" ]; then
+		echo "Description: ${line}" >> "${templates_file}"
+		break
+	fi
+done
+
+# The page is longer than the screen, and Enter does nothing while the text has the focus
+echo " To go on, press Tab and then Enter. The arrow keys move the text." >> "${templates_file}"
+echo " ." >> "${templates_file}"
+
+# The rest is the extended description: leading blank lines skipped, blank lines become " ."
+skip="true"
+while IFS= read -r line; do
+	if [ -z "${line}" ]; then
+		if [ "${skip}" = "true" ]; then
+			continue
+		fi
+		line="."
+	fi
+	skip="false"
+	echo " ${line}" >> "${templates_file}"
+done

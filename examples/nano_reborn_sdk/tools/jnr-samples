@@ -1,0 +1,722 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+"""Build and run the sample programs of the NVIDIA software that "nano-reborn-sdk install" installed.
+
+  jnr-samples list [SET...]                 every sample, and why one cannot run on the Nano
+  jnr-samples build [SET|SAMPLE...]         copy the sources to a folder of yours and build them (no name: everything)
+  jnr-samples run SAMPLE [ARGUMENTS...]     start a sample: the one you built, or else the prebuilt one
+  jnr-samples deps                          the Ubuntu packages that some samples need besides the image's
+
+Sets: cuda, cuda-10.2 (three samples of JetPack 4.6 whose functions CUDA 11 removed), nvvm (libNVVM), cudnn, vpi1,
+vpi2, mmapi (Jetson Multimedia API of JetPack 4.6), argus (its camera samples), mmapi-r36.
+Options of build: --dir DIR (default ~/nano-samples), --jobs N (default: by free memory), --clean, --verbose.
+The build prints one line per sample; the output of the compilers is in DIR/log.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+KIT = Path('/opt/nano-reborn/sdk-kit')
+G3 = Path('/opt/nvidia-gfx-r32/current/lib')
+R36 = Path('/opt/nvidia-gfx-r36/current/lib')
+ARGUS = KIT / 'argus-r32/lib'
+CUDA10 = KIT / 'cudagdb10-r32/cuda-10.2'
+OPENCV = KIT / 'opencv414'
+R32_LIB = KIT / 'samples-r32/lib'
+LIB = '/usr/lib/aarch64-linux-gnu'
+SETS = ('cuda', 'cuda-10.2', 'nvvm', 'cudnn', 'vpi1', 'vpi2', 'mmapi', 'argus', 'mmapi-r36')
+WHAT = {'cuda': 'CUDA', 'cuda-10.2': 'CUDA 10.2', 'nvvm': 'libNVVM', 'cudnn': 'cuDNN', 'vpi1': 'VPI 1.2.3', 'vpi2': 'VPI 2.4.8',
+        'mmapi': 'Jetson Multimedia API R32.7.6', 'argus': 'Argus camera R32.7.6', 'mmapi-r36': 'Jetson Multimedia API R36.4.4'}
+# the static libraries of CUDA 10.2 that the samples link
+LIBS_10_2 = {'BiCGStab': '-lcusparse_static -lcublas_static -lcublasLt_static -lculibos',
+             'jpegNPP': '-lnppisu_static -lnppicom_static -lnppig_static -lnppc_static -lculibos -lfreeimage',
+             'boundSegmentsNPP': '-lnppisu_static -lnppif_static -lnppial_static -lnppc_static -lculibos -lfreeimage'}
+DEPS = {'cuda-c-linking': ['llvm-14-dev'], 'simpleMPI': ['libopenmpi-dev', 'openmpi-bin'], 'argus': ['libgtk-3-dev']}
+
+VOLTA = 'needs a GPU with Volta features (sm_70) or newer; the Nano has a Maxwell GPU (sm_53)'
+AMPERE = 'needs the tensor cores of an Ampere GPU (sm_80) or newer; the Nano has a Maxwell GPU (sm_53)'
+PASCAL = 'needs kernels that start together on the whole GPU (sm_60, Pascal) or newer; the Nano has a Maxwell GPU (sm_53)'
+DLA = 'needs a deep learning accelerator (DLA); the Nano has none'
+NESTED = 'needs GPU code that starts other GPU code, and CUDA 12.9 has no library for that on the Nano (sm_53); the Full edition can run it'
+NVSCI = 'needs NvSci, which NVIDIA offers for Jetson Xavier and newer boards'
+TEGRA = 'NVIDIA does not support this on Jetson: %s'
+NOT_HERE = {
+    'LargeKernelParameter': 'needs kernel parameters of more than 4 KB (sm_70, Volta) or newer; the Nano has a Maxwell GPU (sm_53)',
+    'simpleAWBarrier': VOLTA, 'globalToShmemAsyncCopy': VOLTA, 'cudaTensorCoreGemm': VOLTA.replace('Volta features', 'tensor cores'),
+    'immaTensorCoreGemm': VOLTA.replace('Volta features', 'tensor cores'), 'bf16TensorCoreGemm': AMPERE,
+    'tf32TensorCoreGemm': AMPERE, 'dmmaTensorCoreGemm': AMPERE, 'conjugateGradientMultiBlockCG': PASCAL,
+    'conjugateGradientMultiDeviceCG': PASCAL + ', and more than one GPU',
+    'cuDLAErrorReporting': DLA, 'cuDLAHybridMode': DLA, 'cuDLAStandaloneMode': DLA, 'cuDLALayerwiseStatsHybrid': DLA,
+    'cuDLALayerwiseStatsStandalone': DLA, 'cudaNvSci': NVSCI, 'cudaNvSciNvMedia': NVSCI, 'cudaNvSciBufMultiplanar': NVSCI,
+    'nvJPEG': 'needs nvJPEG, which CUDA for the Nano does not have; the Multimedia API samples 05 and 06 use the JPEG hardware',
+    'nvJPEG_encoder': 'needs nvJPEG, which CUDA for the Nano does not have; the Multimedia API samples 05 and 06 use the JPEG hardware',
+    'simpleIPC': TEGRA % 'CUDA memory shared between processes', 'streamOrderedAllocationIPC': TEGRA % 'CUDA memory pools shared between processes',
+    'simpleP2P': TEGRA % 'copies between two GPUs', 'topologyQuery': TEGRA % 'the topology query, for more than one GPU',
+    'systemWideAtomics': TEGRA % 'atomic operations that the CPU and the GPU do on the same memory',
+    'vectorAddMMAP': TEGRA % 'the CUDA virtual memory functions', 'StreamPriorities': TEGRA % 'stream priorities',
+    'cuHook': TEGRA % 'the interposer library of this sample, which also needs a glibc older than 2.34',
+}
+# Multimedia API samples of R36 that need hardware or drivers that only newer boards have; mmapi has the sample for the Nano
+R36_ENCODER = 'needs the video encoder driver of Jetson Linux R36, which does not work on the Nano; build mmapi/%s instead'
+R36_CAMERA = 'needs the camera software of Jetson Linux R36, which does not support the Nano; build mmapi/%s instead'
+NOT_HERE_R36 = {'01_video_encode': R36_ENCODER % '01_video_encode', '03_video_cuda_enc': R36_ENCODER % '03_video_cuda_enc',
+                '15_multivideo_encode': R36_ENCODER % '15_multivideo_encode',
+                '16_multivideo_transcode': R36_ENCODER % '16_multivideo_transcode',
+                'encoder_unit_sample': R36_ENCODER % 'encoder_unit_sample',
+                '09_argus_camera_jpeg': R36_CAMERA % '09_camera_jpeg_capture',
+                '10_argus_camera_recording': R36_CAMERA % '10_camera_recording',
+                '13_argus_multi_camera': R36_CAMERA % '13_multi_camera', '17_frontend': R36_CAMERA % 'frontend'}
+# VPI samples and backends for engines of newer boards (VPI documentation, dense optical flow: NVENC is for Xavier only)
+NOT_HERE_VPI = {'vpi1': {'13-optflow_dense': 'needs the motion search engine (NVENC) of Jetson Xavier; 12-optflow_lk runs on the Nano'},
+                'vpi2': {'13-optflow_dense': 'needs an optical flow engine (OFA); the Nano has none; 12-optflow_lk runs on the Nano'}}
+VPI_ENGINES = {'pva': 'a vision accelerator (PVA)', 'ofa': 'an optical flow engine (OFA)', 'nvenc': 'the motion search engine (NVENC) of newer boards'}
+# samples whose program has another name than the folder
+PROGRAM = {'mmapi': {'01_video_encode': 'video_encode'}, 'cudnn': {'RNN_v8.0': 'RNN'}}
+
+
+class Stop(Exception):
+    pass
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+class Board:
+    """Where things are. The PC build of this project gives a file with other places in JNR_SAMPLES_PLACES."""
+
+    def __init__(self):
+        p = json.loads(Path(os.environ['JNR_SAMPLES_PLACES']).read_text()) if os.environ.get('JNR_SAMPLES_PLACES') else {}
+        self.cross = bool(p)
+        self.edition = p.get('edition') or self.read_edition()
+        self.version = {'full': '11.8', 'modern': '12.9'}[self.edition]
+        self.cuda = p.get('cuda', '/usr/local/cuda')
+        self.gxx = p.get('gxx', 'g++-11' if self.edition == 'full' else 'g++')
+        self.root = Path(p.get('root', '/'))
+        self.make = p.get('make', [])
+        self.cmake = p.get('cmake', [])
+        self.path = p.get('path')
+        self.nvvm = p.get('nvvm', '%s/nvvm' % self.cuda)
+        self.r32 = p.get('r32', {})
+
+    @staticmethod
+    def read_edition():
+        try:
+            e = json.loads(Path('/etc/nano-reborn/edition.json').read_text())
+        except OSError:
+            raise Stop('this board has no /etc/nano-reborn/edition.json')
+        text = json.dumps(e).lower()
+        for name in ('full', 'modern'):
+            if str(e.get('edition', '')).lower() == name or (e.get('edition') is None and name in text):
+                return name
+        raise Stop('/etc/nano-reborn/edition.json names no edition')
+
+    def at(self, path):
+        return self.root / str(path).lstrip('/')
+
+    def source(self, s):
+        return self.at({'cuda': '/usr/local/cuda-%s/samples' % self.version,
+                        'nvvm': '/usr/local/cuda-11.8/nvvm/libnvvm-samples' if self.edition == 'full' else
+                        '/usr/local/cuda-12.9/samples/Samples/7_libNVVM', 'cuda-10.2': KIT / 'cuda-10.2-samples',
+                        'cudnn': '/usr/src/cudnn_samples_' + ('v8' if self.edition == 'full' else 'v9'),
+                        'vpi1': KIT / 'vpi1-r32/samples', 'vpi2': '/opt/nvidia/vpi2/samples', 'mmapi': '/usr/src/jetson_multimedia_api_r32',
+                        'argus': '/usr/src/jetson_multimedia_api_r32', 'mmapi-r36': '/usr/src/jetson_multimedia_api'}[s])
+
+
+class Sample:
+    def __init__(self, set_, name, rel, route, why=None):
+        self.set, self.name, self.rel, self.route, self.why = set_, name, rel, route, why
+
+    @property
+    def label(self):
+        return self.set + '/' + self.name
+
+
+def leaves(top, names):
+    dirs = {p.parent for n in names for p in top.rglob(n)}
+    return sorted(d for d in dirs if not any(d in o.parents for o in dirs))
+
+
+def discover(b, sets=SETS):
+    """{set: [Sample]} of what is installed"""
+    out = {}
+    for s in sets:
+        src = b.source(s)
+        if not src.is_dir():
+            continue
+        found = []
+        if s == 'cuda':
+            for d in leaves(src / 'Samples', ('Makefile', 'CMakeLists.txt')):
+                if '7_libNVVM' in d.parts:
+                    continue
+                route = 'cmake' if (d / 'CMakeLists.txt').is_file() else 'make'
+                found.append(Sample(s, d.name, d.relative_to(src), route,
+                                    NESTED if b.edition == 'modern' and d.name.startswith('cdp') else NOT_HERE.get(d.name)))
+        elif s == 'nvvm':
+            for p in sorted(src.glob('*/*.c')):
+                found.append(Sample(s, p.parent.name, p.relative_to(src), 'cc',
+                                    NESTED if b.edition == 'modern' and p.parent.name == 'device-side-launch' else None))
+            if (src / 'cuda-c-linking').is_dir():
+                found.append(Sample(s, 'cuda-c-linking', Path('cuda-c-linking/cuda-c-linking.cpp'), 'cc'))
+        elif s == 'cuda-10.2':
+            for d in leaves(src / '7_CUDALibraries', ('Makefile',)):
+                found.append(Sample(s, d.name, d.relative_to(src), 'make'))
+        elif s in ('cudnn', 'mmapi', 'mmapi-r36'):
+            top = src if s == 'cudnn' else src / 'samples'
+            for d in leaves(top, ('Makefile',)):
+                rel = d.relative_to(src)
+                if 'common' in rel.parts:
+                    continue
+                why = None
+                if d.name == '04_video_dec_trt' and s == 'mmapi':
+                    why = 'needs TensorRT 8.2 for CUDA 10.2, which the SDK does not install; mmapi-r36 has it for TensorRT 8.5' \
+                        if b.edition == 'full' else 'needs TensorRT, and no TensorRT for CUDA 12 has code for the Nano (sm_53)'
+                elif d.name == '04_video_dec_trt' and b.edition != 'full':
+                    why = 'needs TensorRT, and no TensorRT for CUDA 12 has code for the Nano (sm_53)'
+                elif s == 'mmapi-r36':
+                    why = NOT_HERE_R36.get(d.name)
+                found.append(Sample(s, d.name, rel, 'make', why))
+        elif s in ('vpi1', 'vpi2'):
+            for d in sorted({p.parent for n in ('CMakeLists.txt', 'main.py') for p in src.glob('*/' + n)}):
+                found.append(Sample(s, d.name, d.relative_to(src), 'cmake' if (d / 'CMakeLists.txt').is_file() else 'python',
+                                    NOT_HERE_VPI[s].get(d.name)))
+        elif s == 'argus':
+            for p in sorted(src.glob('argus/samples/*/CMakeLists.txt')) + sorted(src.glob('argus/apps/*/CMakeLists.txt')):
+                if p.parent.name not in ('utils', 'l4t_droid', 'l4tdroid_App'):
+                    found.append(Sample(s, p.parent.name if p.parent.parent.name == 'samples' else 'argus_camera',
+                                        p.parent.relative_to(src), 'cmake'))
+        out[s] = found
+    return out
+
+
+def select(b, words):
+    """The samples that the words name: a set, a sample, or set/sample. No word: everything that is installed."""
+    have = discover(b)
+    if not have:
+        raise Stop('no samples are installed: sudo nano-reborn-sdk install')
+    if not words:
+        return [x for s in have.values() for x in s]
+    out = []
+    for w in words:
+        if w in SETS:
+            if w not in have:
+                raise Stop('the samples of %s are not installed' % WHAT[w])
+            hits = have[w]
+        else:
+            hits = [x for s in have.values() for x in s if w in (x.name, x.label)]
+            if not hits:
+                raise Stop('no sample is called %s (jnr-samples list shows the names)' % w)
+        out += [h for h in hits if h not in out]
+    return out
+
+
+def default_jobs():
+    """One compiler for each 1.2 GB of free memory, at most one per processor"""
+    try:
+        free = int(re.search(r'MemAvailable:\s+(\d+)', Path('/proc/meminfo').read_text())[1]) / 1e6
+    except (OSError, TypeError):
+        free = 1
+    return max(1, min(os.cpu_count() or 1, int(free / 1.2)))
+
+
+def copy_tree(src, dst):
+    """Copies a source tree into the user's folder. Files that are there already stay as they are."""
+    for d, dirs, files in os.walk(src):
+        dirs[:] = [x for x in dirs if x not in ('bin',) or Path(d) != src]
+        out = Path(dst) / os.path.relpath(d, src)
+        out.mkdir(parents=True, exist_ok=True)
+        for x in list(dirs):
+            if os.path.islink(os.path.join(d, x)):
+                files.append(x)
+                dirs.remove(x)
+        for f in files:
+            a, z = Path(d) / f, out / f
+            if z.exists() or z.is_symlink():
+                continue
+            if a.is_symlink():
+                target = a.resolve()
+                if target.is_dir():
+                    shutil.copytree(target, z, symlinks=False)
+                elif target.is_file():
+                    shutil.copy2(target, z)
+            else:
+                shutil.copy2(a, z)
+
+
+class Builder:
+    def __init__(self, b, args):
+        self.b, self.top, self.jobs, self.verbose = b, Path(args.dir).expanduser().absolute(), args.jobs or default_jobs(), args.verbose
+        self.log = self.top / 'log'
+        self.log.mkdir(parents=True, exist_ok=True)
+        self.env = {k: v for k, v in os.environ.items() if k not in ('NVCC_PREPEND_FLAGS', 'NVCC_APPEND_FLAGS', 'CPPFLAGS', 'LDFLAGS',
+                                                                    'MAKEFLAGS', 'SMS', 'JNR_SAMPLES_PLACES')}
+        if b.path:
+            self.env['PATH'] = b.path
+        self.env['CUDA_PATH'] = str(b.cuda)
+        self.done = set()
+
+    def call(self, cmd, log, cwd=None, append=False, env=None):
+        with open(log, 'ab' if append else 'wb') as f:
+            f.write((' '.join(map(str, cmd)) + '\n').encode())
+            f.flush()
+            r = subprocess.run([str(c) for c in cmd], cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                               env=env or self.env).returncode
+        if self.verbose or (r and os.environ.get('JNR_SAMPLES_SHOW')):
+            say(Path(log).read_text(errors='replace'))
+        return r
+
+    def work(self, s):
+        """The user's copy of the sources of a set"""
+        name = 'argus-mmapi' if s in ('mmapi', 'argus') else s
+        dst = self.top / name
+        if name not in self.done:
+            src = self.b.source(s)
+            if s == 'cuda':
+                for part in ('Common', 'cmake', 'LICENSE'):
+                    if (src / part).is_dir():
+                        copy_tree(src / part, dst / part)
+                    elif (src / part).is_file():
+                        dst.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src / part, dst / part)
+            else:
+                copy_tree(src, dst)
+            self.done.add(name)
+        return dst
+
+    # ---- programs ----
+    @staticmethod
+    def programs(d, depth=3):
+        out = []
+        for p in sorted(Path(d).rglob('*')):
+            if len(p.relative_to(d).parts) > depth or 'CMakeFiles' in p.parts or not p.is_file() or p.is_symlink():
+                continue
+            with open(p, 'rb') as f:
+                h = f.read(20)
+            if h[:4] == b'\x7fELF' and h[16] in (2, 3) and os.access(p, os.X_OK) and not p.name.endswith('.so'):
+                out.append(p)
+        return out
+
+    def result(self, x, d, rc, log, before=0.0):
+        progs = [p for p in self.programs(d) if p.stat().st_mtime >= before]
+        if rc or not progs:
+            text = Path(log).read_text(errors='replace') if Path(log).is_file() else ''
+            warn = re.findall(r'^(?:>>> )?WARNING ?-? ?(.*?)(?: <<<)?$', text, re.M)
+            err = re.findall(r'^.*(?:error:|cannot find|No rule to make target|undefined reference).*$', text, re.M)
+            why = (err or warn or ['see the log'])[0].strip()
+            return {'state': 'failed', 'why': why[:200], 'log': str(log)}
+        return {'state': 'built', 'programs': [str(p) for p in progs]}
+
+    # ---- the routes ----
+    def make_cuda(self, x):
+        top = self.work('cuda')
+        copy_tree(self.b.source('cuda') / x.rel, top / x.rel)
+        d, log = top / x.rel, self.log / ('cuda-%s.log' % x.name)
+        lib = self.b.at(LIB)
+        args = ['TARGET_ARCH=aarch64', 'SMS=53', 'CUDA_PATH=%s' % self.b.cuda, 'HOST_COMPILER=%s' % self.b.gxx, 'GLPATH=%s' % lib,
+                'GLLINK=-L%s' % lib, 'DFLT_PATH=%s' % lib, 'HEADER_SEARCH_PATH=%s' % self.b.at('/usr/include'),
+                'VULKAN_SDK_PATH=%s' % self.b.at('/usr'),
+                'EXTRA_NVCCFLAGS=-I../../../Common -I../../../Common/UtilNPP --cudart=shared'] + self.b.make
+        rc = self.call(['make', '-C', d, '-j%d' % self.jobs] + args, log)
+        return self.result(x, d, rc, log)
+
+    def cmake_cuda(self, xs):
+        """All CMake samples in one configuration: looking at the compilers takes long on the Nano"""
+        top = self.work('cuda')
+        for x in xs:
+            copy_tree(self.b.source('cuda') / x.rel, top / x.rel)
+        lists, build, log = top / 'CMakeLists.txt', top / 'build', self.log / 'cuda-configure.log'
+        known = re.findall(r'^add_subdirectory\("(.+)"\)$', lists.read_text(), re.M) if lists.is_file() else []
+        rels, xs = sorted({r for r in known if (top / r).is_dir()} | {x.rel.as_posix() for x in xs}), list(xs)
+        while True:
+            text = ('# written by jnr-samples: the samples that you asked for\ncmake_minimum_required(VERSION 3.20)\n'
+                    'project(nano-cuda-samples LANGUAGES C CXX CUDA)\n' + ''.join('add_subdirectory("%s")\n' % r for r in rels))
+            if not lists.is_file() or lists.read_text() != text:
+                lists.write_text(text)
+            say('  configuring %d CUDA samples (this takes some minutes on the Nano)' % len(rels))
+            rc = self.call(['cmake', '-S', top, '-B', build, '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TEGRA=ON',
+                            '-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared', '-DCMAKE_CUDA_FLAGS=-Wno-deprecated-gpu-targets'] +
+                           ([] if self.b.cross else ['-DCMAKE_CUDA_COMPILER=%s/bin/nvcc' % self.b.cuda]) + self.b.cmake, log)
+            conf = log.read_text(errors='replace')
+            # one sample that CMake refuses must not stop the others: take it out and configure again
+            wrong = dict(re.findall(r'^CMake Error at (Samples/\S+)/CMakeLists\.txt.*:\n+ +(.*)$', conf, re.M)) if rc else {}
+            if not set(wrong) & set(rels):
+                break
+            rels = [r for r in rels if r not in wrong]
+            for x in [x for x in xs if x.rel.as_posix() in wrong]:
+                shutil.copy2(log, self.log / ('cuda-%s.log' % x.name))
+                yield x, {'state': 'failed', 'why': 'CMake: ' + wrong[x.rel.as_posix()], 'log': str(self.log / ('cuda-%s.log' % x.name))}
+                xs.remove(x)
+            if not xs:
+                return
+        for x in xs:
+            if rc:
+                yield x, {'state': 'failed', 'why': 'CMake stopped: ' + (re.findall(r'CMake Error.*', conf) or [''])[0], 'log': str(log)}
+                continue
+            d, slog = build / x.rel, self.log / ('cuda-%s.log' % x.name)
+            r = self.call(['make', '-C', d, '-j%d' % self.jobs], slog)
+            res = self.result(x, d, r, slog)
+            if res['state'] == 'failed' and not r:
+                m = re.findall(r"^-- (.*not (?:found|supported).*'?%s\b.*)$" % re.escape(x.name), conf, re.M)
+                res['why'], res['log'] = (m or ['CMake made no rule for it'])[0], str(log)
+            yield x, res
+
+    def make_cudnn(self, x):
+        d, log = self.work('cudnn') / x.rel, self.log / ('cudnn-%s.log' % x.name)
+        rc = self.call(['make', '-C', d, '-j%d' % self.jobs, 'TARGET_ARCH=aarch64', 'SMS=53', 'CUDA_PATH=%s' % self.b.cuda,
+                        'HOST_COMPILER=%s' % self.b.gxx] + self.b.make, log)
+        return self.result(x, d, rc, log)
+
+    def cmake_vpi(self, x):
+        d = self.work(x.set) / x.rel
+        if x.route == 'python':
+            return {'state': 'built', 'programs': [str(d / 'main.py')]}
+        build, log = d / 'build', self.log / ('%s-%s.log' % (x.set, x.name))
+        vpi = {'vpi1': KIT / 'vpi1-r32/lib64/cmake/vpi', 'vpi2': '/opt/nvidia/vpi2/lib/aarch64-linux-gnu/cmake/vpi'}[x.set]
+        opts = ['-Dvpi_DIR=%s' % self.b.at(vpi), '-DOpenCV_DIR=%s' % self.b.at(OPENCV / 'lib/cmake/opencv4'),
+                '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_DEFAULT_CMP0074=NEW'] + self.b.cmake
+        if x.set == 'vpi2':             # cuPVA names a function of the PVA driver that the Nano does not have; VPI does not call it
+            opts.append('-DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined')
+        rc = self.call(['cmake', '-S', d, '-B', build] + opts, log) or self.call(['make', '-C', build, '-j%d' % self.jobs], log, append=True)
+        return self.result(x, build, rc, log)
+
+    # ---- Jetson Linux R32 programs: g++-9 and CUDA 10.2, and only R32 libraries at link and at run time ----
+    def packages(self, xs):
+        """Takes out the samples whose Ubuntu packages are missing; the image leaves out large packages that few need"""
+        for x in list(xs):
+            missing = [] if self.b.cross else [p for p in DEPS.get(x.name, DEPS.get(x.set, [])) if subprocess.run(
+                ['dpkg-query', '-W', '-f', '${db:Status-Status}', p], capture_output=True, text=True).stdout != 'installed']
+            if missing:
+                xs.remove(x)
+                yield x, {'state': 'package missing', 'why': 'sudo apt install ' + ' '.join(missing)}
+
+    def r32_tools(self):
+        """A folder with the compiler wrapper and the names that the linker looks for"""
+        d = self.top / '.r32'
+        lib = d / 'lib'
+        g3, argus, cuda10 = (self.b.at(p) for p in (G3, ARGUS, CUDA10))
+        gxx = self.b.r32.get('gxx', '/usr/bin/g++-9')
+        for need, what in ((g3, 'the R32.7.6 driver files'), (cuda10 / 'bin/nvcc', 'CUDA 10.2'), (KIT / 'src/r32-uapi', None)):
+            if what and not Path(need).exists():
+                raise Stop('%s is missing (%s): sudo nano-reborn-sdk install' % (what, need))
+        lib.mkdir(parents=True, exist_ok=True)
+        names = {'libv4l2.so': g3 / 'libv4l2.so.0', 'libnvbuf_utils.so': g3 / 'libnvbuf_utils.so.1.0.0', 'libnvjpeg.so': g3 / 'libnvjpeg.so',
+                 'libcuda.so': g3 / 'libcuda.so.1.1', 'libnvv4l2.so': g3 / 'libnvv4l2.so',
+                 'libnvosd.so': self.b.at(R32_LIB / 'libnvosd.so')}
+        for n in ('libnvargus_socketclient.so', 'libnvargus.so', 'libnveglstream_camconsumer.so'):
+            names[n] = argus / n
+        for n, t in names.items():
+            if Path(t).exists():
+                (lib / n).unlink(missing_ok=True)
+                (lib / n).symlink_to(t)
+        # the build files of backend and frontend name it, but the code does not call it
+        (lib / 'libopencv_objdetect.so').write_text('/* empty */\n')
+        runpath = '%s:%s/lib64' % (G3, CUDA10)
+        # nvcc 10.2 takes g++-9; the Argus samples need a newer compiler and get the one of Ubuntu
+        for w, gxx in ((d / 'g++', self.b.r32.get('gxx_argus', '/usr/bin/g++')), (d / 'g++-9', gxx)):
+            w.write_text('''#!/bin/sh
+# written by jnr-samples: a compiler with the kernel headers of Jetson Linux R32 and with R32 libraries only
+link=1
+for a in "$@"; do case "$a" in -c | -E | -S | -M | -MM | -dumpversion | --version) link= ;; esac; done
+[ -z "$link" ] && exec %(gxx)s -isystem %(uapi)s "$@"
+exec %(gxx)s "$@" -L%(lib)s -L%(cuda)s/lib64 -Wl,--as-needed,--allow-shlib-undefined,--disable-new-dtags \\
+	-Wl,-rpath,%(run)s -Wl,-rpath-link,%(g3)s -Wl,-rpath-link,%(argus)s
+''' % {'gxx': gxx, 'uapi': self.b.at(KIT / 'src/r32-uapi'), 'lib': lib, 'cuda': cuda10, 'run': runpath, 'g3': g3, 'argus': argus})
+            w.chmod(0o755)
+        return w, lib, cuda10, self.b.at(KIT / 'src/cudagdb10/cuda-glibc-shim')
+
+    def cc_nvvm(self, x):
+        """One C file each. The PTX that libNVVM 12.9 writes needs a lower version number for the driver of the board."""
+        src = self.work('nvvm')
+        out, log = src / 'bin', self.log / ('nvvm-%s.log' % x.name)
+        out.mkdir(exist_ok=True)
+        opts = ['-I' + str(src / 'common/include'), '-I%s/include' % self.b.nvvm, '-I%s/include' % self.b.cuda,
+                '-DLIBCUDADEVRT="/usr/local/cuda/lib64/libcudadevrt.a"']
+        cxx = x.rel.suffix == '.cpp'
+        if cxx:                         # it makes its program with LLVM, and links device code that nvcc compiles
+            obj, lib = out / 'math-funcs64.o', out / 'libmathfuncs64.a'
+            nvcc = ['%s/bin/nvcc' % self.b.cuda, '-ccbin', self.b.gxx]
+            rc = self.call(nvcc + ['-arch=compute_53', '-dc', src / x.rel.parent / 'math-funcs.cu', '-o', obj], log) or \
+                self.call(nvcc + ['-lib', obj, '-o', lib], log, append=True)
+            if rc:
+                return self.result(x, out / 'none', rc, log)
+            opts += ['-std=c++14', '-I%s' % self.b.at('/usr/include/llvm-14'), '-I%s' % self.b.at('/usr/include/llvm-c-14'),
+                     '-L%s' % self.b.at(LIB), '-Wl,-rpath-link,%s' % self.b.at(LIB)]
+        link = ['-L%s/lib64' % self.b.nvvm, '-lnvvm', '-L%s/lib64' % self.b.cuda, '-L%s/lib64/stubs' % self.b.cuda, '-lcuda', '-lm',
+                '-Wl,-rpath,/usr/local/cuda/nvvm/lib64'] + (['-l:libLLVM-14.so'] if cxx else [])
+        cc, objs = self.b.gxx.replace('g++', 'gcc'), []
+        rc = 0
+        if self.b.edition == 'modern':
+            objs = [out / 'lower_ptx_version.o']
+            link += ['-Wl,--wrap=cuModuleLoadDataEx,--wrap=cuLinkAddData_v2']
+            rc = self.call([cc, '-O2', '-c', self.b.at(KIT / 'src/lower_ptx_version.c'), '-I%s/include' % self.b.cuda, '-o', objs[0]],
+                           log, append=cxx)
+        rc = rc or self.call([self.b.gxx if cxx else cc, '-O2', '-o', out / x.name, src / x.rel] + objs + opts + link, log, append=True)
+        if rc or not (out / x.name).is_file():
+            return self.result(x, out / 'none', rc, log)
+        for f in (src / x.rel).parent.glob('*.ll'):
+            shutil.copy2(f, out / f.name)
+        return {'state': 'built', 'programs': [str(out / x.name)]}
+
+    @staticmethod
+    def nvcc10(cuda, gxx, shim):
+        return 'NVCC=%s/bin/nvcc -ccbin %s -D__NV_NO_HOST_COMPILER_CHECK=1 -I%s' % (cuda, gxx, shim)
+
+    def make_cuda10(self, x):
+        gxx, lib, cuda, shim = self.r32_tools()
+        d, log = self.work('cuda-10.2') / x.rel, self.log / ('cuda-10.2-%s.log' % x.name)
+        rc = self.call(['make', '-C', d, 'TARGET_ARCH=aarch64', 'SMS=53', 'CUDA_PATH=%s' % cuda, self.nvcc10(cuda, gxx, shim),
+                        'LIBRARIES=' + LIBS_10_2[x.name]], log)
+        return self.result(x, d, rc, log)
+
+    def make_mmapi(self, x):
+        gxx, lib, cuda, shim = self.r32_tools()
+        d, log = self.work('mmapi') / x.rel, self.log / ('mmapi-%s.log' % x.name)
+        pixel = self.work('mmapi') / 'tools/GetPixel.py'        # a Python 2 program
+        if pixel.is_file():
+            pixel.write_text(re.sub(r'(?m)^(\s*)print ("[^\n]*)$', r'\1print(\2)', pixel.read_text()))
+        # NVIDIA's Rules.mk cuts its folder at the first "/samples" of the path, which can be a folder of the user
+        rc = self.call(['make', '-C', d, 'TOP_DIR=%s' % self.work('mmapi'), 'CPP=' + str(gxx), self.nvcc10(cuda, gxx, shim), 'CUDA_PATH=%s' % cuda, 'ENABLE_TRT=0', 'PYTHON=/usr/bin/python3',
+                        'GENCODE_FLAGS=-gencode arch=compute_53,code=sm_53', '-j1'] + self.b.r32.get('make', []), log)
+        return self.result(x, d, rc, log)
+
+    def cmake_argus(self, xs):
+        gxx, lib, cuda, shim = self.r32_tools()
+        top = self.work('argus') / 'argus'
+        lists = top / 'CMakeLists.txt'
+        orig = lists.with_name('CMakeLists.txt.nvidia')
+        if not orig.is_file():
+            shutil.copy2(lists, orig)
+        text = orig.read_text()
+        for n in ('l4t_droid', 'l4tdroid_App'):
+            text = re.sub(r'(?m)^add_subdirectory\(samples/%s\)\n' % n, '', text)
+        camera = any(x.name == 'argus_camera' for x in xs)
+        if not camera:
+            text = re.sub(r'(?m)^add_subdirectory\(apps/camera\)\n', '', text)
+        lists.write_text(text)
+        build, log = top / ('build-camera' if camera else 'build'), self.log / 'argus-configure.log'
+        # one set of EGL headers for all files: the ones that come with the samples and with Ubuntu declare EGLDisplay's
+        # native type differently
+        inc, l = top.parent / 'include', self.b.at(LIB)
+        opts = ['-DCMAKE_CXX_COMPILER=%s' % gxx.with_name('g++'), '-DCMAKE_CXX_FLAGS=-DUSE_X11 -I%s/include -I%s' % (top, inc), '-DCMAKE_BUILD_TYPE=Release',
+                '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+                '-DCMAKE_POLICY_DEFAULT_CMP0146=OLD', '-DOPENGLES_LIBRARY=%s/libGLESv2.so' % l, '-DOPENGLES_INCLUDE_DIR=%s' % inc,
+                '-DEGL_LIBRARY=%s/libEGL.so' % l, '-DEGL_INCLUDE_DIR=%s' % inc, '-DARGUS_LIBRARY=%s/libnvargus_socketclient.so' % lib,
+                '-DARGUS_LIBRARY_MULTIPROCESS=%s/libnvargus_socketclient.so' % lib,
+                '-DARGUS_INCLUDE_DIR=%s/include' % top, '-DNVMMAPI_LIBRARY=%s/libnvbuf_utils.so' % lib,
+                '-DNVMMAPI_INCLUDE_DIR=%s' % (top.parent / 'include'),
+                '-DCUDA_TOOLKIT_ROOT_DIR=%s' % cuda, '-DCUDA_HOST_COMPILER=%s' % gxx, '-DCUDA_USE_STATIC_CUDA_RUNTIME=OFF',
+                '-DCUDA_NVCC_FLAGS=-gencode;arch=compute_53,code=sm_53;-D__NV_NO_HOST_COMPILER_CHECK=1;-I%s' % shim] + self.b.r32.get('cmake', [])
+        rc = self.call(['cmake', '-S', top, '-B', build] + opts, log)
+        for x in xs:
+            if rc:
+                yield x, {'state': 'failed', 'why': (re.findall(r'CMake Error.*\n+\s*(.*)', log.read_text(errors='replace')) or ['CMake stopped'])[0],
+                          'log': str(log)}
+                continue
+            d, slog = build / x.rel.relative_to('argus'), self.log / ('argus-%s.log' % x.name)
+            yield x, self.result(x, d, self.call(['make', '-C', d, '-j%d' % self.jobs], slog), slog)
+
+    def r36_tools(self):
+        """The same for the R36 libraries of the image: the compiler of the edition, and the link names in one folder"""
+        d = self.top / '.r36'
+        lib = d / 'lib'
+        lib.mkdir(parents=True, exist_ok=True)
+        extra = KIT / 'r36/lib'
+        for n in ('libnvv4l2.so', 'libnvbufsurface.so', 'libnvbufsurftransform.so', 'libnvjpeg.so', 'libnvosd.so', 'libcuda.so'):
+            t = next((p for p in (self.b.at(R36 / n), self.b.at(extra / n)) if p.exists()), None)
+            if t:
+                (lib / n).unlink(missing_ok=True)
+                (lib / n).symlink_to(t)
+        # the build files of backend and 04 name this one library, and 04 needs the core library with it
+        (lib / 'libopencv_objdetect.so').write_text('INPUT(%s)\n' % ' '.join(
+            str(self.b.at(OPENCV / 'lib' / n)) for n in ('libopencv_objdetect.so', 'libopencv_core.so')))
+        w = d / 'g++'
+        w.write_text("""#!/bin/sh
+# written by jnr-samples: the compiler of the edition with the R36 libraries of the image
+for a in "$@"; do case "$a" in -c | -E | -S | -M | -MM | -dumpversion | --version) exec %(gxx)s "$@" -idirafter %(cv)s ;; esac; done
+exec %(gxx)s -L%(lib)s "$@" -Wl,--as-needed,--allow-shlib-undefined,-rpath,%(r36)s:%(extra)s
+""" % {'gxx': self.b.gxx, 'lib': lib, 'r36': R36, 'extra': extra, 'cv': self.b.at(OPENCV / 'include/opencv4')})
+        w.chmod(0o755)
+        return w
+
+    def make_mmapi_r36(self, x):
+        gxx = self.r36_tools()
+        d, log = self.work('mmapi-r36') / x.rel, self.log / ('mmapi-r36-%s.log' % x.name)
+        trt = 1 if x.name == '04_video_dec_trt' else 0
+        rc = self.call(['make', '-C', d, 'TOP_DIR=%s' % self.work('mmapi-r36'), 'CPP=%s' % gxx, 'ENABLE_TRT=%d' % trt,
+                        'NVCC=%s/bin/nvcc -ccbin %s' % (self.b.cuda, gxx), 'CUDA_PATH=%s' % self.b.cuda,
+                        'GENCODE_FLAGS=-gencode arch=compute_53,code=sm_53', 'PYTHON=/usr/bin/python3', '-j1'] +
+                       self.b.r32.get('make', []), log)
+        return self.result(x, d, rc, log)
+
+    def run(self, xs):
+        """Yields (sample, result) in the order in which they finish"""
+        for x in xs:
+            if x.why:
+                yield x, {'state': 'not for the Nano', 'why': x.why}
+        xs = [x for x in xs if not x.why]
+        yield from self.packages(xs)
+        for s in SETS:
+            here = [x for x in xs if x.set == s]
+            if not here:
+                continue
+            try:
+                if s == 'cuda':
+                    group = [x for x in here if x.route == 'cmake']
+                    if group:
+                        yield from self.cmake_cuda(group)
+                    here = [x for x in here if x.route != 'cmake']
+                elif s == 'argus':
+                    small = [x for x in here if x.name != 'argus_camera']
+                    for g in (small, [x for x in here if x.name == 'argus_camera']):
+                        if g:
+                            yield from self.cmake_argus(g)
+                    continue
+                f = {'cuda': self.make_cuda, 'cuda-10.2': self.make_cuda10, 'nvvm': self.cc_nvvm, 'cudnn': self.make_cudnn,
+                     'vpi1': self.cmake_vpi, 'vpi2': self.cmake_vpi, 'mmapi': self.make_mmapi, 'mmapi-r36': self.make_mmapi_r36}[s]
+                for x in here:
+                    try:
+                        yield x, f(x)
+                    except Stop as e:
+                        yield x, {'state': 'failed', 'why': str(e)}
+            except Stop as e:
+                for x in here:
+                    yield x, {'state': 'failed', 'why': str(e)}
+
+
+def cmd_list(b, a):
+    have = discover(b, a.names or SETS)
+    for s in a.names or SETS:
+        if s not in have:
+            say('%s: not installed' % WHAT[s])
+            continue
+        say('%s (%s): %d samples' % (WHAT[s], s, len(have[s])))
+        for x in have[s]:
+            say('  %-42s %s' % (x.name, x.why or ('ready to run' if prebuilt(b, x)[0] else '')))
+    return 0
+
+
+def cmd_build(b, a):
+    xs = select(b, a.names)
+    top = Path(a.dir).expanduser().absolute()
+    if a.clean:
+        for n in ('cuda', 'cuda-10.2', 'nvvm', 'cudnn', 'vpi1', 'vpi2', 'argus-mmapi', 'mmapi-r36', '.r32', '.r36', 'log'):
+            shutil.rmtree(top / n, ignore_errors=True)
+    build = Builder(b, a)
+    rec = top / 'results.json'
+    results = json.loads(rec.read_text()) if rec.is_file() else {}
+    start, count = time.monotonic(), {}
+    say('building %d samples in %s with %d compiler process(es)' % (len(xs), top, build.jobs))
+    for x, r in build.run(xs):
+        results[x.label] = r
+        rec.write_text(json.dumps(results, indent=1, sort_keys=True) + '\n')
+        count[r['state']] = count.get(r['state'], 0) + 1
+        say('%-17s %-45s %s' % (r['state'], x.label, r.get('why', '')))
+    say('%s in %d min' % (', '.join('%d %s' % (n, k) for k, n in sorted(count.items())), (time.monotonic() - start) / 60))
+    if count.get('failed'):
+        say('the output of the compilers is in %s' % build.log)
+    return 1 if count.get('failed') or not count.get('built') else 0
+
+
+def prebuilt(b, x):
+    """(program, files that it needs) of a sample that the image brings ready to run"""
+    d = b.source('cuda') / 'bin/aarch64/linux/release'
+    rec = d / 'programs.json'
+    if x.set != 'cuda' or not rec.is_file():
+        return None, []
+    r = json.loads(rec.read_text()).get(x.name)
+    return (d / r['program'], r['files']) if r and (d / r['program']).is_file() else (None, [])
+
+
+def cmd_run(b, a):
+    if not a.names:
+        raise Stop('usage: jnr-samples run SAMPLE [ARGUMENTS...]')
+    hits = select(b, a.names[:1])
+    if a.names[0] in SETS:
+        raise Stop('%s is a set; name one sample' % a.names[0])
+    if len(hits) > 1:
+        raise Stop('more than one sample has this name: ' + ', '.join(h.label for h in hits))
+    x, args = hits[0], a.names[1:]
+    if x.why:
+        say('%s does not run on the Nano: it %s.' % (x.name, x.why) if x.why.startswith('needs') else '%s does not run on the Nano. %s.' % (x.name, x.why))
+        return 3
+    # a VPI sample takes its engine, such as cuda or pva-nvenc-vic, as an argument
+    lacks = [VPI_ENGINES[w] for w in args[0].split('-') if w in VPI_ENGINES] if x.set in ('vpi1', 'vpi2') and args else []
+    if lacks:
+        say('%s %s does not run on the Nano: it needs %s. Use cuda or cpu.' % (x.name, args[0], ' and '.join(lacks)))
+        return 3
+    top = Path(a.dir).expanduser().absolute()
+    rec = top / 'results.json'
+    r = (json.loads(rec.read_text()) if rec.is_file() else {}).get(x.label, {})
+    progs = [Path(p) for p in r.get('programs', []) if Path(p).is_file()]
+    if progs:
+        prog = next((p for p in progs if p.name == PROGRAM.get(x.set, {}).get(x.name, x.name)), progs[0])
+        cwd = prog.parent
+    else:
+        prog, files = prebuilt(b, x)
+        if not prog:
+            raise Stop('%s is not built yet: jnr-samples build %s' % (x.name, x.label))
+        # programs read their kernels and data from the folder they start in, and write there: they get a copy of it
+        cwd = top / 'cuda' / x.rel
+        copy_tree(b.source('cuda') / x.rel, cwd)
+        copy_tree(b.source('cuda') / 'Common', top / 'cuda/Common')
+        for f in files:
+            shutil.copy2(prog.parent / f, cwd / Path(f).name)
+    env = dict(os.environ)
+    cmd = (['/usr/bin/python3'] if prog.suffix == '.py' else []) + [str(prog)] + args
+    if x.set == 'vpi1':
+        cmd = [str(KIT / 'bin/jsdk-vpi1-run'), '--opencv'] + cmd
+    elif x.set in ('cuda-10.2', 'mmapi', 'argus'):
+        cmd = [str(KIT / 'bin/jnr-r32-run')] + cmd
+    if x.name == 'simpleMPI':
+        cmd = ['mpirun', '-n', '2', '--oversubscribe'] + cmd
+    say('+ cd %s && %s' % (cwd, ' '.join(cmd)))
+    os.chdir(cwd)
+    try:
+        os.execvpe(cmd[0], cmd, env)
+    except OSError as e:
+        raise Stop('%s: %s' % (cmd[0], e.strerror))
+
+
+def cmd_deps(b, a):
+    for n, pk in DEPS.items():
+        say('%-14s sudo apt install %s' % (n, ' '.join(pk)))
+    say('Every other sample needs only the packages of the image.')
+    return 0
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog='jnr-samples', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('command', choices=('list', 'build', 'run', 'deps'))
+    p.add_argument('--dir', default='~/nano-samples')
+    p.add_argument('--jobs', type=int)
+    p.add_argument('--clean', action='store_true')
+    p.add_argument('--verbose', action='store_true')
+    p.add_argument('names', nargs='*')
+    rest = []
+    if 'run' in argv:                # the arguments after the sample's name belong to the sample
+        i = argv.index('run') + 1
+        while i < len(argv) and argv[i].startswith('-'):
+            i += 2 if argv[i] in ('--dir', '--jobs') else 1
+        argv, rest = argv[:i + 1], argv[i + 1:]
+    a = p.parse_intermixed_args(argv)          # options may stand before and after the names
+    a.names += rest
+    try:
+        if os.geteuid() == 0 and a.command == 'build' and not a.dir.startswith('/'):
+            raise Stop('build as a normal user, not as root')
+        if a.command == 'list' and set(a.names) - set(SETS):
+            raise Stop('sets are ' + ', '.join(SETS))
+        return {'list': cmd_list, 'build': cmd_build, 'run': cmd_run, 'deps': cmd_deps}[a.command](Board(), a)
+    except Stop as e:
+        print('jnr-samples: %s' % e, file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

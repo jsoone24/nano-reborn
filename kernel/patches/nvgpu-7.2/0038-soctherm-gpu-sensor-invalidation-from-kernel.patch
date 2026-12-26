@@ -1,0 +1,48 @@
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -432,7 +432,7 @@ static int gm20b_tegra_railgate(struct device *dev)
+ 
+ 	udelay(10);
+ 
+-	tegra_soctherm_gpu_tsens_invalidate(1);
++	tegra_soctherm_gpu_tsens_invalidate(true);
+ 
+ 	if (tegra_dvfs_is_rail_up(platform->gpu_rail)) {
+ 		ret = tegra_dvfs_rail_power_down(platform->gpu_rail);
+@@ -481,7 +481,7 @@ static int gm20b_tegra_unrailgate(struct device *dev)
+ 	gm20b_emc_floor_enable(platform, true);
+ #endif
+ 
+-	tegra_soctherm_gpu_tsens_invalidate(0);
++	tegra_soctherm_gpu_tsens_invalidate(false);
+ 
+ 	if (!platform->clk_reset) {
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
+--- a/drivers/gpu/nvgpu/os/linux/t210/platform_t210.c
++++ b/drivers/gpu/nvgpu/os/linux/t210/platform_t210.c
+@@ -71,9 +71,3 @@ int nvgpu_t210_gpu_clamp(bool enable)
+ 		dev_err(t210.dev, "GPU clamp %s failed: %d\n", enable ? "apply" : "release", err);
+ 	return err;
+ }
+-
+-void tegra_soctherm_gpu_tsens_invalidate(int invalidate)
+-{
+-	if (t210.dev)
+-		dev_warn_once(t210.dev, "soctherm GPU sensor invalidation is not ported (tracked gap)\n");
+-}
+--- a/drivers/gpu/nvgpu/os/linux/t210/platform_t210.h
++++ b/drivers/gpu/nvgpu/os/linux/t210/platform_t210.h
+@@ -31,10 +31,10 @@ int tegra_mc_flush_done(int client);
+ int nvgpu_t210_gpu_clamp(bool enable);
+ 
+ /*
+- * L4T toggles soctherm SENSOR_GPU_VALID around GPU railgating; upstream
+- * soctherm has no such control. Not ported: warns once (tracked gap).
++ * L4T toggles soctherm SENSOR_GPU_VALID around GPU railgating: provided by
++ * the kernel (BSP 0010, tegra_soctherm_gpu_tsens_invalidate()).
+  */
+-void tegra_soctherm_gpu_tsens_invalidate(int invalidate);
++#include <linux/l4t-providers.h>
+ 
+ /*
+  * GM20B GPCPLL C1 parameters are selected for revision > A04p (T210B01).

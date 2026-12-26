@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Writes the report about a camera service crash. It runs beside the restart of nvargus-daemon and does not delay it.
+[Unit]
+Description=Write a report about a crash of the camera service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/jnr-camera-report --pending
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=300
+ProtectSystem=strict
+ReadWritePaths=/var/lib/jnr-argus-watchdog
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

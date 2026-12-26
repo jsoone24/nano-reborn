@@ -1,0 +1,68 @@
+--- a/drivers/pci/controller/pci-tegra.c
++++ b/drivers/pci/controller/pci-tegra.c
+@@ -39,6 +39,7 @@
+ #include <linux/reset.h>
+ #include <linux/sizes.h>
+ #include <linux/slab.h>
++#include <linux/suspend.h>
+ #include <linux/vmalloc.h>
+ #include <linux/regulator/consumer.h>
+ 
+@@ -323,6 +324,8 @@ struct tegra_pcie_soc {
+ 
+ struct tegra_pcie {
+ 	struct device *dev;
++	/* system sleep left the controller and links up (s2idle) */
++	bool sleep_kept_link;
+ 
+ 	void __iomem *pads;
+ 	void __iomem *afi;
+@@ -2717,9 +2720,47 @@ poweroff:
+ 	return err;
+ }
+ 
++/*
++ * Suspend-to-idle keeps the SoC powered, so there is no need to power the
++ * controller, PHY and PEX clock down and retrain every link. If a link does not
++ * come back, the config read in the endpoint's pci_restore_state() raises an
++ * SError. Keep the links up for s2idle and let the endpoints handle their own
++ * D-states; deep sleep (SC7) still takes the full power-down path.
++ * pci_tegra.s2idle_keep_link=0 restores the old behaviour.
++ */
++static bool s2idle_keep_link = true;
++module_param(s2idle_keep_link, bool, 0644);
++MODULE_PARM_DESC(s2idle_keep_link,
++		 "Keep the controller and links powered across suspend-to-idle (default true)");
++
++static int tegra_pcie_pm_suspend_noirq(struct device *dev)
++{
++	struct tegra_pcie *pcie = dev_get_drvdata(dev);
++
++	pcie->sleep_kept_link = READ_ONCE(s2idle_keep_link) &&
++				pm_suspend_target_state == PM_SUSPEND_TO_IDLE;
++	if (pcie->sleep_kept_link)
++		return 0;
++
++	return tegra_pcie_pm_suspend(dev);
++}
++
++static int tegra_pcie_pm_resume_noirq(struct device *dev)
++{
++	struct tegra_pcie *pcie = dev_get_drvdata(dev);
++
++	if (pcie->sleep_kept_link) {
++		pcie->sleep_kept_link = false;
++		return 0;
++	}
++
++	return tegra_pcie_pm_resume(dev);
++}
++
+ static const struct dev_pm_ops tegra_pcie_pm_ops = {
+ 	RUNTIME_PM_OPS(tegra_pcie_pm_suspend, tegra_pcie_pm_resume, NULL)
+-	NOIRQ_SYSTEM_SLEEP_PM_OPS(tegra_pcie_pm_suspend, tegra_pcie_pm_resume)
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(tegra_pcie_pm_suspend_noirq,
++				  tegra_pcie_pm_resume_noirq)
+ };
+ 
+ static struct platform_driver tegra_pcie_driver = {

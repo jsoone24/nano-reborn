@@ -1,0 +1,18 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVPHSD 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+nvphsd \- power hint service
+.SH SYNOPSIS
+.B systemctl status nvphs.service
+.SH DESCRIPTION
+This service of NVIDIA Jetson Linux R32.7.6 takes hints from the graphics and video libraries and raises clock limits for them. The system starts it; you do not start it yourself.
+.I /usr/sbin/nvphsd
+is a small script of Nano Reborn that starts the program of NVIDIA with its own libraries.
+.SH EXIT STATUS
+.TP
+.B 69
+The R32 driver files are missing.
+.SH SEE ALSO
+.BR nvpmodel (8),
+.BR jetson_clocks (1)

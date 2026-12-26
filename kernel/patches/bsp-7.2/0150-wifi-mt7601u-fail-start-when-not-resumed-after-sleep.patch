@@ -1,0 +1,82 @@
+wifi: mt7601u: fail start at once when the device was not resumed after sleep
+
+When the USB core has logically disconnected the device after sleep, the PM
+core still resumes its child wiphy: ieee80211_reconfig() -> drv_start() ->
+mt7601u_mac_start() polled registers of a device whose MCU and DMA state
+mt7601u_suspend() had freed, until -ETIMEDOUT ("wiphy_resume [cfg80211]
+returned -110", "Hardware became unavailable upon resume" WARN, then a
+drv_stop WARN). The device is then enumerated again as a new phy.
+
+Mark the device in mt7601u_suspend() (MT7601U_STATE_SLEEP_LOST) and clear the
+mark when mt7601u_resume()/reset_resume re-initialised the hardware.
+mt7601u_start() returns -ENODEV at once while the mark is set. The mark is new
+state, not MT7601U_STATE_INITIALIZED, because probe sets INITIALIZED only
+after ieee80211_register_hw(), so an early ifup would race it. mac80211 still
+prints its "Hardware became unavailable" WARN (any start error does); this
+patch removes these timeouts. Module parameter mt7601u.resume_failfast (bool,
+0644, default Y); N gives the upstream behaviour.
+
+--- a/drivers/net/wireless/mediatek/mt7601u/main.c
++++ b/drivers/net/wireless/mediatek/mt7601u/main.c
+@@ -7,12 +7,32 @@
+ #include "mt7601u.h"
+ #include "mac.h"
+ #include <linux/etherdevice.h>
++#include <linux/module.h>
++
++/*
++ * BSP 0150. When the USB core could not resume the device after a system sleep
++ * (it was reset-resumed and dropped off its hub port), mt7601u_resume() never
++ * ran and the MCU/DMA state freed by mt7601u_suspend() is gone. mac80211 still
++ * resumes the wiphy and calls start: every register poll then times out
++ * (-ETIMEDOUT after 1.1 s) before the device is re-enumerated anyway. Fail that
++ * start at once instead.
++ * resume_failfast=N restores the upstream behaviour.
++ */
++static bool resume_failfast = true;
++module_param(resume_failfast, bool, 0644);
++MODULE_PARM_DESC(resume_failfast, "Fail start at once when the device was not resumed after a system sleep (default: Y)");
+ 
+ static int mt7601u_start(struct ieee80211_hw *hw)
+ {
+ 	struct mt7601u_dev *dev = hw->priv;
+ 	int ret;
+ 
++	if (READ_ONCE(resume_failfast) &&
++	    test_bit(MT7601U_STATE_SLEEP_LOST, &dev->state)) {
++		dev_warn(dev->dev, "jnr0150: not resumed after system sleep, start fails (-ENODEV)\n");
++		return -ENODEV;
++	}
++
+ 	mutex_lock(&dev->mutex);
+ 
+ 	ret = mt7601u_mac_start(dev);
+--- a/drivers/net/wireless/mediatek/mt7601u/mt7601u.h
++++ b/drivers/net/wireless/mediatek/mt7601u/mt7601u.h
+@@ -129,6 +129,8 @@ enum {
+ 	MT7601U_STATE_SCANNING,
+ 	MT7601U_STATE_READING_STATS,
+ 	MT7601U_STATE_MORE_STATS,
++	/* BSP 0150: suspended, hardware not re-initialized by a resume yet */
++	MT7601U_STATE_SLEEP_LOST,
+ };
+ 
+ DECLARE_EWMA(rssi, 10, 4);
+--- a/drivers/net/wireless/mediatek/mt7601u/usb.c
++++ b/drivers/net/wireless/mediatek/mt7601u/usb.c
+@@ -341,6 +341,7 @@ static int mt7601u_suspend(struct usb_interface *usb_intf, pm_message_t state)
+ {
+ 	struct mt7601u_dev *dev = usb_get_intfdata(usb_intf);
+ 
++	set_bit(MT7601U_STATE_SLEEP_LOST, &dev->state);
+ 	mt7601u_cleanup(dev);
+ 
+ 	return 0;
+@@ -356,6 +357,7 @@ static int mt7601u_resume(struct usb_interface *usb_intf)
+ 		return ret;
+ 
+ 	set_bit(MT7601U_STATE_INITIALIZED, &dev->state);
++	clear_bit(MT7601U_STATE_SLEEP_LOST, &dev->state);
+ 
+ 	return 0;
+ }

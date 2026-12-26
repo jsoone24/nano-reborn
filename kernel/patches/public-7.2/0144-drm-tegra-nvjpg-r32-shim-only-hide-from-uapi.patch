@@ -1,0 +1,97 @@
+drm/tegra: nvjpg: R32-shim-only NVJPG, hide the client from the DRM UAPI
+
+Every edition DTB disables nvjpg@54380000 because a DRM UAPI client
+(tegra_drm.h: DRM_IOCTL_TEGRA_CHANNEL_OPEN/MAP/SUBMIT with host1x_class 0xc0)
+reaches the engine without the R32 path's checks. The R32 path through the
+nvhost shim (/dev/nvhost-nvjpg) needs the node enabled, which also registers
+the tegra-drm NVJPG client.
+
+Keep the client registered (falcon firmware is allocated through
+client->drm and the shim channel is created in nvjpg_init), but add
+tegra_drm_client.no_uapi and skip such clients in both class lookups:
+- uapi.c tegra_drm_find_client(): CHANNEL_OPEN returns -ENODEV.
+- drm.c tegra_open_channel() (CONFIG_DRM_TEGRA_STAGING): -ENODEV.
+The legacy lookup also refuses clients without ops->open_channel. NVENC
+and NVJPG have no open_channel op, so a render-node OPEN_CHANNEL for their
+classes dereferenced a NULL pointer in tegra_client_open() before.
+
+tegra_drm.nvjpg_uapi (bool, 0444, default N) restores the DRM UAPI exposure.
+The parameter description carries the marker "jnr0144-nvjpg-r32-shim-only"
+which the edition image builder requires in tegra-drm.ko before it keeps the
+NVJPG node enabled. The probe logs "BSP 0144: tegra-drm UAPI refused, nvhost
+shim enabled".
+
+--- a/drivers/gpu/drm/tegra/drm.c
++++ b/drivers/gpu/drm/tegra/drm.c
+@@ -473,6 +473,10 @@
+ 
+ 	list_for_each_entry(client, &tegra->clients, list)
+ 		if (client->base.class == args->client) {
++			/* jnr 0144: hidden clients and clients without a legacy channel op */
++			if (client->no_uapi || !client->ops || !client->ops->open_channel)
++				break;
++
+ 			err = tegra_client_open(fpriv, client, context);
+ 			if (err < 0)
+ 				break;
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -107,6 +107,11 @@
+ 
+ 	/* Set by driver */
+ 	unsigned int version;
++	/*
++	 * jnr 0144: client stays registered (falcon firmware allocation,
++	 * nvhost shim) but is never returned by a DRM channel-open lookup.
++	 */
++	bool no_uapi;
+ 	const struct tegra_drm_client_ops *ops;
+ };
+ 
+--- a/drivers/gpu/drm/tegra/nvjpg.c
++++ b/drivers/gpu/drm/tegra/nvjpg.c
+@@ -40,6 +40,17 @@
+ 	return container_of(client, struct nvjpg, client);
+ }
+ 
++/*
++ * jnr 0144: R32-shim-only NVJPG. Default N: the tegra-drm NVJPG client is
++ * hidden from DRM_IOCTL_TEGRA_CHANNEL_OPEN and the legacy OPEN_CHANNEL, so
++ * DRM UAPI clients (render nodes) cannot submit NVJPG jobs; the
++ * nvhost shim (/dev/nvhost-nvjpg) is unaffected. Read-only at runtime.
++ */
++static bool nvjpg_uapi;
++module_param(nvjpg_uapi, bool, 0444);
++MODULE_PARM_DESC(nvjpg_uapi,
++		 "jnr0144-nvjpg-r32-shim-only: expose NVJPG to the tegra-drm UAPI (default N, R36 NVJPG refused)");
++
+ static int nvjpg_init(struct host1x_client *client)
+ {
+ 	struct tegra_drm_client *drm = host1x_to_drm_client(client);
+@@ -73,10 +84,15 @@
+ 		goto free_channel;
+ 	}
+ 
++	drm->no_uapi = !nvjpg_uapi;
++
+ 	err = tegra_drm_register_client(tegra, drm);
+ 	if (err < 0)
+ 		goto free_syncpt;
+ 
++	dev_info(nvjpg->dev, "jnr0144: tegra-drm UAPI %s, nvhost shim enabled\n",
++		 drm->no_uapi ? "refused" : "ALLOWED");
++
+ 	nvjpg->nvhost = tegra_nvhost_channel_register(client, nvjpg->channel, nvjpg->clk,
+ 						      HOST1X_CLASS_NVJPG, "nvjpg");
+ 	if (IS_ERR(nvjpg->nvhost)) {
+--- a/drivers/gpu/drm/tegra/uapi.c
++++ b/drivers/gpu/drm/tegra/uapi.c
+@@ -72,7 +72,7 @@
+ 	struct tegra_drm_client *client;
+ 
+ 	list_for_each_entry(client, &tegra->clients, list)
+-		if (client->base.class == class)
++		if (client->base.class == class && !client->no_uapi)
+ 			return client;
+ 
+ 	return NULL;

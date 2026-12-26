@@ -1,0 +1,192 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: [PATCH] gpu: nvgpu: TSG-credited channel watchdog also owns the acquire timeout
+
+0065 rewinds a channel watchdog while any channel of its TSG progresses. It
+does not touch the PBDMA acquire timeout: nvgpu_channel_setup_bind() programs
+RAMFC acquire with pbdma_acquire_val(limit_ms) = 80 % of ch_wdt_timeout_ms in
+1024 PTIMER ns units. GM20B PTIMER advances 384/625 as fast as real time, so
+the hardware timer expires 4000 x 625/384 = 6510 ms after the acquire starts
+(30000 ms limit: 39062 ms). Software TSG progress cannot rewind a hardware
+timer.
+
+With ch_wdt_tsg_progress on, program the acquire timeout from a new TSG
+credit limit (debugfs gpu.0/ch_wdt_tsg_limit_ms, default 300000; 0
+disables the hardware acquire timeout) instead of from limit_ms, and
+bound the sibling credit itself by the same limit: a channel whose own
+{gp,pb}_get has not moved for ch_wdt_tsg_limit_ms no longer gets
+rewound by siblings and falls back to the stock per-channel rule, so it
+is recovered at most ch_wdt_tsg_limit_ms + ch_wdt_timeout_ms after its
+own last progress even while the TSG keeps progressing.
+
+A wait on which nothing in the TSG progresses is still recovered after
+ch_wdt_timeout_ms by the waiting channel's software watchdog: the
+acquire blocks the job's post-fence increment, so the tracked job stays
+pending and its watchdog stays armed.
+
+ch_wdt_tsg_progress=N keeps the stock R32 semantics, including the
+80 % hardware acquire timeout, for channels set up afterwards. The
+acquire value is latched at channel setup, as ch_wdt_timeout_ms is.
+
+--- a/drivers/gpu/nvgpu/common/fifo/channel.c	2026-10-29 20:32:03.089093399 +0900
++++ b/drivers/gpu/nvgpu/common/fifo/channel.c	2026-10-29 20:34:06.298499338 +0900
+@@ -1266,6 +1266,24 @@
+ 
+ 	if (!nvgpu_is_timeouts_enabled(c->g) || !c->timeout.enabled) {
+ 		acquire_timeout = 0;
++	} else if (g->ch_wdt_tsg_progress) {
++		/*
++		 * The PBDMA semaphore acquire timeout is a hardware timer
++		 * (pbdma_acquire_val(): 80 % of the value, counted in PTIMER
++		 * units, which on GM20B advance 384/625 as fast as real time).
++		 * TSG progress cannot rewind it, so with the default 5 s
++		 * channel watchdog it recovered a channel waiting for a busy
++		 * sibling after about 6.5 s although the TSG kept completing
++		 * jobs. With TSG progress counted, derive it from the TSG
++		 * credit limit instead: the software watchdog of the waiting
++		 * channel (which stays armed while its acquire blocks the
++		 * tracked job) still recovers a wait on which nothing in the
++		 * TSG progresses after ch_wdt_timeout_ms. 0 disables the
++		 * hardware acquire timeout.
++		 */
++		acquire_timeout = g->ch_wdt_tsg_limit_ms == 0U ? 0UL :
++			(g->ch_wdt_tsg_limit_ms > c->timeout.limit_ms ?
++			 g->ch_wdt_tsg_limit_ms : c->timeout.limit_ms);
+ 	} else {
+ 		acquire_timeout = c->timeout.limit_ms;
+ 	}
+@@ -1434,6 +1452,7 @@
+ 	ch->timeout.gp_get = ch->g->ops.fifo.userd_gp_get(ch->g, ch);
+ 	ch->timeout.pb_get = ch->g->ops.fifo.userd_pb_get(ch->g, ch);
+ 	ch->timeout.tsg_progress = gk20a_channel_tsg_progress_read(ch);
++	ch->timeout.own_progress_ms = nvgpu_current_time_ms();
+ 	ch->timeout.running = true;
+ 	nvgpu_timeout_init(ch->g, &ch->timeout.timer,
+ 			ch->timeout.limit_ms,
+@@ -1532,6 +1551,23 @@
+ 	nvgpu_spinlock_release(&ch->timeout.lock);
+ }
+ 
++/*
++ * Rewind on progress of a TSG sibling only: like
++ * gk20a_channel_timeout_rewind(), but keep the time of this channel's own
++ * last progress, which bounds the sibling credit (ch_wdt_tsg_limit_ms).
++ */
++static void gk20a_channel_timeout_rewind_tsg(struct channel_gk20a *ch)
++{
++	nvgpu_spinlock_acquire(&ch->timeout.lock);
++	if (ch->timeout.running) {
++		s64 own_progress_ms = ch->timeout.own_progress_ms;
++
++		__gk20a_channel_timeout_start(ch);
++		ch->timeout.own_progress_ms = own_progress_ms;
++	}
++	nvgpu_spinlock_release(&ch->timeout.lock);
++}
++
+ /**
+  * Rewind the timeout on each non-dormant channel.
+  *
+@@ -1575,6 +1611,8 @@
+ 	u64 pb_get;
+ 	u64 new_pb_get;
+ 	int tsg_progress;
++	s64 own_progress_ms;
++	s64 own_idle_ms;
+ 
+ 	nvgpu_log_fn(g, " ");
+ 
+@@ -1589,7 +1627,9 @@
+ 	gp_get = ch->timeout.gp_get;
+ 	pb_get = ch->timeout.pb_get;
+ 	tsg_progress = ch->timeout.tsg_progress;
++	own_progress_ms = ch->timeout.own_progress_ms;
+ 	nvgpu_spinlock_release(&ch->timeout.lock);
++	own_idle_ms = nvgpu_current_time_ms() - own_progress_ms;
+ 
+ 	new_gp_get = g->ops.fifo.userd_gp_get(ch->g, ch);
+ 	new_pb_get = g->ops.fifo.userd_pb_get(ch->g, ch);
+@@ -1599,17 +1639,29 @@
+ 		gk20a_channel_tsg_progress(ch);
+ 		gk20a_channel_timeout_rewind(ch);
+ 	} else if (g->ch_wdt_tsg_progress &&
+-		   gk20a_channel_tsg_progress_read(ch) != tsg_progress) {
+-		/* A sibling in the TSG has advanced; this one may wait on it */
++		   gk20a_channel_tsg_progress_read(ch) != tsg_progress &&
++		   (g->ch_wdt_tsg_limit_ms == 0U ||
++		    own_idle_ms < (s64)g->ch_wdt_tsg_limit_ms)) {
++		/*
++		 * A sibling in the TSG has advanced; this one may wait on it.
++		 * After ch_wdt_tsg_limit_ms without own progress the credit
++		 * ends and the per-channel rule applies again.
++		 */
+ 		g->ch_wdt_tsg_rewinds++;
+ 		nvgpu_log_info(g, "ch %d wdt rewound by TSG progress",
+ 			       ch->chid);
+-		gk20a_channel_timeout_rewind(ch);
++		gk20a_channel_timeout_rewind_tsg(ch);
+ 	} else if (nvgpu_timeout_peek_expired(&ch->timeout.timer) == 0) {
+ 		/* Seems stuck but waiting to time out */
+ 	} else {
+ 		nvgpu_err(g, "Job on channel %d timed out",
+ 			  ch->chid);
++		if (g->ch_wdt_tsg_progress) {
++			nvgpu_err(g,
++				  "ch %d: no own progress for %lld ms (TSG credit limit %u ms)",
++				  ch->chid, (long long)own_idle_ms,
++				  g->ch_wdt_tsg_limit_ms);
++		}
+ 
+ 		/* force reset calls gk20a_debug_dump but not this */
+ 		if (ch->timeout.debug_dump) {
+diff -ruN a/drivers/gpu/nvgpu/include/nvgpu/channel.h b/drivers/gpu/nvgpu/include/nvgpu/channel.h
+--- a/drivers/gpu/nvgpu/include/nvgpu/channel.h	2026-10-29 20:32:03.099056600 +0900
++++ b/drivers/gpu/nvgpu/include/nvgpu/channel.h	2026-10-29 20:34:06.299208158 +0900
+@@ -175,6 +175,8 @@
+ 	u64 pb_get;
+ 	/* TSG wdt_progress value seen when the timer was (re)started */
+ 	int tsg_progress;
++	/* last own {gp,pb}_get progress or (re)start, nvgpu_current_time_ms() */
++	s64 own_progress_ms;
+ 
+ 	/* lock not needed */
+ 	u32 limit_ms;
+diff -ruN a/drivers/gpu/nvgpu/include/nvgpu/gk20a.h b/drivers/gpu/nvgpu/include/nvgpu/gk20a.h
+--- a/drivers/gpu/nvgpu/include/nvgpu/gk20a.h	2026-10-29 20:32:03.106219310 +0900
++++ b/drivers/gpu/nvgpu/include/nvgpu/gk20a.h	2026-10-29 20:34:06.299550048 +0900
+@@ -1502,6 +1502,13 @@
+ 	bool ch_wdt_tsg_progress;
+ 	/* Watchdog rewinds caused only by TSG sibling progress (debugfs) */
+ 	u32 ch_wdt_tsg_rewinds;
++	/*
++	 * With ch_wdt_tsg_progress: longest time in ms a channel without own
++	 * progress is kept alive by sibling progress (0 = unbounded). Also
++	 * sets the hardware PBDMA acquire timeout of channels set up while
++	 * ch_wdt_tsg_progress is on (see nvgpu_channel_setup_bind()).
++	 */
++	u32 ch_wdt_tsg_limit_ms;
+ 	u32 fifo_eng_timeout_us;
+ 
+ 	struct nvgpu_mutex power_lock;
+diff -ruN a/drivers/gpu/nvgpu/os/linux/debug.c b/drivers/gpu/nvgpu/os/linux/debug.c
+--- a/drivers/gpu/nvgpu/os/linux/debug.c	2026-10-29 20:32:03.111056739 +0900
++++ b/drivers/gpu/nvgpu/os/linux/debug.c	2026-10-29 20:34:06.300140558 +0900
+@@ -402,6 +402,8 @@
+ 		l->debugfs, &g->ch_wdt_tsg_progress);
+ 	debugfs_create_u32("ch_wdt_tsg_rewinds", S_IRUGO,
+ 		l->debugfs, &g->ch_wdt_tsg_rewinds);
++	debugfs_create_u32("ch_wdt_tsg_limit_ms", S_IRUGO|S_IWUSR,
++		l->debugfs, &g->ch_wdt_tsg_limit_ms);
+ 
+ 	debugfs_create_u32("disable_syncpoints", S_IRUGO,
+ 		l->debugfs, &g->disable_syncpoints);
+diff -ruN a/drivers/gpu/nvgpu/os/linux/driver_common.c b/drivers/gpu/nvgpu/os/linux/driver_common.c
+--- a/drivers/gpu/nvgpu/os/linux/driver_common.c	2026-10-29 20:32:03.115215318 +0900
++++ b/drivers/gpu/nvgpu/os/linux/driver_common.c	2026-10-29 20:34:06.300329728 +0900
+@@ -126,6 +126,7 @@
+ 	}
+ 	g->ch_wdt_timeout_ms = platform->ch_wdt_timeout_ms;
+ 	g->ch_wdt_tsg_progress = true;
++	g->ch_wdt_tsg_limit_ms = 300000;
+ 	g->fifo_eng_timeout_us = GRFIFO_TIMEOUT_CHECK_PERIOD_US;
+ }
+ 

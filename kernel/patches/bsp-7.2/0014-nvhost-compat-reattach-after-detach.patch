@@ -1,0 +1,11 @@
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -1248,6 +1248,8 @@ void nvhost_compat_detach(struct platform_device *host1x_pdev)
+ 	mutex_lock(&nvc_lock);
+ 	WARN_ON(!list_empty(&nvc_notifiers));
+ 	nvc_host1x = NULL;
++	/* Drained and torn down: a later attach (e.g. nvgpu reload) may proceed. */
++	WRITE_ONCE(nvc_dying, false);
+ 	mutex_unlock(&nvc_lock);
+ }
+ EXPORT_SYMBOL_GPL(nvhost_compat_detach);

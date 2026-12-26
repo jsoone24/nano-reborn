@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit: build the cuda-gdb 10.2 test programs on the Nano, as on stock JetPack.
+#
+#   jsdk-cudagdb10-build [--prebuilt] OUTDIR
+#
+# OUTDIR must not exist.  It receives jsdk_cudagdb10_dbg.cu / jsdk_matmul10.cu and the two programs:
+#   jsdk_cudagdb10_dbg   nvcc -g -G -arch=sm_53 (one block of 32 threads)
+#   jsdk_matmul10        nvcc -O2 -lineinfo -arch=sm_53
+# Route: nvcc 10.2 from the island with g++-9 (an Ubuntu package of the image)
+# and -D__NV_NO_HOST_COMPILER_CHECK=1, plus the math-vector shim (CUDA translation units get glibc's empty
+# SIMD declarations; without it the CUDA 10.2 front end fails on glibc 2.39's <bits/math-vector.h>).  Linked with
+# DT_RPATH (not RUNPATH) = /opt/nvidia-gfx-r32/current/lib:<island>/cuda-10.2/lib64, so the R32 libcuda is loaded and
+# not the edition's R36 one from ld.so.cache.  Without g++-9 (or with --prebuilt) the kit's prebuilt programs (the
+# same route, byte-reproducible) are copied instead.
+# Prints JSDK_CUDAGDB10_ROUTE=<route> and JSDK_DBG_LINES=kernel=N,store=N,after_store=N (source lines for breakpoints).
+set -eu
+ISL=/opt/nano-reborn/sdk-kit/cudagdb10-r32
+CU=$ISL/cuda-10.2
+SRC=/opt/nano-reborn/sdk-kit/src/cudagdb10
+PRE=/opt/nano-reborn/sdk-kit/prebuilt/cudagdb10
+RPATH=/opt/nvidia-gfx-r32/current/lib:$CU/lib64
+force=0
+[ "${1:-}" = --prebuilt ] && { force=1; shift; }
+[ $# = 1 ] || { echo "usage: jsdk-cudagdb10-build [--prebuilt] OUTDIR" >&2; exit 64; }
+O=$1
+[ ! -e "$O" ] || { echo "jsdk-cudagdb10-build: $O exists" >&2; exit 65; }
+[ -x "$CU/bin/nvcc" ] || { echo "jsdk-cudagdb10-build: no CUDA 10.2 island at $CU" >&2; exit 69; }
+mkdir -p "$O"
+cp "$SRC/jsdk_cudagdb10_dbg.cu" "$SRC/jsdk_matmul10.cu" "$O/"
+lines() {
+	k=$(grep -n '^__global__ void k(' "$1" | head -n 1 | cut -d: -f1)
+	s=$(grep -nx "$(printf '\t')o\[t\] = t \* 2;" "$1" | head -n 1 | cut -d: -f1)
+	a=$(grep -nx "$(printf '\t')__syncthreads();" "$1" | head -n 1 | cut -d: -f1)
+	echo "kernel=$k,store=$s,after_store=$a"
+}
+if [ "$force" = 0 ] && command -v g++-9 > /dev/null; then
+	cd "$O"
+	PATH=$CU/bin:$PATH
+	export PATH
+	for a in "jsdk_cudagdb10_dbg.cu:jsdk_cudagdb10_dbg:-g -G" "jsdk_matmul10.cu:jsdk_matmul10:-O2 -lineinfo"; do
+		s=${a%%:*} r=${a#*:} n=${r%%:*} f=${r#*:}
+		# shellcheck disable=SC2086
+		nvcc $f -arch=sm_53 -D__NV_NO_HOST_COMPILER_CHECK=1 -ccbin g++-9 -I "$SRC/cuda-glibc-shim" \
+			-Xlinker --disable-new-dtags -Xlinker "-rpath,$RPATH" "$s" -o "$n"
+	done
+	echo "JSDK_CUDAGDB10_ROUTE=route1_gxx9_no_host_compiler_check_math_vector_shim"
+else
+	cp "$PRE/jsdk_cudagdb10_dbg" "$PRE/jsdk_matmul10" "$O/"
+	if [ "$force" = 1 ]; then echo "JSDK_CUDAGDB10_ROUTE=prebuilt_requested"; else echo "JSDK_CUDAGDB10_ROUTE=prebuilt_no_gxx9"; fi
+fi
+echo "JSDK_DBG_LINES=$(lines "$O/jsdk_cudagdb10_dbg.cu")"

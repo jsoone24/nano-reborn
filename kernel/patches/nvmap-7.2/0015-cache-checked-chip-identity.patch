@@ -1,0 +1,29 @@
+--- a/nvmap_cache.c
++++ b/nvmap_cache.c
+@@ -19,7 +19,7 @@
+ #include <linux/io.h>
+ #include <linux/debugfs.h>
+ #include <linux/of.h>
+-#include <soc/tegra/chip-id.h>
++#include <soc/tegra/fuse.h>
+ 
+ #include <trace/events/nvmap.h>
+ 
+@@ -568,9 +568,14 @@
+ 				u64 *offsets, u64 *sizes, int op, u32 nr_ops,
+ 				bool is_32)
+ {
+-	int ret = 0;
+-
+-	switch (tegra_get_chip_id()) {
++	u32 hidrev;
++	int ret = tegra_read_chipid_checked(&hidrev);
++
++	/* Never select a cache policy using an unavailable chip identity. */
++	if (ret)
++		return ret;
++
++	switch ((hidrev >> 8) & 0xff) {
+ 	case TEGRA194:
+ 		/*
+ 		 * As io-coherency is enabled by default from T194 onwards,

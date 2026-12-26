@@ -1,0 +1,119 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl.c
+@@ -24,6 +24,7 @@
+ 
+ #include "gk20a/dbg_gpu_gk20a.h"
+ 
++#include "ioctl.h"
+ #include "ioctl_channel.h"
+ #include "ioctl_ctrl.h"
+ #include "ioctl_as.h"
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -340,7 +340,7 @@
+ 	gpu.event_ioctl_nr_last = NVGPU_EVENT_IOCTL_LAST;
+ 	gpu.gpu_va_bit_count = 40;
+ 
+-	strlcpy(gpu.chipname, g->name, sizeof(gpu.chipname));
++	strscpy(gpu.chipname, g->name, sizeof(gpu.chipname));
+ 	gpu.max_fbps_count = g->ops.gr.get_max_fbps_count(g);
+ 	gpu.fbp_en_mask = g->ops.gr.get_fbp_en_mask(g);
+ 	gpu.max_ltc_per_fbp =  g->ops.gr.get_max_ltc_per_fbp(g);
+@@ -1621,7 +1621,7 @@
+ 	}
+ 
+ 	/* Trivial sanity check first */
+-	if (!access_ok(VERIFY_READ, user_channels,
++	if (!access_ok(user_channels,
+ 				args->num_channels * sizeof(int))) {
+ 		err = -EFAULT;
+ 		goto out;
+@@ -1996,16 +1996,17 @@
+ 	nvgpu_mutex_release(&l->ctrl.privs_lock);
+ }
+ 
+-static int gk20a_handle_usermode_io_faults(struct vm_area_struct *vma, struct vm_fault *vmf)
+-{
+-	unsigned long address = (unsigned long)vmf->virtual_address;
++static vm_fault_t gk20a_handle_usermode_io_faults(struct vm_fault *vmf)
++{
++	struct vm_area_struct *vma = vmf->vma;
++	unsigned long address = vmf->address;
+ 	struct gk20a_ctrl_priv *priv = vma->vm_private_data;
+ 	struct gk20a *g = priv->g;
+ 	bool vma_mapped;
+ 	int ret;
+ 
+ 	/* is the address valid? */
+-	if (address > vma->vm_end) {
++	if (address < vma->vm_start || address >= vma->vm_end) {
+ 		return VM_FAULT_SIGBUS;
+ 	}
+ 
+@@ -2088,8 +2089,8 @@
+ 
+ 	nvgpu_mutex_acquire(&l->ctrl.privs_lock);
+ 
+-	vma->vm_flags |= VM_IO | VM_DONTCOPY | VM_DONTEXPAND | VM_NORESERVE |
+-		VM_DONTDUMP | VM_PFNMAP;
++	vm_flags_set(vma, VM_IO | VM_DONTCOPY | VM_DONTEXPAND | VM_NORESERVE |
++		VM_DONTDUMP | VM_PFNMAP);
+ 	vma->vm_ops = &usermode_vma_ops;
+ 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
+ 
+@@ -2122,6 +2123,23 @@
+ 	}
+ 
+ 	return in_fault;
++}
++
++/* Preserve the old try-lock ordering while participating in modern VMA
++ * sequence tracking. Mirrors mmap_write_lock's acquire/release contract;
++ * release through mmap_write_unlock(). Runtime reset/fault races still need
++ * hardware qualification before this port can be installed.
++ */
++static bool nvgpu_mmap_write_trylock(struct mm_struct *mm)
++{
++	bool locked;
++
++	__mmap_lock_trace_start_locking(mm, true);
++	locked = down_write_trylock(&mm->mmap_lock) != 0;
++	if (locked)
++		mm_lock_seqcount_begin(mm);
++	__mmap_lock_trace_acquire_returned(mm, true, locked);
++	return locked;
+ }
+ 
+ static int alter_usermode_mapping(struct gk20a *g,
+@@ -2165,13 +2183,20 @@
+ 	 * does it in reverse order. Trylock is a way to avoid deadlock.
+ 	 */
+ 	if (!skip_mm_lock) {
+-		if (!down_write_trylock(&vma->vm_mm->mmap_sem)) {
++		if (!nvgpu_mmap_write_trylock(vma->vm_mm)) {
+ 			return -EBUSY;
+ 		}
+ 	}
+ 
+ 	if (poweroff) {
+-		err = zap_vma_ptes(vma, vma->vm_start, SZ_4K);
++		/* The new void API silently skips invalid ranges. Preserve the
++		 * legacy failure contract before declaring the mapping removed.
++		 */
++		if (!(vma->vm_flags & VM_PFNMAP) ||
++		    vma->vm_end - vma->vm_start < SZ_4K)
++			err = -EINVAL;
++		else
++			zap_special_vma_range(vma, vma->vm_start, SZ_4K);
+ 		if (err == 0) {
+ 			priv->usermode_vma.vma_mapped = false;
+ 		} else {
+@@ -2189,7 +2214,7 @@
+ 	}
+ 
+ 	if (!skip_mm_lock) {
+-		up_write(&vma->vm_mm->mmap_sem);
++		mmap_write_unlock(vma->vm_mm);
+ 	}
+ 
+ 	return err;

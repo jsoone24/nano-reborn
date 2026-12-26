@@ -1,0 +1,367 @@
+gpu: host1x: bounded camera timeout replay, R32 context cleanup for VI/ISP channels (host1x.camera_ctx_cleanup, host1x.camera_max_rounds)
+
+BSP 0179.
+
+Upstream host1x_cdma_update_sync_queue() recovers the head job only, so N
+queued jobs of a dead context cost up to N x 10 s. L4T R32
+nvhost_cdma_update_sync_queue() (nvhost_cdma.c:468-499) completes from the CPU
+every following job "as long as this context continues" and then caps the
+timeout of that context's later jobs at 500 ms. Nothing bounds the number of
+rounds in either.
+
+For VI and ISP jobs with syncpoint recovery (classes 0x30, 0x32, 0x34), a
+context being the job syncpoint (one per nvhost fd):
+
+1. host1x.camera_ctx_cleanup (0644, 0..1, default 0). 1: after the head
+   job's recovery the contiguous run of following jobs on the head's
+   syncpoint (up to the first job of another syncpoint) is completed from
+   the CPU (all their syncpoints) and the channel restarts after them;
+   later jobs on that syncpoint get min(timeout, 500 ms). One line per
+   round: "camera syncpt N: round R, X following jobs completed from the
+   CPU, Y later timeouts capped at 500 ms, Z cancelled".
+2. host1x.camera_max_rounds (0644, 0..1000, default 0 = unlimited): a
+   round is a timeout of the syncpoint that found the value the previous
+   recovery left (no progress). At round K = camera_max_rounds the head is
+   recovered once more, the following jobs on the syncpoint are cancelled
+   (NOP slots and job->cancelled, as upstream's cancel path; composes with
+   host1x.timeout_replay, which restarts at a cancelled job), the syncpoint
+   is locked (later submits: -EPERM) and KERN_ERR says "camera syncpt N
+   abandoned after K rounds: ...".
+3. host1x.camera_timed_out (0444): "syncpt=N rounds=R timed_out=0|1" per
+   tracked syncpoint (8 entries); a freed syncpoint leaves the table
+   (syncpt_release()). No new UAPI.
+4. host1x.camera_map_known (bool 0644, default N): cleanup and abandon act on
+   a whole syncpoint, so they must not be used while a syncpoint may carry
+   jobs of two sensors. While N, camera_ctx_cleanup=1 is refused at each
+   camera timeout ("host1x.camera_ctx_cleanup refused, the syncpoint-to-sensor
+   map is not confirmed") and the previous behaviour applies.
+5. Recovery stage "camera" in the BSP 0178 records.
+
+Defaults: the previous behaviour; one extra syncpoint read per recovered job.
+
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -741,6 +741,273 @@ static u32 timeout_replay(struct host1x_cdma *cdma, struct host1x_job *next, u32
+ 	return restart;
+ }
+ 
++/*
++ * BSP 0179: bounded camera timeout replay, L4T R32 parity (nvhost_cdma.c
++ * nvhost_cdma_update_sync_queue()). Upstream recovers only the head job of a
++ * timed-out channel; the jobs queued behind it on the same context each wait
++ * their own full timeout. R32 completes from the CPU every following job "as
++ * long as this context continues" and caps the later timeouts of that context
++ * at 500 ms. A context is the job syncpoint here (one per nvhost fd).
++ *
++ * VI and ISP jobs with syncpoint recovery only (classes 0x30, 0x32, 0x34):
++ * - host1x.camera_ctx_cleanup (0644, 0..1, default 0): 1: after the head
++ *   job's recovery, complete from the CPU the contiguous run of following
++ *   jobs on the head's syncpoint (up to the first job of another syncpoint)
++ *   and restart after them; later jobs on that syncpoint get a timeout of at
++ *   most HOST1X_CAMERA_TIMEOUT_CAP_MS.
++ * - host1x.camera_max_rounds (0644, default 0 = unlimited): after this many
++ *   consecutive timeouts of a syncpoint with no progress between them (its
++ *   value at a timeout is the one the previous recovery left), the
++ *   syncpoint is abandoned: the head is recovered once more, the following
++ *   jobs on it are cancelled (NOP slots, as upstream's cancel path), the
++ *   syncpoint is locked (later submits return -EPERM), flagged in
++ *   host1x.camera_timed_out (0444) and logged: "camera syncpt N abandoned
++ *   after K rounds". A freed syncpoint leaves the table.
++ * - host1x.camera_map_known (bool 0644, default N): the operator's statement
++ *   that the syncpoint-to-sensor map was recorded and no camera syncpoint is
++ *   shared between sensors. While N, camera_ctx_cleanup=1 is refused at each
++ *   camera timeout (logged, the previous behaviour): the cleanup and the
++ *   abandon act on a whole syncpoint.
++ */
++#define HOST1X_CLASS_R32_VI		0x30
++#define HOST1X_CLASS_R32_ISPA		0x32
++#define HOST1X_CLASS_R32_ISPB		0x34
++#define HOST1X_CAMERA_TIMEOUT_CAP_MS	500
++#define HOST1X_CAMERA_SYNCPTS		8
++
++static unsigned int host1x_camera_ctx_cleanup;
++
++static int host1x_camera_ctx_cleanup_set(const char *val, const struct kernel_param *kp)
++{
++	return param_set_uint_minmax(val, kp, 0, 1);
++}
++
++static const struct kernel_param_ops host1x_camera_ctx_cleanup_ops = {
++	.set = host1x_camera_ctx_cleanup_set,
++	.get = param_get_uint,
++};
++module_param_cb(camera_ctx_cleanup, &host1x_camera_ctx_cleanup_ops, &host1x_camera_ctx_cleanup, 0644);
++MODULE_PARM_DESC(camera_ctx_cleanup,
++		 "VI/ISP timeout: 0 upstream head job only (default), 1 R32 CPU-complete the following jobs of the context and cap its later timeouts at 500 ms (BSP 0179)");
++
++static unsigned int host1x_camera_max_rounds;
++
++static int host1x_camera_max_rounds_set(const char *val, const struct kernel_param *kp)
++{
++	return param_set_uint_minmax(val, kp, 0, 1000);
++}
++
++static const struct kernel_param_ops host1x_camera_max_rounds_ops = {
++	.set = host1x_camera_max_rounds_set,
++	.get = param_get_uint,
++};
++module_param_cb(camera_max_rounds, &host1x_camera_max_rounds_ops, &host1x_camera_max_rounds, 0644);
++MODULE_PARM_DESC(camera_max_rounds,
++		 "With camera_ctx_cleanup: abandon a VI/ISP syncpoint after this many timeouts with no progress, 0 never (default) (BSP 0179)");
++
++static bool host1x_camera_map_known;
++module_param_named(camera_map_known, host1x_camera_map_known, bool, 0644);
++MODULE_PARM_DESC(camera_map_known,
++		 "The camera syncpoint-to-sensor map is recorded and no syncpoint is shared between sensors; camera_ctx_cleanup is refused while N (BSP 0179, default N)");
++
++struct host1x_camera_syncpt {
++	bool used;
++	bool timed_out;			/* abandoned */
++	u32 id;
++	u32 after;			/* the value the last recovery left */
++	unsigned int rounds;		/* consecutive timeouts with no progress */
++};
++
++static DEFINE_SPINLOCK(host1x_camera_lock);
++static struct host1x_camera_syncpt host1x_camera_syncpts[HOST1X_CAMERA_SYNCPTS];
++static unsigned int host1x_camera_evict;
++
++static bool job_is_camera(const struct host1x_job *job)
++{
++	return job->class == HOST1X_CLASS_R32_VI || job->class == HOST1X_CLASS_R32_ISPA ||
++	       job->class == HOST1X_CLASS_R32_ISPB;
++}
++
++/* One more timeout of syncpoint @id, found at @before; returns its round. */
++static unsigned int host1x_camera_round(u32 id, u32 before)
++{
++	struct host1x_camera_syncpt *e = NULL;
++	unsigned long flags;
++	unsigned int i, rounds;
++
++	spin_lock_irqsave(&host1x_camera_lock, flags);
++	for (i = 0; i < HOST1X_CAMERA_SYNCPTS; i++)
++		if (host1x_camera_syncpts[i].used && host1x_camera_syncpts[i].id == id)
++			e = &host1x_camera_syncpts[i];
++	for (i = 0; !e && i < HOST1X_CAMERA_SYNCPTS; i++)
++		if (!host1x_camera_syncpts[i].used)
++			e = &host1x_camera_syncpts[i];
++	if (!e)
++		e = &host1x_camera_syncpts[host1x_camera_evict++ % HOST1X_CAMERA_SYNCPTS];
++	if (e->used && e->id == id && e->after == before) {
++		e->rounds++;
++	} else {
++		e->used = true;
++		e->timed_out = false;
++		e->id = id;
++		e->rounds = 1;
++	}
++	rounds = e->rounds;
++	spin_unlock_irqrestore(&host1x_camera_lock, flags);
++	return rounds;
++}
++
++static void host1x_camera_done(u32 id, u32 after, bool abandoned)
++{
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&host1x_camera_lock, flags);
++	for (i = 0; i < HOST1X_CAMERA_SYNCPTS; i++) {
++		struct host1x_camera_syncpt *e = &host1x_camera_syncpts[i];
++
++		if (!e->used || e->id != id)
++			continue;
++		e->after = after;
++		if (abandoned)
++			e->timed_out = true;
++	}
++	spin_unlock_irqrestore(&host1x_camera_lock, flags);
++}
++
++void host1x_camera_syncpt_forget(u32 id)
++{
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&host1x_camera_lock, flags);
++	for (i = 0; i < HOST1X_CAMERA_SYNCPTS; i++)
++		if (host1x_camera_syncpts[i].used && host1x_camera_syncpts[i].id == id)
++			memset(&host1x_camera_syncpts[i], 0, sizeof(host1x_camera_syncpts[i]));
++	spin_unlock_irqrestore(&host1x_camera_lock, flags);
++}
++
++static int host1x_camera_timed_out_get(char *buf, const struct kernel_param *kp)
++{
++	unsigned long flags;
++	unsigned int i;
++	int len = 0;
++
++	spin_lock_irqsave(&host1x_camera_lock, flags);
++	for (i = 0; i < HOST1X_CAMERA_SYNCPTS; i++) {
++		const struct host1x_camera_syncpt *e = &host1x_camera_syncpts[i];
++
++		if (e->used)
++			len += scnprintf(buf + len, PAGE_SIZE - len,
++					 "syncpt=%u rounds=%u timed_out=%u\n",
++					 e->id, e->rounds, e->timed_out);
++	}
++	spin_unlock_irqrestore(&host1x_camera_lock, flags);
++	return len;
++}
++
++static const struct kernel_param_ops host1x_camera_timed_out_ops = {
++	.get = host1x_camera_timed_out_get,
++};
++module_param_cb(camera_timed_out, &host1x_camera_timed_out_ops, NULL, 0444);
++MODULE_PARM_DESC(camera_timed_out,
++		 "VI/ISP syncpoints with timeouts under camera_ctx_cleanup: rounds without progress, abandoned flag (BSP 0179)");
++
++static struct host1x_job *cdma_job_after(struct host1x_cdma *cdma, struct host1x_job *job)
++{
++	return list_is_last(&job->list, &cdma->sync_queue) ? NULL : list_next_entry(job, list);
++}
++
++/* As the cancel path of host1x_cdma_update_sync_queue(): @job does nothing when fetched. */
++static void cdma_nop_job(struct host1x_cdma *cdma, struct host1x_job *job)
++{
++	struct host1x *host1x = cdma_to_host1x(cdma);
++	u32 *mapped = cdma->push_buffer.mapped;
++	unsigned int i;
++
++	for (i = 0; i < job->num_slots; i++) {
++		unsigned int slot = (job->first_get / 8 + i) % HOST1X_PUSHBUFFER_SLOTS;
++
++		if (i == 0 && host1x->info->has_wide_gather) {
++			unsigned int next = (job->first_get / 8 + job->num_slots) %
++					    HOST1X_PUSHBUFFER_SLOTS;
++
++			mapped[2 * slot + 0] = (0xd << 28) | (next * 2);
++			mapped[2 * slot + 1] = 0x0;
++		} else {
++			mapped[2 * slot + 0] = 0x1bad0000;
++			mapped[2 * slot + 1] = 0x1bad0000;
++		}
++	}
++}
++
++/*
++ * BSP 0179: after the recovery of camera head job @head (cdma lock held, the
++ * channel frozen, the head's syncpoints completed). @next is the job after
++ * the head (or NULL), @before the head syncpoint's value when the timeout
++ * was handled. Returns the job the restart continues with (NULL: none) and
++ * moves *@restart past the jobs completed here.
++ */
++static struct host1x_job *camera_ctx_cleanup(struct host1x_cdma *cdma, struct host1x_job *head,
++					     struct host1x_job *next, u32 before, u32 *restart)
++{
++	unsigned int max = READ_ONCE(host1x_camera_max_rounds);
++	struct host1x *host1x = cdma_to_host1x(cdma);
++	unsigned int rounds, run = 0, capped = 0, cancelled = 0;
++	u32 id = head->syncpt->id;
++	struct host1x_job *j;
++	bool abandon;
++
++	if (!READ_ONCE(host1x_camera_ctx_cleanup))
++		return next;
++	if (!READ_ONCE(host1x_camera_map_known)) {
++		dev_warn_ratelimited(host1x->dev,
++				     "camera syncpt %u: host1x.camera_ctx_cleanup refused, the syncpoint-to-sensor map is not confirmed (host1x.camera_map_known=N, BSP 0179)\n",
++				     id);
++		return next;
++	}
++
++	rounds = host1x_camera_round(id, before);
++	abandon = max && rounds >= max;
++	if (!abandon) {
++		/* R32: CPU increments as long as this context continues */
++		for (j = next; j && j->syncpt == head->syncpt && !j->cancelled; j = next) {
++			next = cdma_job_after(cdma, j);
++			job_cpu_complete(j);
++			j->timeout = 0;
++			j->fast_timeout_ms = 0;
++			*restart = next ? next->first_get : cdma->last_pos;
++			run++;
++		}
++		/* R32: job->timeout = min(job->timeout, 500) for the context's later jobs */
++		for (j = next; j; j = cdma_job_after(cdma, j)) {
++			if (j->syncpt != head->syncpt || j->timeout <= HOST1X_CAMERA_TIMEOUT_CAP_MS)
++				continue;
++			j->timeout = HOST1X_CAMERA_TIMEOUT_CAP_MS;
++			capped++;
++		}
++	} else {
++		for (j = next; j; j = cdma_job_after(cdma, j)) {
++			if (j->syncpt != head->syncpt || j->cancelled)
++				continue;
++			cdma_nop_job(cdma, j);
++			j->cancelled = true;
++			cancelled++;
++		}
++		wmb();
++		host1x_syncpt_set_locked(head->syncpt);
++		dev_err(host1x->dev,
++			"camera syncpt %u abandoned after %u rounds: %u queued jobs cancelled, later submits refused (host1x.camera_max_rounds=%u, BSP 0179)\n",
++			id, rounds, cancelled, max);
++	}
++	host1x_camera_done(id, host1x_syncpt_load(head->syncpt), abandon);
++	dev_warn(host1x->dev,
++		 "camera syncpt %u: round %u, %u following jobs completed from the CPU, %u later timeouts capped at %u ms, %u cancelled (host1x.camera_ctx_cleanup, BSP 0179)\n",
++		 id, rounds, run, capped, HOST1X_CAMERA_TIMEOUT_CAP_MS, cancelled);
++	host1x_tstage_mark(cdma, HOST1X_TSTAGE_CAMERA);
++	return next;
++}
++
+ /*
+  * BSP 0170: capture the owed syncpoints of @cdma's jobs (cdma lock held, the
+  * command processor stopped): up to HOST1X_CDMA_OWED_MAX syncpoints, each
+@@ -989,6 +1256,7 @@ void host1x_cdma_update_sync_queue(struct host1x_cdma *cdma,
+ 	struct host1x *host1x = cdma_to_host1x(cdma);
+ 	u32 restart_addr, syncpt_incrs, syncpt_val;
+ 	struct host1x_job *job, *next_job = NULL;
++	u32 camera_before = 0;
+ 
+ 	syncpt_val = host1x_syncpt_load(cdma->timeout.syncpt);
+ 
+@@ -1046,6 +1314,8 @@ syncpt_incr:
+ 		/* won't need a timeout when replayed */
+ 		job->timeout = 0;
+ 		job->fast_timeout_ms = 0;	/* BSP 0174 */
++		/* BSP 0179: the job syncpoint as this timeout found it */
++		camera_before = host1x_syncpt_load(job->syncpt);
+ 
+ 		/*
+ 		 * R32 cdma_timeout_teardown_begin() resets the engine before
+@@ -1099,6 +1369,11 @@ syncpt_incr:
+ 						job->num_slots);
+ 		host1x_cdma_owed_sample(cdma, &cdma->owed, "cpu_incr");
+ 
++		/* BSP 0179: R32 context cleanup of a VI/ISP channel (default off) */
++		if (job_is_camera(job))
++			next_job = camera_ctx_cleanup(cdma, job, next_job, camera_before,
++						      &restart_addr);
++
+ 		/* BSP 0170: the following jobs, and host1x.timeout_replay */
+ 		if (next_job)
+ 			restart_addr = timeout_replay(cdma, next_job, restart_addr);
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -265,6 +265,8 @@ void host1x_cdma_owed_sample(struct host1x_cdma *cdma, const struct host1x_cdma_
+ 			     const char *stage);
+ void host1x_cdma_update_sync_queue(struct host1x_cdma *cdma,
+ 				   struct device *dev);
++/* BSP 0179 (cdma.c): a freed syncpoint leaves the camera timeout table */
++void host1x_camera_syncpt_forget(u32 id);
+ /* BSP 0178 (cdma.c): recovery stage records */
+ void host1x_tstage_begin(struct host1x_cdma *cdma, u32 syncpt, u32 class, ktime_t entry,
+ 			 s64 armed_ms);
+--- a/drivers/gpu/host1x/syncpt.c
++++ b/drivers/gpu/host1x/syncpt.c
+@@ -349,6 +349,7 @@ static void syncpt_release(struct kref *ref)
+ 	atomic_set(&sp->max_val, host1x_syncpt_read(sp));
+ 
+ 	sp->locked = false;
++	host1x_camera_syncpt_forget(sp->id);	/* BSP 0179 */
+ 
+ 	host1x_syncpt_base_free(sp->base);
+ 	kfree(sp->name);

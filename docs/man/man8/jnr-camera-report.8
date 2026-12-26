@@ -1,0 +1,44 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-CAMERA\-REPORT 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+jnr\-camera\-report \- make a report about a camera problem
+.SH SYNOPSIS
+.B jnr\-camera\-report
+.RB [ \-\-list
+|
+.B \-\-show
+.RI [ FILE ]]
+.SH DESCRIPTION
+The report says how the camera service ended and has its last messages, the kernel messages about the camera and the versions of the system. Host name, user names, network addresses, memory addresses and the serial number are replaced. Read a report before you send it to others.
+.PP
+After a crash of the camera service the system writes a report by itself. It keeps the newest 20. Run the program as root.
+.SH OPTIONS
+Without an option, the program writes a report about the state now and prints its name.
+.TP
+.B \-\-list
+List the reports. The newest is the last.
+.TP
+.BR \-\-show " [\fIFILE\fR]"
+Print the newest report, or the one with this file name.
+.TP
+.B \-\-pending
+Write the reports for new crashes. The service
+.B jnr\-camera\-report.service
+uses this.
+.TP
+.BR \-h ", " \-\-help
+Show the options.
+.SH FILES
+.TP
+.I /var/lib/jnr\-argus\-watchdog/reports
+The reports.
+.SH EXAMPLES
+.nf
+sudo jnr\-camera\-report \-\-show
+sudo systemctl mask \-\-now jnr\-camera\-report.path
+.fi
+.PP
+The second command turns the automatic reports off.
+.SH SEE ALSO
+.BR nvargus\-daemon (8)

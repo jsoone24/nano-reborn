@@ -1,0 +1,32 @@
+--- a/libavcodec/nvmpi_dec.c
++++ b/libavcodec/nvmpi_dec.c
+@@ -587,7 +587,19 @@
+ 
+ 	/* nvmpi-flush-v15b: the first data packet after a create (avcC/hvcC
+ 	 * input, see nvmpi_dec_prime) carries no parameter sets: put the bsf's
+-	 * Annex-B conversion of the extradata in front of it. */
++	 * Annex-B conversion of the extradata in front of it.
++	 * nvmpi-flush-v15c: in its own OUTPUT buffer (as the init prime always
++	 * was), stamped with the data packet's own encoded pts. libnvmpi gives
++	 * every OUTPUT buffer exactly one timestamp (put_packet: pts_map.encode
++	 * into the V4L2 timestamp, V4L2_BUF_FLAG_TIMESTAMP_COPY) and stamps a
++	 * frame with the timestamp of the CAPTURE buffer the driver returns;
++	 * with both buffers carrying the landing pts the frame gets it whichever
++	 * of the two the decoder takes it from. With pts 0 on this buffer a
++	 * decoder that takes the first buffer of an access unit would
++	 * show the landing picture at pts 0 after every non-IDR entry. Not
++	 * prepended into the data buffer: that would grow the landing packet
++	 * past chunk_size (put_packet -3, the packet dropped) in the worst case,
++	 * and change the bytes of the buffer that carries the picture. */
+ 	if (nvmpi_context->ps_check) {
+ 		int ps_size = 0;
+ 		uint8_t *ps = nvmpi_dec_bsf_ps(avctx, &ps_size);
+@@ -597,7 +609,7 @@
+ 			nvPacket pp = {0};
+ 			pp.payload_size = ps_size;
+ 			pp.payload = ps;
+-			pp.pts = 0;
++			pp.pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : NVMPI_DEC_NOPTS_US;
+ 			av_log(avctx, AV_LOG_VERBOSE, "nvmpi: first packet after the decoder create carries no "
+ 			       "parameter sets; primed with the bsf's Annex-B extradata (%d bytes)\n", ps_size);
+ 			if (nvmpi_decoder_put_packet(nvmpi_context->ctx, &pp) < 0)

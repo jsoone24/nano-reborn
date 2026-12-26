@@ -1,0 +1,37 @@
+arm64: dts: tegra210-p3450 argus: run the shared ISP clock from PLL_P at 408 MHz
+
+Upstream "isp" (tegra_clk_isp_9, CLK_SOURCE_ISP) is the mux/divider
+parent that ispa and ispb gate. ispb has no CLK_SET_RATE_PARENT, so the
+clk_set_rate(ULONG_MAX) in BSP 0086 cannot move it, and nothing else
+reparents the mux off clk_m.
+
+- Both ISP nodes now carry assigned-clocks for TEGRA210_CLK_ISP with
+  parent PLL_P and rate 408 MHz. of_clk_set_defaults applies this when
+  the first ISP device probes; the second assignment is identical, so
+  probe order does not matter.
+- PLL_P is the always-on fixed 408 MHz PLL, so no PLL is reprogrammed;
+  vic03 already runs at the same rate. 408 MHz is below the R32 cbus ISP maximum (793.6 MHz) and
+  needs no core-voltage change.
+- Only the argus DTB changes. The default nvgpu DTB keeps both ISPs
+  disabled.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
+@@ -269,11 +269,17 @@
+ &{/host1x@50000000/isp@54600000} {
+ 	power-domains = <&pd_venc>;
+ 	iommus = <&mc TEGRA_SWGROUP_ISP2>;
++	assigned-clocks = <&tegra_car TEGRA210_CLK_ISP>;
++	assigned-clock-parents = <&tegra_car TEGRA210_CLK_PLL_P>;
++	assigned-clock-rates = <408000000>;
+ 	status = "okay";
+ };
+ 
+ &{/host1x@50000000/isp@54680000} {
+ 	power-domains = <&pd_ve2>;
+ 	iommus = <&mc TEGRA_SWGROUP_ISP2B>;
++	assigned-clocks = <&tegra_car TEGRA210_CLK_ISP>;
++	assigned-clock-parents = <&tegra_car TEGRA210_CLK_PLL_P>;
++	assigned-clock-rates = <408000000>;
+ 	status = "okay";
+ };

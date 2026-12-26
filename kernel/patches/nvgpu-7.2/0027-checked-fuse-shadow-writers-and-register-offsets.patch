@@ -1,0 +1,68 @@
+--- a/drivers/gpu/nvgpu/os/linux/fuse.c
++++ b/drivers/gpu/nvgpu/os/linux/fuse.c
+@@ -14,6 +14,18 @@
+ #include <soc/tegra/fuse.h>
+ 
+ #include <nvgpu/fuse.h>
++#include <nvgpu/gk20a.h>
++#include <nvgpu/log.h>
++
++/* Register offsets from the L4T R32 include/soc/tegra/fuse.h. */
++#ifndef FUSE_FUSEBYPASS_0
++#define FUSE_FUSEBYPASS_0		0x24
++#define FUSE_WRITE_ACCESS_SW_0		0x30
++#define FUSE_GCPLEX_CONFIG_FUSE_0	0x1c8
++#define FUSE_RESERVED_CALIB0_0		0x204
++#define FUSE_OPT_GPU_TPC0_DISABLE_0	0x20c
++#define FUSE_OPT_GPU_TPC1_DISABLE_0	0x23c
++#endif
+ 
+ int nvgpu_tegra_get_gpu_speedo_id(struct gk20a *g)
+ {
+@@ -26,22 +38,42 @@
+  */
+ void nvgpu_tegra_fuse_write_bypass(struct gk20a *g, u32 val)
+ {
+-	tegra_fuse_control_write(val, FUSE_FUSEBYPASS_0);
++	int err = tegra_fuse_control_write(val, FUSE_FUSEBYPASS_0);
++
++	/* The original helpers returned nothing; keep the void API but never
++	 * hide a failed floorsweeping shadow write. */
++	if (err)
++		nvgpu_err(g, "fuse bypass write failed: %d", err);
+ }
+ 
+ void nvgpu_tegra_fuse_write_access_sw(struct gk20a *g, u32 val)
+ {
+-	tegra_fuse_control_write(val, FUSE_WRITE_ACCESS_SW_0);
++	int err = tegra_fuse_control_write(val, FUSE_WRITE_ACCESS_SW_0);
++
++	/* The original helpers returned nothing; keep the void API but never
++	 * hide a failed floorsweeping shadow write. */
++	if (err)
++		nvgpu_err(g, "fuse write_access_sw write failed: %d", err);
+ }
+ 
+ void nvgpu_tegra_fuse_write_opt_gpu_tpc0_disable(struct gk20a *g, u32 val)
+ {
+-	tegra_fuse_writel(val, FUSE_OPT_GPU_TPC0_DISABLE_0);
++	int err = tegra_fuse_writel(val, FUSE_OPT_GPU_TPC0_DISABLE_0);
++
++	/* The original helpers returned nothing; keep the void API but never
++	 * hide a failed floorsweeping shadow write. */
++	if (err)
++		nvgpu_err(g, "fuse tpc0_disable write failed: %d", err);
+ }
+ 
+ void nvgpu_tegra_fuse_write_opt_gpu_tpc1_disable(struct gk20a *g, u32 val)
+ {
+-	tegra_fuse_writel(val, FUSE_OPT_GPU_TPC1_DISABLE_0);
++	int err = tegra_fuse_writel(val, FUSE_OPT_GPU_TPC1_DISABLE_0);
++
++	/* The original helpers returned nothing; keep the void API but never
++	 * hide a failed floorsweeping shadow write. */
++	if (err)
++		nvgpu_err(g, "fuse tpc1_disable write failed: %d", err);
+ }
+ 
+ int nvgpu_tegra_fuse_read_gcplex_config_fuse(struct gk20a *g, u32 *val)

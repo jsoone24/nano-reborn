@@ -1,0 +1,64 @@
+watchdog: tegra: restart deadline on by default (120 s)
+
+Cause (source): Ubuntu 24.04 ships systemd 255.4. Its systemd-shutdown calls
+watchdog_free_device() after the kill/unmount loop, and that inline helper is
+watchdog_set_device(NULL), which closes a changed device with
+watchdog_close(true): WDIOC_SETOPTIONS(WDIOS_DISABLECARD) plus a magic 'V'.
+tegra_wdt_stop() then disables WDT0 and cancels the software expiry hrtimer
+before reboot(2) is called. The only "watchdog did not stop!" line is PID 1's
+close before exec'ing systemd-shutdown; systemd-shutdown's own close is a
+magic close and prints nothing.
+
+BSP 0102 set restart_deadline to 0 on the premise that the software expiry
+follows RebootWatchdogSec through device_shutdown(). Under systemd 255 it does
+not, so with 0102 alone the board does not recover from a kernel-alive
+device_shutdown() hang.
+
+Default the deadline to 120 s. A normal device_shutdown() takes far less, so a
+slow but progressing restart is not cut off. restart_deadline=0 (cmdline
+tegra_wdt.restart_deadline=0 or sysfs, 0644) restores the 0102 behaviour. Halt
+and power-off are unchanged (SYS_RESTART only).
+
+--- a/drivers/watchdog/tegra_wdt.c
++++ b/drivers/watchdog/tegra_wdt.c
+@@ -259,23 +259,26 @@ static const struct watchdog_ops tegra_wdt_ops = {
+ };
+ 
+ /*
+- * Restart deadline. On the p3450 Nano neither the WDT0 PMC2CAR reset (WDT0
+- * counts, is reloaded by pings and reaches its expiry counts, PMC2CAR_RST_EN
+- * set, but the board is never reset; the PMC reads back as zero from the
+- * kernel) nor the MAX77620 watchdog recovers a restart that hangs in
+- * device_shutdown() while the kernel is still alive. Arm a hard hrtimer when a
+- * restart begins (reboot notifiers run before device_shutdown) and force
+- * emergency_restart(), i.e. the PSCI SYSTEM_RESET that every normal reboot
+- * uses, if the restart has not completed by then. This covers kernel-alive
+- * hangs only; a wedged CPU or interrupt path is not covered. Default off since
+- * the software expiry above follows the watchdog timeout that userspace armed
+- * (RebootWatchdogSec) instead of a fixed 60 s, so a slow but progressing
+- * shutdown is not cut off; restart_deadline=60 restores the old behaviour.
++ * Restart deadline. Arm a hard hrtimer when a restart begins (reboot notifiers
++ * run before device_shutdown) and force emergency_restart(), i.e. the PSCI
++ * SYSTEM_RESET that every normal reboot uses, if the restart has not completed
++ * by then. This covers kernel-alive hangs only; a wedged CPU or interrupt path
++ * is not covered.
++ *
++ * On Ubuntu 24.04 it is the only bound on a device_shutdown() hang unless a
++ * system-shutdown hook re-arms the watchdog. systemd 255 systemd-shutdown
++ * disarms the watchdog before it calls reboot(2): watchdog_free_device() ->
++ * watchdog_set_device(NULL) -> watchdog_close(true), i.e. WDIOS_DISABLECARD and
++ * a magic close (systemd issue 33075, fixed in systemd 256). Neither the WDT0
++ * PMC2CAR reset nor the software expiry above is then armed while
++ * device_shutdown() runs. A normal device_shutdown() takes well under a second,
++ * so 120 s does not cut off a slow but progressing restart. restart_deadline=0
++ * disables it.
+  */
+-static unsigned int restart_deadline;
++static unsigned int restart_deadline = 120;
+ module_param(restart_deadline, uint, 0644);
+ MODULE_PARM_DESC(restart_deadline,
+-		 "Seconds after a restart begins before forcing an emergency restart (0 = off)");
++		 "Seconds after a restart begins before forcing an emergency restart (0 = off, default 120)");
+ 
+ static struct hrtimer tegra_wdt_restart_timer;
+ 

@@ -1,0 +1,2110 @@
+{
+ "bundles": {
+  "r32": {
+   "files": {
+    "gst/libgstnvvidconv.so": {
+     "member": "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvidconv.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "video codec and converter elements (Developer Guide, Accelerated GStreamer)",
+     "sha256": "1d5e701d6040562df8c95f2adae793cfdf93620c9a3d259c3b23e9ee576a0058"
+    },
+    "lib/libEGL_nvidia.so.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/libEGL_nvidia.so.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "ec679cb099058cd08c4f65dce5da26fb6b82116a8bbcc62de5f5fbf135a59e0b"
+    },
+    "lib/libGLESv1_CM_nvidia.so.1": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/libGLESv1_CM_nvidia.so.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "9331a6759c2f71caf3d4f8f6a7c2c4e0fecf5a498b2d302f608d9eb9c207efaa"
+    },
+    "lib/libGLESv2_nvidia.so.2": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/libGLESv2_nvidia.so.2",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "c4fc42c843d2f648d4ab925b6909a674c9232a4dcf6b5a410faa37c4680d77f8"
+    },
+    "lib/libcuda.so.1.1": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libcuda.so.1.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-cuda",
+     "reason": "nvidia-l4t-cuda: CUDA driver",
+     "sha256": "2214bbb8c119bc3a6ba4b0f7a1810e13af1f160e2e2a1cbf333825b7a3158f90"
+    },
+    "lib/libdrm.so.2": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libdrm.so.2",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "d2a601dbd37a6290369545e1559a9ee1e36f24d7b01762c03908663ecca99d85"
+    },
+    "lib/libnvavp.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvavp.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "3cfa710a2983972a0931061c9dddd74b9bb0148af0acd0867de53bd9d43899d5"
+    },
+    "lib/libnvbuf_fdmap.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvbuf_fdmap.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia-utils",
+     "reason": "nvidia-l4t-multimedia-utils: multimedia utility libraries",
+     "sha256": "1a8f3eb3dad95c12e2f0a36429eeb3dbfbbbeb5e6bb14e177bac454b0e5542c9"
+    },
+    "lib/libnvbuf_utils.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvbuf_utils.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia-utils",
+     "reason": "nvidia-l4t-multimedia-utils: multimedia utility libraries",
+     "sha256": "db6fdf4282cbc31b5840c158f9c10849a4be5c0175e0bd4d7df2b85c04da2728"
+    },
+    "lib/libnvbufsurface.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvbufsurface.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "0ff67453b95c1b341b1477499e821c1e71bdba95aaadcfefc993a15b541aafa6"
+    },
+    "lib/libnvbufsurftransform.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvbufsurftransform.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "cc0008c2ed878c805e5b3e27383347f190e77aef8c604e72e51ddb9f6d27195c"
+    },
+    "lib/libnvcolorutil.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvcolorutil.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "7551bcda771c11efc78c3418c58654644f50f32d0018909aceada709b98ba9dd"
+    },
+    "lib/libnvdc.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvdc.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "e222241afd94beb6daa71154193e32df31a47d56bf83145bdb598d8b29a14325"
+    },
+    "lib/libnvddk_2d_v2.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvddk_2d_v2.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "334661e6a54ebb302e91a3cc0642a87cac5a5161850d798c1638761196f0cfa3"
+    },
+    "lib/libnvddk_vic.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvddk_vic.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "4ff88664ac6d9d4b408eea562ee3fa0b3e102b42df2f2ac16757419ec5c06e79"
+    },
+    "lib/libnvdecode2eglimage.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvdecode2eglimage.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "03af0ae64a4bf94333db4b7cca1ff4377e4dea4970add9b8ed0b55c57cd07f78"
+    },
+    "lib/libnvdla_compiler.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvdla_compiler.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "8b067df8a8bb655c5bc727d87f2edffca5a6c4f19af14eab5028b61b6ba43a48"
+    },
+    "lib/libnvdla_runtime.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvdla_runtime.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "cecdffd2d3a9522241a190014ee262fce59c9edff2dc5eb0bdda25b17bf27c88"
+    },
+    "lib/libnvdsbufferpool.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvdsbufferpool.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "359f5b26c39019cb75ec7de90f52dcda2ea700c0f3ca16ca41e01c5c264710d2"
+    },
+    "lib/libnveglstreamproducer.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnveglstreamproducer.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "nvidia-l4t-gstreamer: support library of the GStreamer plugins",
+     "sha256": "b9dfd0002a8a808a9687703834d93800075c1a7940abc92f97e6d7bd945e806f"
+    },
+    "lib/libnveventlib.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnveventlib.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "7d82da25a457d443f613c62465bfc6ca21b2af941657c0fede0a75e883a023c7"
+    },
+    "lib/libnvexif.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvexif.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "7cc2ecd34c0b6e87d81dc80bb3920e9faa3702fa6ff2b4a3b384de9e02ac2a23"
+    },
+    "lib/libnvfnet.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvfnet.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "3e7d72c8aaf30a1b24514db67ea0a837d36de9224ed2ff1fcd75132ff401faa3"
+    },
+    "lib/libnvfnetstoredefog.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvfnetstoredefog.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "7d6c3bcd4770c1eb293d9dace656428cbbbe3ff3e4b616c3e9fa16251eac4972"
+    },
+    "lib/libnvfnetstorehdfx.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvfnetstorehdfx.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "aab4369bdb6dbed84dfc9525ea31a36e6e2733840f3b210b674ba893c4ecc93b"
+    },
+    "lib/libnvgbm.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgbm.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "d5b114da628c7e91da58815715f54bd62923fb42033bf3e0b48605a4ee4a1809"
+    },
+    "lib/libnvgov_boot.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_boot.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "59b3b8946e0ced96ae544ae44fbe6f7e138239a4312d68dfd8c614f0a47988d2"
+    },
+    "lib/libnvgov_camera.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_camera.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "000cb7fc58c41080fbb783d9fab2dc06172d07d53920864e45b55fe876657121"
+    },
+    "lib/libnvgov_force.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_force.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "c31c2bd5ba2d89cc38891492adcf5aeebeb7974d3877e2650da75e485f29803b"
+    },
+    "lib/libnvgov_generic.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_generic.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "a627648359a08fa951ca82803e70ec68dacb49850e200e0091dab4c61cd5d643"
+    },
+    "lib/libnvgov_gpucompute.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_gpucompute.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "9e3035f8398efbc2bc53b09a1172110f507c605132e08d0a361a88304f12204f"
+    },
+    "lib/libnvgov_graphics.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_graphics.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "113964ee71a2b89c7c21ccfb6f785316182b7141811cbbdffa36211f657d6b63"
+    },
+    "lib/libnvgov_il.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_il.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "9a7015230fe235337ff384ed84f04bafa6202af69059d8f8d119a8ed7b568748"
+    },
+    "lib/libnvgov_spincircle.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_spincircle.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "7d81abe7c903d5d0a61d1b3dcb45267eb8eb6a2f4f397d53394bbfe9d8e1f5d4"
+    },
+    "lib/libnvgov_tbc.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_tbc.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "27743d620830ea2c1c944632065e645bad4da627eeb9a06a21414b4092af25fc"
+    },
+    "lib/libnvgov_ui.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvgov_ui.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "3decdd3734b1ac71f4ea8b81bff345d6ebceee394106230750de82ea6a4115e8"
+    },
+    "lib/libnvid_mapper.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvid_mapper.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "70be581ab5f4e2a45eac20eff2aa1b9189e88dabea0487f0e8751ec7bea1424f"
+    },
+    "lib/libnvidia-egl-wayland.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvidia-egl-wayland.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-wayland",
+     "reason": "nvidia-l4t-wayland: Wayland package",
+     "sha256": "8a0f392717941ecace431ba1ed9952928cdd5da625bb3cbeea268fc0eab2cf85"
+    },
+    "lib/libnvidia-eglcore.so.32.7.6": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvidia-eglcore.so.32.7.6",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "f0ab24fbc53480f354c0e7161fc609dae0eeec4f3a8428648d9882811fe6e4a3"
+    },
+    "lib/libnvidia-fatbinaryloader.so.440.18": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvidia-fatbinaryloader.so.440.18",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "58afb4db3b98f01b55d9c41574cfffa828d30700b615f985657a183c41b8567f"
+    },
+    "lib/libnvidia-glsi.so.32.7.6": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvidia-glsi.so.32.7.6",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "1cb23e4b52bbdb2645ae8c0a532988576a59e37653eb7d5f4c03b8fd977f09c4"
+    },
+    "lib/libnvidia-glvkspirv.so.32.7.6": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvidia-glvkspirv.so.32.7.6",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "b9a110cead9d1ce4e462dc7329ee5dbf03af983a45407d6d998df8e39725e8e1"
+    },
+    "lib/libnvidia-ptxjitcompiler.so.440.18": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvidia-ptxjitcompiler.so.440.18",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "9b3556ff32fcee9f584207d6f2f574a423fcb58b89b9600c54020971f160f00c"
+    },
+    "lib/libnvidia-rmapi-tegra.so.32.7.6": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvidia-rmapi-tegra.so.32.7.6",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "3783bfc456c87bf5748b248b7a9ebf2f0bdc1e1b9d5d9a6c3ec4d260de93b309"
+    },
+    "lib/libnvimp.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvimp.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "51746ade96f07a75010a791207e836fe761c180ca16dc93142575c8aeaedea57"
+    },
+    "lib/libnvjpeg.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvjpeg.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "ab53aa6aec3a564b3a491f654ace7e50eeb3fd455152396f1281bc0b84e97aa8"
+    },
+    "lib/libnvll.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvll.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "c576229fb3687e8820e4bf5410ed14f18e961b15cb35c6e1dcaa9139945c8325"
+    },
+    "lib/libnvmedia.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmedia.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "08c401cf12593e037a367d811e1a50daa6eaf310b8e5ab963fa44376fdf9d381"
+    },
+    "lib/libnvmm.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmm.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "328f3a7be348d07ad0630a0dcdaca5ef077f1c9020de61a4505ac6d6af359024"
+    },
+    "lib/libnvmm_contentpipe.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmm_contentpipe.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "527393e2503d36e2da31e2dedfe0ff49302449bcb32ce92356ab716fe6a91c9b"
+    },
+    "lib/libnvmm_parser.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmm_parser.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "398037da0a66d04e9039fd653cd49fea5428d963812aa7ebce4f922c36abedd0"
+    },
+    "lib/libnvmm_utils.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmm_utils.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "febcbbae2664546f9224a5dbae0d691b40822318e70f7f996761dbb486324068"
+    },
+    "lib/libnvmmlite.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmmlite.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "1d9c92421f38e4f17fece701414a351f9f5270cace52bd630ecd057ce723f599"
+    },
+    "lib/libnvmmlite_image.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmmlite_image.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "a6f75b5e38e645f475b9633340f331620d367da15fb4c82fbfdef17b058b0610"
+    },
+    "lib/libnvmmlite_utils.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmmlite_utils.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "fa77ebd5f42704c1739eb247e06c9741d977506009d93a9d15cbacb00c24b40b"
+    },
+    "lib/libnvmmlite_video.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvmmlite_video.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "a02fbd759ba01c18a727afeeacad7f7bcdf0e843c8473d4f790b167e62704878"
+    },
+    "lib/libnvofsdk.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvofsdk.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "fe152e7ad8d14cef03bb46c48d5d6755e93021d6da7e5f59cd674ea3aa0c86b7"
+    },
+    "lib/libnvomx.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvomx.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "64c6de67667b3891c59b4f32ae15d1fbcdcf6e353c82c4f1132ac1584fcdf0db"
+    },
+    "lib/libnvomxilclient.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvomxilclient.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "cbcc6b74b0779cdf90d77349d0983447a1e75529b64887df59987ac0898b8399"
+    },
+    "lib/libnvos.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvos.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "e345deadef36283535b792bc21c7f5938a714ea5fba93f3ad15109942f8b7ce7"
+    },
+    "lib/libnvosd.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvosd.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "0ababadf0318c9f49a9e879789be2a96ab933b55cf5bf91a119db3aebc1bc4f6"
+    },
+    "lib/libnvparser.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvparser.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "097fc1e6d7e1d4234a3df4dcbb46987d85c7bccb942bcb8347b4093d2f26fb8e"
+    },
+    "lib/libnvphs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvphs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "f2d694af8c42f14d4208076267ffec1c33c0ed505945c681b207c3c8a112420e"
+    },
+    "lib/libnvphsd.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvphsd.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "f2d6815dc2d685a48e36a450c8a77b9e5ad866d366898cdecdc7923aa00971b3"
+    },
+    "lib/libnvrm.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvrm.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "ee11eb0272edb958fdc52fcb7f2330e196bdb6b2a4372072af3aa9cf3786ad87"
+    },
+    "lib/libnvrm_gpu.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvrm_gpu.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "514bd77b236855b725dcfa7c2a829f7ded349bc89471fcfc9bd47b45b491a2ce"
+    },
+    "lib/libnvrm_graphics.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvrm_graphics.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "66b798076c25f23539fc4436c2d0dbdc21d0c888ac596adb0aa8798ef03a04d3"
+    },
+    "lib/libnvtestresults.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvtestresults.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "bd40abe3e8e2f07696742d4e9a8fb45d211cd331eab0aa7c928b8e49fda8daaa"
+    },
+    "lib/libnvtnr.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvtnr.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "0abe90734f7c2743f45ee6ee0483bc4816c8bd602a88be4d8fd8757356ed1fab"
+    },
+    "lib/libnvtracebuf.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvtracebuf.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "07e590c91b5639ce07e6d543a9c23cdf2bb1e368fdff1a406f4c47104042af8b"
+    },
+    "lib/libnvtvmr.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvtvmr.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "db8f49f52d74032207cc3c9f456da88408def79de8631d29ca93cdb18b339980"
+    },
+    "lib/libnvvulkan-producer.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvvulkan-producer.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "4b9a5247c7856ef7f647b2e1fbd8d355cc7cf85072c193c219147f55dc189c65"
+    },
+    "lib/libnvwinsys.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libnvwinsys.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "f2a7ec0cac4810f4bf69464760797fd37baa7e04fef0a4e621e0d262fa5351d9"
+    },
+    "lib/libsensors.hal-client.nvs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libsensors.hal-client.nvs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "50728daf980fff38c6b5018e72267cae1d1e93267070d768f4a544c487f52a65"
+    },
+    "lib/libsensors.l4t.no_fusion.nvs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libsensors.l4t.no_fusion.nvs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "468f4035dc5166107618c5b5c8533b681b4cabcdaa36c52d08ce61cf7e2ea123"
+    },
+    "lib/libsensors_hal.nvs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libsensors_hal.nvs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "cbc298ff576ea177e1fd3a09e679310717fb75609ca9442fcdbb91a0107c8e36"
+    },
+    "lib/libtegrav4l2.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libtegrav4l2.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "63d3a8c96f42e099e80ab5db1a2d8767f92e1427aa5fc0acdc55de27a07b064c"
+    },
+    "lib/libv4l2_nvvidconv.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libv4l2_nvvidconv.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "fb92e996304e90bb22ef83fb09bdf02331e1665783923c55e49b3e689b197fd7"
+    },
+    "lib/libv4l2_nvvideocodec.so": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra/libv4l2_nvvideocodec.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "c668f079fc95697407a72dd79e54e4455b4d9d2e16f8a22b423d88809a7bd722"
+    },
+    "share/doc/nvidia-tegra/LICENSE.gst-nvvideo4linux2.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.gst-nvvideo4linux2.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "1037455cc4fdebd893e8bb2bab2f22bc6aa22be55d8754f7de9b36ba11a808f2"
+    },
+    "share/doc/nvidia-tegra/LICENSE.gst-openmax.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.gst-openmax.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "c3b6a4ed82673a950bc87de57e8eb856d10c81640b5c5b4bfb27c6c591eb8ec0"
+    },
+    "share/doc/nvidia-tegra/LICENSE.gstvideocuda": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.gstvideocuda",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "ffbd438f00e1d36b22e07f561b0b9d92163d0e967cca859688395eced4f0ba9f"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvdrmvideosink": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvdrmvideosink",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "ac923ec3eb78ada55f7ef1e5759bdf406c61ca440468da1f850656bce82d30b1"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvv4l2camerasrc": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvv4l2camerasrc",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "0e4626544a445b4154f31cab3b943bad92d90f13c7fb6ae96257f5301f498146"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvvideosinks": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvvideosinks",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "5101ea91196f2c17d235c19cd9bcdc50af6d207a25a4c6647cbba2cb1ec0f1bb"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnveventlib": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnveventlib",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "c19b803d92378a0acc9c7dc02e018022f821b8284a5d918e2628e6d1d9376245"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvjpeg": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvjpeg",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "eb5e681ded45d77dd0abca00b7fce189b83adcc91f614c6f3ec83eff6ce3d5b4"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvtracebuf": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvtracebuf",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "c19b803d92378a0acc9c7dc02e018022f821b8284a5d918e2628e6d1d9376245"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvv4l2.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvv4l2.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "3d9a3daa375927d2f1726462e909d964f82282a3d618a75c57de58f71e897373"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvv4lconvert.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvv4lconvert.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "3d9a3daa375927d2f1726462e909d964f82282a3d618a75c57de58f71e897373"
+    },
+    "share/doc/nvidia-tegra/LICENSE.minigbm": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.minigbm",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-core",
+     "sha256": "8610954adbca6c6b85d8b1ae5613b44b0014e437d32fcad6683bb27541411686"
+    },
+    "share/doc/nvidia-tegra/LICENSE.tegra_sensors": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.tegra_sensors",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-core",
+     "sha256": "f3f3ecff94537e7d5944fdbae7c6bd02d5eddca8fe1c29d8699ff2e54d26cebc"
+    },
+    "share/glvnd/egl_vendor.d/10_nvidia.json": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/nvidia.json",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "EGL vendor file (glvnd)",
+     "sha256": "9e6f14afaa7523370ad96e6675d3357441ee3985e60405cb3e0ced30b2ddaf76"
+    }
+   },
+   "firmware_aliases": [
+    {
+     "alias": "nvidia/tegra210/vic04_ucode.bin",
+     "origin": {
+      "deb": "nvidia-l4t-firmware_32.7.6-20241104234540_arm64.deb",
+      "member": "lib/firmware/tegra21x/vic04_ucode.bin"
+     },
+     "sha256": "01ab2263d3ca54ce6abd425d0df8bedf3a33a59bfc51f9bec1d67207e74867f9",
+     "target": "tegra21x/vic04_ucode.bin"
+    },
+    {
+     "alias": "nvidia/tegra210/nvdec.bin",
+     "origin": {
+      "deb": "nvidia-l4t-firmware_32.7.6-20241104234540_arm64.deb",
+      "member": "lib/firmware/tegra21x/nvhost_nvdec020_ns.fw"
+     },
+     "sha256": "7b5ac5ad66dad47e77f2a056991e422dd2630fa17e0a57a5874af492efa0f909",
+     "target": "tegra21x/nvhost_nvdec020_ns.fw"
+    },
+    {
+     "alias": "nvidia/tegra210/nvenc.bin",
+     "origin": {
+      "deb": "nvidia-l4t-firmware_32.7.6-20241104234540_arm64.deb",
+      "member": "lib/firmware/tegra21x/nvhost_nvenc050.fw"
+     },
+     "sha256": "c583def0cd3cf99c0948ff719276ef9c8d156e7c71f212a0e575c525614e6700",
+     "target": "tegra21x/nvhost_nvenc050.fw"
+    }
+   ],
+   "left_out": {
+    "nvidia-l4t-3d-core": {
+     "usr/lib/aarch64-linux-gnu/tegra/libGLX_nvidia.so.0": "GLX (OpenGL on X11), not part of this bundle",
+     "usr/lib/aarch64-linux-gnu/tegra/libnvidia-glcore.so.32.7.6": "GLX (OpenGL on X11), not part of this bundle",
+     "usr/lib/xorg/modules/drivers/nvidia_drv.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/xorg/modules/extensions/libglxserver_nvidia.so": "not in a driver directory: X server module, GStreamer plugin or sample"
+    },
+    "nvidia-l4t-core": {
+     "usr/lib/aarch64-linux-gnu/tegra/libnvidia-tls.so.32.7.6": "GLX (OpenGL on X11), not part of this bundle"
+    },
+    "nvidia-l4t-gstreamer": {
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvarguscamerasrc.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvcompositor.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvdrmvideosink.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnveglglessink.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnveglstreamsrc.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvegltransform.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvivafilter.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvjpeg.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvtee.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvv4l2camerasrc.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvideo4linux2.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvideocuda.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvideosink.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvideosinks.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstomx.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libgstnvegl-1.0.so.0": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libgstnvexifmeta.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libgstnvivameta.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libnvsample_cudaprocess.so": "not in a driver directory: X server module, GStreamer plugin or sample"
+    },
+    "nvidia-l4t-multimedia": {
+     "usr/lib/aarch64-linux-gnu/tegra/libnvv4l2.so": "built from the published source instead (build_libnvv4l2_r32.py)",
+     "usr/lib/aarch64-linux-gnu/tegra/libnvv4lconvert.so": "built from the published source instead (build_nvidia_lgpl.py)"
+    }
+   },
+   "left_out_packages": {
+    "nvidia-l4t-firmware": "firmware for the kernel, not libraries (see FIRMWARE)",
+    "nvidia-l4t-init": "system init files and systemd services of Jetson Linux",
+    "nvidia-l4t-libvulkan": "the Vulkan loader; Ubuntu has it as libvulkan1",
+    "nvidia-l4t-x11": "X server configuration"
+   },
+   "links": {
+    "lib/libcuda.so": {
+     "source": "link of the package",
+     "target": "libcuda.so.1.1"
+    },
+    "lib/libcuda.so.1": {
+     "source": "CUDA driver library name (CUDA C++ Programming Guide)",
+     "target": "libcuda.so.1.1"
+    },
+    "lib/libdrm_nvdc.so": {
+     "source": "link of the package",
+     "target": "libdrm.so.2"
+    },
+    "lib/libnvbuf_utils.so": {
+     "source": "link of the package",
+     "target": "libnvbuf_utils.so.1.0.0"
+    },
+    "lib/libnvbufsurface.so": {
+     "source": "link of the package",
+     "target": "libnvbufsurface.so.1.0.0"
+    },
+    "lib/libnvbufsurftransform.so": {
+     "source": "link of the package",
+     "target": "libnvbufsurftransform.so.1.0.0"
+    },
+    "lib/libnvdsbufferpool.so": {
+     "source": "link of the package",
+     "target": "libnvdsbufferpool.so.1.0.0"
+    },
+    "lib/libnvid_mapper.so": {
+     "source": "link of the package",
+     "target": "libnvid_mapper.so.1.0.0"
+    },
+    "lib/libnvidia-egl-wayland.so.1": {
+     "source": "egl-wayland source (github.com/NVIDIA/egl-wayland)",
+     "target": "libnvidia-egl-wayland.so"
+    },
+    "lib/libnvidia-ptxjitcompiler.so.1": {
+     "source": "nvidia-container-toolkit library list",
+     "target": "libnvidia-ptxjitcompiler.so.440.18"
+    },
+    "lib/libv4l2.so.0": {
+     "source": "v4l-utils source",
+     "target": "libnvv4l2.so"
+    },
+    "lib/libv4l2.so.0.0.999999": {
+     "source": "link of nvidia-l4t-multimedia",
+     "target": "libnvv4l2.so"
+    },
+    "lib/libv4lconvert.so.0": {
+     "source": "v4l-utils source",
+     "target": "libnvv4lconvert.so"
+    },
+    "lib/libv4lconvert.so.0.0.999999": {
+     "source": "link of nvidia-l4t-multimedia",
+     "target": "libnvv4lconvert.so"
+    }
+   },
+   "packages": [
+    {
+     "depends": [
+      "nvidia-l4t-core",
+      "nvidia-l4t-firmware",
+      "nvidia-l4t-init",
+      "nvidia-l4t-libvulkan",
+      "nvidia-l4t-wayland",
+      "nvidia-l4t-x11"
+     ],
+     "file": "nvidia-l4t-3d-core_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-3d-core",
+     "sha256": "44df4b465417916ac1bdb1c801892c7af948114cadf5a3a1eafb780984600a94",
+     "size": 28348870
+    },
+    {
+     "depends": [],
+     "file": "nvidia-l4t-core_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-core",
+     "sha256": "61ada8308bd38fe6fe1793b658c83c3ef3dcc057a0d9e080dc0336e61be683c2",
+     "size": 2888720
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core",
+      "nvidia-l4t-3d-core"
+     ],
+     "file": "nvidia-l4t-cuda_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-cuda",
+     "sha256": "0042650294496d632f5d7695a23632411ec3c1d3b2fdd664181338031bb45f86",
+     "size": 3142592
+    },
+    {
+     "file": "nvidia-l4t-firmware_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-firmware",
+     "sha256": "0404d7ddea8eda64c492f2c4e329c1f92a346d927eaa6926ec47233e70069eff",
+     "size": 1112486
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core",
+      "nvidia-l4t-camera",
+      "nvidia-l4t-cuda",
+      "nvidia-l4t-multimedia",
+      "nvidia-l4t-multimedia-utils"
+     ],
+     "file": "nvidia-l4t-gstreamer_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-gstreamer",
+     "sha256": "9608bace9efa0a3cb29c19500a917ff3f0f0fce5451dee3fc9f6bc01d47b41d2",
+     "size": 777288
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core",
+      "nvidia-l4t-cuda",
+      "nvidia-l4t-multimedia-utils"
+     ],
+     "file": "nvidia-l4t-multimedia_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-multimedia",
+     "sha256": "e85b22ac1988e7e8926258efd7a54b16fa4fcdbb15810b73dc817570524f0d7b",
+     "size": 7075568
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core"
+     ],
+     "file": "nvidia-l4t-multimedia-utils_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-multimedia-utils",
+     "sha256": "e15b36238e2ff67fa615fdbb599203439a481d2ddf95409076d7815303b9c1ce",
+     "size": 37922
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core"
+     ],
+     "file": "nvidia-l4t-wayland_32.7.6-20241104234540_arm64.deb",
+     "inside": "jetson-210_linux_r32.7.6_aarch64.tbz2 (manifests/sources.lock.json)",
+     "package": "nvidia-l4t-wayland",
+     "sha256": "8c61cd9cf001b7948104d8645e29b3c79b83c65d59203ea1f35e911a8721c42a",
+     "size": 33744
+    }
+   ],
+   "ubuntu_packages": [
+    "libbsd0",
+    "libcairo2",
+    "libdatrie1",
+    "libegl1",
+    "libexpat1",
+    "libfontconfig1",
+    "libgles2",
+    "libglvnd0",
+    "libgstreamer-plugins-bad1.0-0",
+    "libgstreamer-plugins-base1.0-0",
+    "libgstreamer1.0-0",
+    "libharfbuzz0b",
+    "libpango-1.0-0",
+    "libpangocairo-1.0-0",
+    "libpangoft2-1.0-0",
+    "libpixman-1-0",
+    "libwayland-client0",
+    "libwayland-egl1",
+    "libwayland-server0",
+    "libx11-6",
+    "libxau6",
+    "libxcb1",
+    "libxdmcp6",
+    "libxext6",
+    "libxrender1",
+    "zlib1g"
+   ]
+  },
+  "r36": {
+   "files": {
+    "gst/libgstnvvidconv.so": {
+     "member": "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvidconv.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "video codec and converter elements (Developer Guide, Accelerated GStreamer)",
+     "sha256": "49f56979366f6b6391d3fdfeaa7a12fb9c60bfb4cc994179b51a20d496835237"
+    },
+    "lib/libEGL_nvidia.so.0": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/libEGL_nvidia.so.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "74a9ea52f3f4e6576e15ef542e998fc656750172d62ee6d7c1828df7932a045e"
+    },
+    "lib/libGLESv1_CM_nvidia.so.1": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/libGLESv1_CM_nvidia.so.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "f63e42883505b59b920acee9474342df149ddb39a4eb861f7549cb3856483bf3"
+    },
+    "lib/libGLESv2_nvidia.so.2": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/libGLESv2_nvidia.so.2",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "517a14f304e76fc457a5e0b67177e361f37cebf6630adc10f17fb692a1166d91"
+    },
+    "lib/libcuda.so.1.1": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libcuda.so.1.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-cuda",
+     "reason": "nvidia-l4t-cuda: CUDA driver",
+     "sha256": "255b3a41c663bf0fc37255f5b533bb5dd9d63e6608fff66cdb98800a5a0ae200"
+    },
+    "lib/libgstnvcustomhelper.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libgstnvcustomhelper.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "nvidia-l4t-gstreamer: support library of the GStreamer plugins",
+     "sha256": "e4bd61da74527f604ef54664d76eaaf291cbf5a5c9de10addb9c135ea143f0fe"
+    },
+    "lib/libgstnvdsseimeta.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libgstnvdsseimeta.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "nvidia-l4t-gstreamer: support library of the GStreamer plugins",
+     "sha256": "affc4a8e1bec4fc04b352942b35f5be81d8cc871209127c5f59f0e87398f4636"
+    },
+    "lib/libjetsonpower.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libjetsonpower.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "f3b9f119ee09de3788f9681653fa969916457ce774c028d9586462e67c50ca04"
+    },
+    "lib/libnvbuf_fdmap.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvbuf_fdmap.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia-utils",
+     "reason": "nvidia-l4t-multimedia-utils: multimedia utility libraries",
+     "sha256": "58876ca32760bbe58dc45fcb4d3b5a64c0d86775e85c81e35ecbf8960b27a1de"
+    },
+    "lib/libnvbufsurface.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurface.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia-utils",
+     "reason": "nvidia-l4t-multimedia-utils: multimedia utility libraries",
+     "sha256": "c7b97209f306d8e0edcdd353f7cd9dc466031c0324e4fc999e6908bfbfd09017"
+    },
+    "lib/libnvbufsurftransform.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurftransform.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "bde65343e4addc19cbf553176c83269364e3bd336efa02a49f5aaed2bd78ea0d"
+    },
+    "lib/libnvcolorutil.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvcolorutil.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "8018d5fd049aa7f99682509b703599de071e16fbdb993596f07b39f6bfb7dc61"
+    },
+    "lib/libnvcucompat.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvcucompat.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-cuda",
+     "reason": "nvidia-l4t-cuda: CUDA driver",
+     "sha256": "b09e60615bc8a50a9ba08e1004d98b71d014c6bd58353b58467e9dabb4656b42"
+    },
+    "lib/libnvcudla.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvcudla.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-cuda",
+     "reason": "nvidia-l4t-cuda: CUDA driver",
+     "sha256": "baa68fe24038b45bb47b3e0e855bd49ea374bcc8b310bfaec274fc7b3285882a"
+    },
+    "lib/libnvcuvidv4l2.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvcuvidv4l2.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "f994c678e23f454f3151e766ff5c450a7c5388081ee0f72b892504d4eb4f96c4"
+    },
+    "lib/libnvdc.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvdc.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "ea1bee217eb49ca90115caad4058228661a6f83433b048c2533bb69aa848fec4"
+    },
+    "lib/libnvddk_2d_v2.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvddk_2d_v2.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "4187075af2487afdd98e6aa8ca68541f54c32cc7b6de26c3bc92869a3087ee11"
+    },
+    "lib/libnvddk_vic.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvddk_vic.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "dda3d67a5c4b2a14ae0beb3facad9633587cd5e5fcb83b0612883b0f0ab1db40"
+    },
+    "lib/libnvdecode2eglimage.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvdecode2eglimage.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "58f029603c8c3f1baa1664993999aa41f6a0b89a344299a70449b041ce8e8c5b"
+    },
+    "lib/libnvdla_runtime.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvdla_runtime.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "f27cde7ded97e43eda53ac9cfe0b255df1b88ef9834cd1939ed393700325400e"
+    },
+    "lib/libnvdsbufferpool.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvdsbufferpool.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "3dc5246694716fc38d4fae349f14993c0f1077b73a81cfb77478501d26049a6a"
+    },
+    "lib/libnveglstreamproducer.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnveglstreamproducer.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "nvidia-l4t-gstreamer: support library of the GStreamer plugins",
+     "sha256": "852f57fd65729924bb824f3bdb8b39a365936042ac3190f7d18295d85852e67a"
+    },
+    "lib/libnveventlib.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnveventlib.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "e228ffafbfea4ae3675653ccfc12cb08df580c71d432ad6ecd9c17e7bfbd532e"
+    },
+    "lib/libnvexif.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvexif.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "eb3658a528215170fdf3aea72f5424364b2e9de0647f89f22d0b1ac6fcbc2cc0"
+    },
+    "lib/libnvfnet.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvfnet.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "10b30c8247a4e320f43a56848b50f7832e17264848662456fe140b78fbf0d814"
+    },
+    "lib/libnvfnetstoredefog.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvfnetstoredefog.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "74635b4cb249827697936643ce475bae32f286898c552f7a261af9881700c60a"
+    },
+    "lib/libnvfnetstorehdfx.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvfnetstorehdfx.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "5bc82e43817a2c295384026a6c088fabcb02e0196c530b278d1851b0ebf04111"
+    },
+    "lib/libnvgov_boot.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_boot.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "9b68a2c0901a8973612817e5bb69b99ae3f864b5fd625a6915019f15285e745f"
+    },
+    "lib/libnvgov_camera.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_camera.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "f6a53c636fe222f09dbf3147990f57780aa5d99c5829e487aab083d72906b13d"
+    },
+    "lib/libnvgov_force.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_force.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "139d33523a72ed14dd8e2efee9b4e8bf5228c33c5e5366346987083b356d37f0"
+    },
+    "lib/libnvgov_generic.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_generic.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "dcec8792f5283e67e28af24d24c107dd19586e11f6e24c6853221fe5c3a8c146"
+    },
+    "lib/libnvgov_gpucompute.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_gpucompute.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "1bdf59a3978a1a63477dd5e478b17637cc60792e39162fc7038a0bfd6942ed0a"
+    },
+    "lib/libnvgov_graphics.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_graphics.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "1674000dea196106188edc814a9bc1a4f7f719aed6b4bd0529ff9e6cffafeb81"
+    },
+    "lib/libnvgov_il.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_il.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "5d85a47cdefca08753c4e85a045448051438e3edb44fd984fd7cfeecb080baba"
+    },
+    "lib/libnvgov_spincircle.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_spincircle.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "bb1d7fc65be02047ce568d3ce914084c8a36845d38d86a66f55e52585bebf9f2"
+    },
+    "lib/libnvgov_tbc.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_tbc.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "9625fbbea15465c46f1967d61f553e50aca0628df4140c941f2db58b65b8bc99"
+    },
+    "lib/libnvgov_ui.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvgov_ui.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "ef7c6d711dacd228aac4a5a832fda11082e84d412bba21004b0603f12b340966"
+    },
+    "lib/libnvid_mapper.so.1.0.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvid_mapper.so.1.0.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "437b8f86d26a8f198faecae75dc9f7f88eaeb16db6cd3948d782e21d69e1d51a"
+    },
+    "lib/libnvidia-eglcore.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-eglcore.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "46ca1ed4fc279052030ff36646a2de02856d65d5d5a60802116a67314983c8f8"
+    },
+    "lib/libnvidia-glsi.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-glsi.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "9ddb49ebb1d990be5c2b350b757fbd3c6c64093447630dd2a8d9e06b3fd7509d"
+    },
+    "lib/libnvidia-glvkspirv.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-glvkspirv.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "f9b959bb5be7ef58c89a7179d3a0a605de4c32c4a93e74574d6860c02211ef6a"
+    },
+    "lib/libnvidia-gpucomp.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-gpucomp.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "ba986cf0b1cd086811f3cbdb85782400bba63dd0c57027c4fc827eaa139256c6"
+    },
+    "lib/libnvidia-nvvm.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-nvvm.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "9a6bb0be890901a4a0015e43a38e8ac523181ed45f00c5ea27be4ad313635574"
+    },
+    "lib/libnvidia-ptxjitcompiler.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-ptxjitcompiler.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "2ccb9a786d05119a5021ca4bf19b84333bff444fa15b4a7b99dcef89aa0b3016"
+    },
+    "lib/libnvidia-rmapi-tegra.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-rmapi-tegra.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "c11b165a5e3227f0607e5213fafa73b6e80711a1409bc09a1793c617c640f4ad"
+    },
+    "lib/libnvidia-rtcore.so.540.4.0": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-rtcore.so.540.4.0",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "nvidia-l4t-3d-core: NVIDIA graphics libraries including GL and EGL",
+     "sha256": "b8e0dec7b7917915b35cefc03e5061df8ea7e76126f730606743a71b9c850248"
+    },
+    "lib/libnvimp.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvimp.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "8095e1fb7064ee7700242dd4c823a9aa998ac611b43592a2c9522f52292eec10"
+    },
+    "lib/libnvisp_utils.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvisp_utils.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "a71d6ddeffdcdb063d50ad7d2bc3d70c889a5ad4e715971faf2082a9c53b3a62"
+    },
+    "lib/libnvjpeg.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvjpeg.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "661f43528f8194d0c7e5b9803a5aee07987554fe8b6bf38d8430fe4979d32120"
+    },
+    "lib/libnvmedia.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "f4f3990eaf5d77296beca6a05ba775d5257c3d7421964f39364aedcfa7ee3c88"
+    },
+    "lib/libnvmedia2d.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia2d.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "663d95e2570b8bce633ade9bc491bd879abbd7a57ff2c7f8787a574f2c403ad0"
+    },
+    "lib/libnvmedia_2d.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_2d.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "6ecfdef1bc9c8b8251f99f1bf2cb5f0cc1c6c671e883b98e75ada999fd382236"
+    },
+    "lib/libnvmedia_dla.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_dla.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "9fbbba2450b4471a08182f8f90a527509366803674410644bea2c06ea55978e8"
+    },
+    "lib/libnvmedia_eglstream.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_eglstream.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "197d18918becac2add55a99eb4fcbd9b3b6536ccb97fd962dfa2bf24722157d9"
+    },
+    "lib/libnvmedia_ide_parser.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_ide_parser.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "d42a5e6942bc2cf14ed6abc054aa64b5171221fd9d987fdcfe2cf53ad39d3fe2"
+    },
+    "lib/libnvmedia_ide_sci.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_ide_sci.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "6d61d13fa0d77f33cc8394d25db3bf4f50b88b03a30e1970e21a4fd800e1ace7"
+    },
+    "lib/libnvmedia_iep_sci.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_iep_sci.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "6256c5d6a8f4cb5d709a2d5572b7c57152e804764a8fd0b5f87f48974799c7cc"
+    },
+    "lib/libnvmedia_ijpd_sci.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_ijpd_sci.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "50672a1d9a195f28aacda6b55046372843c0716b13a6c0d25ca99ba6e07d5b7a"
+    },
+    "lib/libnvmedia_ijpe_sci.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_ijpe_sci.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "49965ce0cb5b29ecec4a8df1c9cf23d3b3c79d90403efe8a71a93157894db662"
+    },
+    "lib/libnvmedia_iofa_sci.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_iofa_sci.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "aa0e2c951a385ef6c7b9c4cb0206f1896b4f1025f87dfeb3fec92306193fe6ba"
+    },
+    "lib/libnvmedia_tensor.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedia_tensor.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "33e7382c0640c8fb64b58bd03ab0aba344a999c76c38b16fbca58f6ae48bf38a"
+    },
+    "lib/libnvmedialdc.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmedialdc.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "1915c39437b2569ffc1991ae979859bd2ecbb5d1a1c123f4c62c47df3435a15b"
+    },
+    "lib/libnvmm.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmm.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "e100fede13f6ea8c619650f616dbc5f9893d248ea2841041c9257dfb50e88213"
+    },
+    "lib/libnvmm_contentpipe.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmm_contentpipe.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "ff108154c2c8ea655cc3c77ad1f7a2f6b2ff07e5b4371cdf8bed312e5b1a9267"
+    },
+    "lib/libnvmm_parser.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmm_parser.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "14d861992cf63d67b65acf92a7eee4970fddba33f88696b020832ae17119306d"
+    },
+    "lib/libnvmm_utils.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmm_utils.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "d39ecc5217fdd40872f638bc751afb1fb4627dda9e3d3abe6bf823b9d1c69389"
+    },
+    "lib/libnvmmlite.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmmlite.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "af8a20120c182e5656c7d7261cbf9b238971e56dae556588bb2b2d9abcb0b906"
+    },
+    "lib/libnvmmlite_image.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmmlite_image.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "29e5a58e2503c8a392025b3eb4e06a74285e0b81339ac304eebab45e47a83da4"
+    },
+    "lib/libnvmmlite_utils.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmmlite_utils.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "252b7b02d9513b80bf7dfca4a91b0ef7fa84342f7f42332aab3793c6fe32ad7b"
+    },
+    "lib/libnvmmlite_video.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvmmlite_video.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "a730909bf0887f525be7231f658df87e395f54359f4b8632d4776072a428cc73"
+    },
+    "lib/libnvofsdk.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvofsdk.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "564842895086859107e5f52ce1463d9da8edf6d941522763a0883a848bd04262"
+    },
+    "lib/libnvoggopus.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvoggopus.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "30ee7739b037a8b1938aa1606e452aa98666c6512cdd4268b24e96160dcf26fd"
+    },
+    "lib/libnvomx.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvomx.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "afc27981dc82e5c3a82c645b55deb04ffdd7cd1fd9ff84b943a210a138e8bad7"
+    },
+    "lib/libnvomxilclient.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvomxilclient.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "5fa6b13dec06463b757818ba78dbc7ec2fa60eb4a52f010947b8e4959aa0af64"
+    },
+    "lib/libnvos.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvos.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "f72626b3c6bb85ad8c4e00e055a39e58cfaa1a7dadb4e1107c6628f2e31dc2c5"
+    },
+    "lib/libnvosd.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvosd.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "53f279d9b16ee8b10edef093ac0b2ca4c6a7727775edc86ef954f969137af03d"
+    },
+    "lib/libnvparser.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvparser.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "0e62d611d18d2cf8ba2d0eaa63b393a7fe441f7b308b9f687af6f8e9d9cdf581"
+    },
+    "lib/libnvphs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvphs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "201de3527831921cea091b71e1249c0457193d52fdb831c95514741e7a85a5ff"
+    },
+    "lib/libnvphsd.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvphsd.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "7915e214b0b3b66b0f554c6f4aa6a795f137658e82b8ebdfcd8ae63498983c2e"
+    },
+    "lib/libnvpva.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvpva.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "95efc5fa9bacd519a21cb503c5b26dbb3f4927b70a1ede46c584a7dfe767fe40"
+    },
+    "lib/libnvpva_algorithms.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvpva_algorithms.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "e37ce1eb21538ba3e4c0d1d783f890a24b40ba8349bbfd92947d7955e3b00200"
+    },
+    "lib/libnvpvaumd.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvpvaumd.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "e055a9f6b7bc30f1d7c5869322b04424120b2e5fac42494b608e11e55c8be89f"
+    },
+    "lib/libnvrm_chip.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvrm_chip.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "1ea24161977624a8372b96e6327dbb3cc076b29b282e1a05cd331f751dc12b5a"
+    },
+    "lib/libnvrm_gpu.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvrm_gpu.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "604626e0abb75ac933c1f2436a361fb90e45444c16e511df1ef14d0797459e2b"
+    },
+    "lib/libnvrm_host1x.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvrm_host1x.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "0f00fc4d9dee800eea6111b2ab37b5af25685f88962f783163f316483c6a9b10"
+    },
+    "lib/libnvrm_mem.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvrm_mem.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "bd7ef41777f9642db898754836713d531e59f7e015fb61f9a0105084f2e519ac"
+    },
+    "lib/libnvrm_stream.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvrm_stream.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "f00efe6dcbcd2af8e402f93b2ce81aa48ce3cdb23b93af9e07db1e834678e984"
+    },
+    "lib/libnvrm_surface.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvrm_surface.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "a86d615161209513dfc849477c0dba08de7a60175c8245bd1ed0aa8ffaf3ef33"
+    },
+    "lib/libnvrm_sync.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvrm_sync.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "486bfcf6d8fafe969576d2b0d0084a40e201ae94fd6f97a8ff3cf4a92aa81ea3"
+    },
+    "lib/libnvscibuf.so.1": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvscibuf.so.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-nvsci",
+     "reason": "nvidia-l4t-nvsci: NvSci communication interface libraries",
+     "sha256": "7f1edd080380e36e08379b1642dfdbaa2dc679b1d25c90dfe311d6ea33d2a234"
+    },
+    "lib/libnvscicommon.so.1": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvscicommon.so.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-nvsci",
+     "reason": "nvidia-l4t-nvsci: NvSci communication interface libraries",
+     "sha256": "fba9d7d115eb049b93bee3a3ddf00fae01eb0eb03be191226db02bc9a45637f7"
+    },
+    "lib/libnvscievent.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvscievent.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-nvsci",
+     "reason": "nvidia-l4t-nvsci: NvSci communication interface libraries",
+     "sha256": "5369dfdf5efea73cdc724b69b413508c2aaecb2056c8c504007740c326e127ac"
+    },
+    "lib/libnvsciipc.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvsciipc.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "2bada190d9be05f162b2284d5b11097f62a1990b6c137a1f279cb26871d32737"
+    },
+    "lib/libnvscistream.so.1": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvscistream.so.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-nvsci",
+     "reason": "nvidia-l4t-nvsci: NvSci communication interface libraries",
+     "sha256": "c690b320ca1d0daa76c23339731e4687bde331b90d550e0adba3bd82bedbc1ad"
+    },
+    "lib/libnvscisync.so.1": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvscisync.so.1",
+     "mode": "0644",
+     "package": "nvidia-l4t-nvsci",
+     "reason": "nvidia-l4t-nvsci: NvSci communication interface libraries",
+     "sha256": "60b65c2093f57eb23ce08d580f5f6711a0134681092d26ce5fab55d55dfd1a68"
+    },
+    "lib/libnvsocsys.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvsocsys.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "5e6360702d5b04748929acf3c423c84d7604878905448d1d9c4bdb29a93cc452"
+    },
+    "lib/libnvtegrahv.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvtegrahv.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "b4e004e877380d369a72d8117120dcab0b0dede3b251f808fd4ad43b6dea2219"
+    },
+    "lib/libnvtracebuf.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvtracebuf.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "f7d49e7f8bfed4adc1b264b72d4e381aa2630752c02744674f7c4f8692251cb5"
+    },
+    "lib/libnvtvmr.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvtvmr.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "1ef325ef7271d929e7638eb50ef0e6639517b442091ed79dc21847b3e6deab8d"
+    },
+    "lib/libnvtvmr_2d.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvtvmr_2d.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "5eca9f00da6f19a9d156e1de103263b2fb918d1fc53718ffba032dc04a42b633"
+    },
+    "lib/libnvv4l2.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvv4l2.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "48a7c4aef52f02dcb8a0412d7116e089eeee0c3533d0611a16cbfc5ffc638c95"
+    },
+    "lib/libnvv4lconvert.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvv4lconvert.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "ce4e77a075acf102e3932537a19cd3c7d9d580ee7e00376d49155ce522549f46"
+    },
+    "lib/libnvvic.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvvic.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "20d37335359f1b9bb43168e6c7fc6b10281230ae4872c0c3ecfee9dc8a50986c"
+    },
+    "lib/libnvvideo.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvvideo.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "fa249c3163127ae681d0a9b82117f31b579d2a8aa6dd38eb0274abe7a9b9e810"
+    },
+    "lib/libnvvideoencode_ppe.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvvideoencode_ppe.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "aa132a05200eff2b2cb8f0f60c71d0c2744cdbed7a42c7e0ff8afcf7eaae0efa"
+    },
+    "lib/libsensors.hal-client.nvs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libsensors.hal-client.nvs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "8db2685a35aba8ba9c6407517613a3090802b949b8c75587bec604492482b576"
+    },
+    "lib/libsensors.l4t.no_fusion.nvs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libsensors.l4t.no_fusion.nvs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "1d366e57e3692e68bd7c4060e0ac983f29cbcecb6ea05f2671e7ca61ba54ed01"
+    },
+    "lib/libsensors_hal.nvs.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libsensors_hal.nvs.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "nvidia-l4t-core: core system libraries",
+     "sha256": "2523255438751a9b5d9a246a2e4a3b149daeea762ef13696374349d118747aaa"
+    },
+    "lib/libtegrav4l2.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libtegrav4l2.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "c98f457cdbc7604d367948dd10ba7148844b3d632ebaa463af8a26ce1bfefa30"
+    },
+    "lib/libv4l2_nvcuvidvideocodec.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libv4l2_nvcuvidvideocodec.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "098a201f21af09c5396639ba4e568a456f6358ea6ff890e517eb8bfd2d50ae00"
+    },
+    "lib/libv4l2_nvvideocodec.so": {
+     "member": "usr/lib/aarch64-linux-gnu/nvidia/libv4l2_nvvideocodec.so",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "nvidia-l4t-multimedia: Jetson Linux multimedia libraries",
+     "sha256": "0396d3a1e112b0b616ce924f9399c8e659eba53ca8a61970f22fb0af374e95cc"
+    },
+    "share/doc/nvidia-tegra/COPYING.opus": {
+     "member": "usr/share/doc/nvidia-tegra/COPYING.opus",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682"
+    },
+    "share/doc/nvidia-tegra/LICENSE.gst-nvipcpipeline.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.gst-nvipcpipeline.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "b422bb45d544f292af0e4c92a75798ad78bd315e36b4a6aa7166b63aaf4fb2fa"
+    },
+    "share/doc/nvidia-tegra/LICENSE.gst-nvunixfd.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.gst-nvunixfd.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "bc9412c50988e0332df276747d14f2d808b1e6eaf533c59692c885ac672abd0e"
+    },
+    "share/doc/nvidia-tegra/LICENSE.gst-nvvideo4linux2.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.gst-nvvideo4linux2.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "1037455cc4fdebd893e8bb2bab2f22bc6aa22be55d8754f7de9b36ba11a808f2"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libEGL_nvidia": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libEGL_nvidia",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-3d-core",
+     "sha256": "2054fff300fcf60ab6ca3d575d0884d50b3d683c5cc63980c76ee85214889a06"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libGLX_nvidia-libglxserver_nvidia": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libGLX_nvidia-libglxserver_nvidia",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-3d-core",
+     "sha256": "ebc545c4827b2c819ab00789ea8990b1ae2ab3b539e9b1167e047818efc4ec3f"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvcustomhelper": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvcustomhelper",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "ebc14b070104731a21fab87305f071531578e6363b9702fe5769b5d2d0cbf7cb"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvdrmvideosink": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvdrmvideosink",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "ac923ec3eb78ada55f7ef1e5759bdf406c61ca440468da1f850656bce82d30b1"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvegl-1.0.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvegl-1.0.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "c9a3821703782be1a8ed7aa0369b6ceb4f8dcefbb688b8bde05fb9ba30f665ef"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnveglglessink": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnveglglessink",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "37b48c5874d555987d0fce883c93040ac9398ff7ae9d1665bec981c7831d9fca"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvv4l2camerasrc": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvv4l2camerasrc",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "0e4626544a445b4154f31cab3b943bad92d90f13c7fb6ae96257f5301f498146"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libgstnvvideosinks": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libgstnvvideosinks",
+     "mode": "0644",
+     "package": "nvidia-l4t-gstreamer",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-gstreamer",
+     "sha256": "5101ea91196f2c17d235c19cd9bcdc50af6d207a25a4c6647cbba2cb1ec0f1bb"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnveventlib": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnveventlib",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "c19b803d92378a0acc9c7dc02e018022f821b8284a5d918e2628e6d1d9376245"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvidia-rmapi-tegra": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvidia-rmapi-tegra",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-core",
+     "sha256": "2395cebf11be9a83df95be7fa872d147a0536b8b509f0a639e45070537cd3c87"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvidia-rtcore.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvidia-rtcore.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-3d-core",
+     "sha256": "57b72e33f535f4b00ba948050d8c4a22de2afd1bf0e8ca80ef9fcf8d03959194"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvjpeg": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvjpeg",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "eb5e681ded45d77dd0abca00b7fce189b83adcc91f614c6f3ec83eff6ce3d5b4"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvscibuf": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvscibuf",
+     "mode": "0644",
+     "package": "nvidia-l4t-nvsci",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-nvsci",
+     "sha256": "4d952d9df54108b3977f34e80d1b52d7d7d047bd5f021866eeb19088a5413281"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvtracebuf": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvtracebuf",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "c19b803d92378a0acc9c7dc02e018022f821b8284a5d918e2628e6d1d9376245"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvv4l2.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvv4l2.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "3d9a3daa375927d2f1726462e909d964f82282a3d618a75c57de58f71e897373"
+    },
+    "share/doc/nvidia-tegra/LICENSE.libnvv4lconvert.gz": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.libnvv4lconvert.gz",
+     "mode": "0644",
+     "package": "nvidia-l4t-multimedia",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-multimedia",
+     "sha256": "3d9a3daa375927d2f1726462e909d964f82282a3d618a75c57de58f71e897373"
+    },
+    "share/doc/nvidia-tegra/LICENSE.tegra_sensors": {
+     "member": "usr/share/doc/nvidia-tegra/LICENSE.tegra_sensors",
+     "mode": "0644",
+     "package": "nvidia-l4t-core",
+     "reason": "licence text that NVIDIA ships with nvidia-l4t-core",
+     "sha256": "f3f3ecff94537e7d5944fdbae7c6bd02d5eddca8fe1c29d8699ff2e54d26cebc"
+    },
+    "share/glvnd/egl_vendor.d/10_nvidia.json": {
+     "member": "usr/lib/aarch64-linux-gnu/tegra-egl/nvidia.json",
+     "mode": "0644",
+     "package": "nvidia-l4t-3d-core",
+     "reason": "EGL vendor file (glvnd)",
+     "sha256": "9e6f14afaa7523370ad96e6675d3357441ee3985e60405cb3e0ced30b2ddaf76"
+    }
+   },
+   "firmware_aliases": [
+    {
+     "alias": "nvidia/tegra210/vic04_ucode.bin",
+     "origin": {
+      "deb": "nvidia-l4t-firmware_32.7.6-20241104234540_arm64.deb",
+      "member": "lib/firmware/tegra21x/vic04_ucode.bin"
+     },
+     "sha256": "01ab2263d3ca54ce6abd425d0df8bedf3a33a59bfc51f9bec1d67207e74867f9",
+     "target": "tegra21x/vic04_ucode.bin"
+    },
+    {
+     "alias": "nvidia/tegra210/nvdec.bin",
+     "origin": {
+      "deb": "nvidia-l4t-firmware_32.7.6-20241104234540_arm64.deb",
+      "member": "lib/firmware/tegra21x/nvhost_nvdec020_ns.fw"
+     },
+     "sha256": "7b5ac5ad66dad47e77f2a056991e422dd2630fa17e0a57a5874af492efa0f909",
+     "target": "tegra21x/nvhost_nvdec020_ns.fw"
+    },
+    {
+     "alias": "nvidia/tegra210/nvenc.bin",
+     "origin": {
+      "deb": "nvidia-l4t-firmware_32.7.6-20241104234540_arm64.deb",
+      "member": "lib/firmware/tegra21x/nvhost_nvenc050.fw"
+     },
+     "sha256": "c583def0cd3cf99c0948ff719276ef9c8d156e7c71f212a0e575c525614e6700",
+     "target": "tegra21x/nvhost_nvenc050.fw"
+    }
+   ],
+   "left_out": {
+    "nvidia-l4t-3d-core": {
+     "usr/lib/aarch64-linux-gnu/nvidia/libGLX_nvidia.so.0": "GLX (OpenGL on X11), not part of this bundle",
+     "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-glcore.so.540.4.0": "GLX (OpenGL on X11), not part of this bundle",
+     "usr/lib/xorg/modules/drivers/nvidia_drv.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/xorg/modules/extensions/libglxserver_nvidia.so": "not in a driver directory: X server module, GStreamer plugin or sample"
+    },
+    "nvidia-l4t-core": {
+     "usr/lib/aarch64-linux-gnu/nvidia/libnvidia-tls.so.540.4.0": "GLX (OpenGL on X11), not part of this bundle"
+    },
+    "nvidia-l4t-gstreamer": {
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvarguscamerasrc.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvcompositor.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvdrmvideosink.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnveglglessink.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnveglstreamsrc.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvegltransform.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvipcpipeline.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvivafilter.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvjpeg.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvtee.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvunixfd.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvv4l2camerasrc.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvideo4linux2.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvideosink.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnvvideosinks.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libgstnvegl-1.0.so.0": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libgstnvexifmeta.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libgstnvivameta.so": "not in a driver directory: X server module, GStreamer plugin or sample",
+     "usr/lib/aarch64-linux-gnu/libnvsample_cudaprocess.so": "not in a driver directory: X server module, GStreamer plugin or sample"
+    }
+   },
+   "left_out_packages": {
+    "nvidia-l4t-firmware": "firmware for the kernel, not libraries (see FIRMWARE)",
+    "nvidia-l4t-init": "system init files and systemd services of Jetson Linux",
+    "nvidia-l4t-wayland": "the desktop image installs it in /opt/jnr-gnome-nv",
+    "nvidia-l4t-x11": "X server configuration"
+   },
+   "links": {
+    "lib/libcuda.so": {
+     "source": "link of the package",
+     "target": "libcuda.so.1.1"
+    },
+    "lib/libcuda.so.1": {
+     "source": "link of the package",
+     "target": "libcuda.so.1.1"
+    },
+    "lib/libgstnvcustomhelper.so": {
+     "source": "link of the package",
+     "target": "libgstnvcustomhelper.so.1.0.0"
+    },
+    "lib/libgstnvdsseimeta.so": {
+     "source": "link of the package",
+     "target": "libgstnvdsseimeta.so.1.0.0"
+    },
+    "lib/libnvbufsurface.so": {
+     "source": "link of the package",
+     "target": "libnvbufsurface.so.1.0.0"
+    },
+    "lib/libnvbufsurftransform.so": {
+     "source": "link of the package",
+     "target": "libnvbufsurftransform.so.1.0.0"
+    },
+    "lib/libnvdsbufferpool.so": {
+     "source": "link of the package",
+     "target": "libnvdsbufferpool.so.1.0.0"
+    },
+    "lib/libnvid_mapper.so": {
+     "source": "link of the package",
+     "target": "libnvid_mapper.so.1.0.0"
+    },
+    "lib/libnvidia-nvvm.so.4": {
+     "source": "link of the package",
+     "target": "libnvidia-nvvm.so.540.4.0"
+    },
+    "lib/libnvidia-ptxjitcompiler.so.1": {
+     "source": "link of the package",
+     "target": "libnvidia-ptxjitcompiler.so.540.4.0"
+    },
+    "lib/libnvscibuf.so": {
+     "source": "link of the package",
+     "target": "libnvscibuf.so.1"
+    },
+    "lib/libnvscicommon.so": {
+     "source": "link of the package",
+     "target": "libnvscicommon.so.1"
+    },
+    "lib/libnvscistream.so": {
+     "source": "link of the package",
+     "target": "libnvscistream.so.1"
+    },
+    "lib/libnvscisync.so": {
+     "source": "link of the package",
+     "target": "libnvscisync.so.1"
+    },
+    "lib/libv4l2.so.0": {
+     "source": "link of the package",
+     "target": "libnvv4l2.so"
+    },
+    "lib/libv4l2.so.0.0.999999": {
+     "source": "link of the package",
+     "target": "libnvv4l2.so"
+    },
+    "lib/libv4lconvert.so.0": {
+     "source": "link of the package",
+     "target": "libnvv4lconvert.so"
+    },
+    "lib/libv4lconvert.so.0.0.999999": {
+     "source": "link of the package",
+     "target": "libnvv4lconvert.so"
+    }
+   },
+   "packages": [
+    {
+     "depends": [
+      "nvidia-l4t-core",
+      "nvidia-l4t-firmware",
+      "nvidia-l4t-init",
+      "nvidia-l4t-wayland",
+      "nvidia-l4t-x11"
+     ],
+     "file": "nvidia-l4t-3d-core_36.4.4-20250616085344_arm64.deb",
+     "package": "nvidia-l4t-3d-core",
+     "sha256": "12440f0eff87ff22906726fdad61d87a2681bf8ace9d824b8b208e0ee8dfdbcc",
+     "size": 89328918,
+     "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-3d-core/nvidia-l4t-3d-core_36.4.4-20250616085344_arm64.deb"
+    },
+    {
+     "depends": [],
+     "file": "nvidia-l4t-core_36.4.4-20250616085344_arm64.deb",
+     "package": "nvidia-l4t-core",
+     "sha256": "04975607d121dd679a9f026939d5c126dd9e682bbba6b71c01942212ebc2b090",
+     "size": 3680858,
+     "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-core/nvidia-l4t-core_36.4.4-20250616085344_arm64.deb"
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core"
+     ],
+     "file": "nvidia-l4t-cuda_36.4.4-20250616085344_arm64.deb",
+     "package": "nvidia-l4t-cuda",
+     "sha256": "b7bcb9d5b6c10347b1c4d05cd2540edc5e69f438d9bd249fff00c536f7bea0cb",
+     "size": 6659802,
+     "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-cuda/nvidia-l4t-cuda_36.4.4-20250616085344_arm64.deb"
+    },
+    {
+     "depends": [
+      "nvidia-l4t-camera",
+      "nvidia-l4t-core",
+      "nvidia-l4t-cuda",
+      "nvidia-l4t-multimedia",
+      "nvidia-l4t-multimedia-utils"
+     ],
+     "file": "nvidia-l4t-gstreamer_36.4.4-20250616085344_arm64.deb",
+     "package": "nvidia-l4t-gstreamer",
+     "sha256": "f69922d5a90f462335d057b0312929f5f4b1c81d98c0c18001a64188588e76e7",
+     "size": 1413346,
+     "url": "https://repo.download.nvidia.com/jetson/common/pool/main/n/nvidia-l4t-gstreamer/nvidia-l4t-gstreamer_36.4.4-20250616085344_arm64.deb"
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core",
+      "nvidia-l4t-cuda",
+      "nvidia-l4t-multimedia-utils",
+      "nvidia-l4t-nvsci"
+     ],
+     "file": "nvidia-l4t-multimedia_36.4.4-20250616085344_arm64.deb",
+     "package": "nvidia-l4t-multimedia",
+     "sha256": "55c001ffe6b17b886e008bd54ce46fb1ab6fea70c123548acf7f30a67f23f986",
+     "size": 13063994,
+     "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-multimedia/nvidia-l4t-multimedia_36.4.4-20250616085344_arm64.deb"
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core"
+     ],
+     "file": "nvidia-l4t-multimedia-utils_36.4.4-20250616085344_arm64.deb",
+     "package": "nvidia-l4t-multimedia-utils",
+     "sha256": "fc10f2033350baef0f00b06f52d119286d0a035a1c0440ee170c0f6371ffd523",
+     "size": 270426,
+     "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-multimedia-utils/nvidia-l4t-multimedia-utils_36.4.4-20250616085344_arm64.deb"
+    },
+    {
+     "depends": [
+      "nvidia-l4t-core"
+     ],
+     "file": "nvidia-l4t-nvsci_36.4.4-20250616085344_arm64.deb",
+     "package": "nvidia-l4t-nvsci",
+     "sha256": "3ed76f92c9933be9b52e905fe0cb683e9b3840282db3aec075af54f3e7bbc024",
+     "size": 416490,
+     "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-nvsci/nvidia-l4t-nvsci_36.4.4-20250616085344_arm64.deb"
+    }
+   ],
+   "ubuntu_packages": [
+    "libbsd0",
+    "libcairo2",
+    "libdatrie1",
+    "libdrm2",
+    "libegl1",
+    "libexpat1",
+    "libfontconfig1",
+    "libgles2",
+    "libglvnd0",
+    "libgstreamer-plugins-bad1.0-0",
+    "libgstreamer-plugins-base1.0-0",
+    "libgstreamer1.0-0",
+    "libharfbuzz0b",
+    "libpango-1.0-0",
+    "libpangocairo-1.0-0",
+    "libpangoft2-1.0-0",
+    "libpixman-1-0",
+    "libwayland-client0",
+    "libwayland-egl1",
+    "libx11-6",
+    "libxau6",
+    "libxcb1",
+    "libxdmcp6",
+    "libxext6",
+    "libxrender1",
+    "zlib1g"
+   ]
+  }
+ },
+ "image_packages": [
+  {
+   "file": "nvidia-l4t-gbm_36.4.4-20250616085344_arm64.deb",
+   "package": "nvidia-l4t-gbm",
+   "reason": "libnvidia-allocator for the GBM platform of the desktop",
+   "sha256": "56ccd7679e8e26b7e8eae7dc211db30173b9e0f81faf1a3b31f6f4c535dd64a9",
+   "size": 47228,
+   "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-gbm/nvidia-l4t-gbm_36.4.4-20250616085344_arm64.deb"
+  },
+  {
+   "file": "nvidia-l4t-wayland_36.4.4-20250616085344_arm64.deb",
+   "package": "nvidia-l4t-wayland",
+   "reason": "libnvidia-egl-wayland for the desktop",
+   "sha256": "7171279c2d27c02398021591ebfa41552f85928b5517432c9c02f2c64562514c",
+   "size": 50404,
+   "url": "https://repo.download.nvidia.com/jetson/t234/pool/main/n/nvidia-l4t-wayland/nvidia-l4t-wayland_36.4.4-20250616085344_arm64.deb"
+  }
+ ],
+ "licence": "NVIDIA's packages: Jetson Linux licence. Files are copied unchanged.",
+ "schema": "nano-reborn-nvidia-gfx-bundles-v1"
+}

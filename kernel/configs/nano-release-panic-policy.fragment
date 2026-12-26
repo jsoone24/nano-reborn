@@ -1,0 +1,8 @@
+# Release kernels: stock L4T panic policy (R32 tegra_defconfig) instead of the
+# nano-hang-recovery set. Soft/hard lockups still panic and
+# reboot (stock: BOOTPARAM_{SOFT,HARD}LOCKUP_PANIC=y); a task blocked for 120 s
+# (e.g. slow SD I/O on a desktop) and a recoverable oops no longer reboot the
+# board. Hung tasks are still reported. Stock PANIC_TIMEOUT is 5 s.
+CONFIG_BOOTPARAM_HUNG_TASK_PANIC=0
+# CONFIG_PANIC_ON_OOPS is not set
+CONFIG_PANIC_TIMEOUT=5

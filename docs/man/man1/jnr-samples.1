@@ -1,0 +1,83 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-SAMPLES 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jnr\-samples \- build and run the sample programs of CUDA, cuDNN, VPI and the Multimedia API
+.SH SYNOPSIS
+.B jnr\-samples list
+.RI [ set ...]
+.br
+.B jnr\-samples build
+.RB [ \-\-dir
+.IR folder ]
+.RB [ \-\-jobs
+.IR n ]
+.RB [ \-\-clean ]
+.RB [ \-\-verbose ]
+.RI [ set | sample ...]
+.br
+.B jnr\-samples run
+.RB [ \-\-dir
+.IR folder ]
+.I sample
+.RI [ argument ...]
+.br
+.B jnr\-samples deps
+.SH DESCRIPTION
+The samples are there after
+.BR "sudo nano\-reborn\-sdk install" .
+The sets are cuda, cuda\-10.2, nvvm (libNVVM), cudnn, vpi1, vpi2, mmapi (Jetson Multimedia API of JetPack 4.6), argus (its camera samples) and mmapi\-r36.
+.SH COMMANDS
+.TP
+.B list
+Show every sample. The line says if the sample is ready to run, or why the Nano cannot run it.
+.TP
+.B build
+Copy the sources to your folder and build them. Without a name, build everything. That takes several hours on the Nano. Work as a normal user, not as root.
+.TP
+.B run
+Start a sample: the one that you built, or else the ready program. If two sets have a sample of the same name, write
+.IR set / sample .
+Everything after the name goes to the sample.
+.TP
+.B deps
+Show the Ubuntu packages that some samples need besides those of the image.
+.SH OPTIONS
+.TP
+.BI \-\-dir " folder"
+The folder for sources and programs. Default: ~/nano\-samples.
+.TP
+.BI \-\-jobs " n"
+Number of compilers at the same time. Default: by processors and free memory.
+.TP
+.B \-\-clean
+Delete the results of earlier builds in the folder first.
+.TP
+.B \-\-verbose
+Show the output of the compilers. It is also in the log folder.
+.SH EXIT STATUS
+.TP
+.B 0
+Everything was built.
+.TP
+.B 1
+At least one sample failed, or none was built.
+.TP
+.B 2
+Wrong use, or the samples are not installed.
+.TP
+.B 3
+The Nano cannot run this sample, or it lacks the engine that you named for a VPI sample (pva, ofa, nvenc). A line says why.
+.PP
+.B run
+ends with the exit status of the sample.
+.SH EXAMPLES
+.nf
+jnr\-samples run deviceQuery
+jnr\-samples build cudnn
+jnr\-samples run vpi2/01\-convolve_2d cuda photo.png
+.fi
+.SH SEE ALSO
+.BR jnr\-r32\-run (1),
+.BR jsdk\-visionworks\-samples (1),
+.BR nano\-reborn\-sdk (8)

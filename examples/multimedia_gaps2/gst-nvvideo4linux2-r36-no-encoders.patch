@@ -1,0 +1,170 @@
+The encoder elements of the R36.4.4 plugin (H.264, H.265, AV1, VP8, VP9) are not registered. This encoder path
+failed on the Jetson Nano: it corrupts memory. The decoder and all other code stay as they are. The names nvv4l2h264enc
+and nvv4l2h265enc belong to this project's libgstjnrhwenc.so (examples/hwenc), which uses the R32.7.6 encoder.
+
+--- a/gst-v4l2/gstv4l2.c
++++ b/gst-v4l2/gstv4l2.c
+@@ -292,87 +292,6 @@
+ #else
+ 
+ static gboolean
+-gst_v4l2_has_vp8_encoder(void)
+-{
+-  gboolean ret = FALSE;
+-  int fd = -1, rval = 0;
+-  long len = -1;
+-  struct stat statbuf;
+-  char info[128];
+-
+-  fd = open(V4L2_DEVICE_PATH_TEGRA_INFO, O_RDONLY);
+-  if (fd < 0)
+-    return ret;
+-  rval = stat(V4L2_DEVICE_PATH_TEGRA_INFO, &statbuf);
+-  if (rval < 0)
+-  {
+-    close(fd);
+-    return ret;
+-  }
+-  if (statbuf.st_size > 8 && statbuf.st_size < 128)
+-  {
+-    rval = read(fd, info, statbuf.st_size);
+-    if (rval <= 0)
+-    {
+-      close(fd);
+-      return ret;
+-    }
+-    len = statbuf.st_size - 8;
+-    for (int i = 0; i < len; i ++)
+-    {
+-      if (strncmp(&info[i], "tegra", 5) == 0)
+-      {
+-        if (strncmp(&info[i], "tegra186", 8) == 0 ||
+-            strncmp(&info[i], "tegra210", 8) == 0)
+-          ret = TRUE;
+-        break;
+-      }
+-    }
+-  }
+-  close(fd);
+-
+-  return ret;
+-}
+-
+-static gboolean
+-gst_v4l2_is_v4l2_nvenc_present(void)
+-{
+-  gboolean ret = TRUE;
+-  int fd = -1;
+-  long len = -1;
+-  struct stat statbuf;
+-  char info[128];
+-
+-  if (access (V4L2_DEVICE_PATH_TEGRA_INFO, F_OK) == 0) {
+-    stat(V4L2_DEVICE_PATH_TEGRA_INFO, &statbuf);
+-    if (statbuf.st_size > 0 && statbuf.st_size < 128)
+-    {
+-      fd = open(V4L2_DEVICE_PATH_TEGRA_INFO, O_RDONLY);
+-      read(fd, info, statbuf.st_size);
+-      len = statbuf.st_size - 10;
+-      for (int i = 0; i < len; i ++)
+-      {
+-        if (strncmp(&info[i], "p3767", 5) == 0)
+-        {
+-          /*
+-          Jetson Orin Nano 8GB (P3767-0003) Commercial module
+-          Jetson Orin Nano 4GB (P3767-0004) Commercial module
+-          Jetson Orin Nano 8GB with SD card slot (P3767-0005) For the Developer Kit only
+-          */
+-          if (strncmp(&info[i + 6], "0003", 4) == 0 ||
+-              strncmp(&info[i + 6], "0004", 4) == 0 ||
+-              strncmp(&info[i + 6], "0005", 4) == 0)
+-            ret = FALSE;
+-          break;
+-        }
+-      }
+-      close(fd);
+-    }
+-  }
+-  return ret;
+-}
+-
+-static gboolean
+ plugin_init (GstPlugin * plugin)
+ {
+   gboolean ret = TRUE;
+@@ -417,73 +336,8 @@
+           NULL,
+           NULL);
+ 
+-  if (access (V4L2_DEVICE_PATH_NVENC, F_OK) == 0) {
+-    gst_v4l2_h264_enc_register(plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC,
+-          NULL,
+-          NULL);
+-    gst_v4l2_h265_enc_register(plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC,
+-          NULL,
+-          NULL);
+-    gst_v4l2_av1_enc_register (plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC,
+-          NULL,
+-          NULL);
+-  } else {
+-    if (!gst_v4l2_is_v4l2_nvenc_present()) {
+-      // Orin Nano does not have HW encoders, so early return here.
+-      return ret;
+-    }
+-    gst_v4l2_h264_enc_register(plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC_ALT,
+-          NULL,
+-          NULL);
+-    gst_v4l2_h265_enc_register(plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC_ALT,
+-          NULL,
+-          NULL);
+-    gst_v4l2_av1_enc_register (plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC_ALT,
+-          NULL,
+-          NULL);
+-  }
+-
+-  if (is_cuvid == FALSE) {
+-    if (access (V4L2_DEVICE_PATH_NVENC, F_OK) == 0) {
+-      if (gst_v4l2_has_vp8_encoder()) {
+-        gst_v4l2_vp8_enc_register (plugin,
+-            V4L2_DEVICE_BASENAME_NVENC,
+-            V4L2_DEVICE_PATH_NVENC,
+-            NULL,
+-            NULL);
+-      }
+-      gst_v4l2_vp9_enc_register (plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC,
+-          NULL,
+-          NULL);
+-    } else {
+-      if (gst_v4l2_has_vp8_encoder()) {
+-        gst_v4l2_vp8_enc_register (plugin,
+-            V4L2_DEVICE_BASENAME_NVENC,
+-            V4L2_DEVICE_PATH_NVENC_ALT,
+-            NULL,
+-            NULL);
+-      }
+-      gst_v4l2_vp9_enc_register (plugin,
+-          V4L2_DEVICE_BASENAME_NVENC,
+-          V4L2_DEVICE_PATH_NVENC_ALT,
+-          NULL,
+-          NULL);
+-    }
+-  }
++  /* No encoder is registered: the encoder path of this release does not work on
++   * Tegra210. libgstjnrhwenc.so has nvv4l2h264enc and nvv4l2h265enc. */
+ 
+   return ret;
+ }

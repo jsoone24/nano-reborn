@@ -1,0 +1,76 @@
+--- a/drivers/i2c/busses/i2c-tegra.c
++++ b/drivers/i2c/busses/i2c-tegra.c
+@@ -485,6 +485,8 @@
+ 	bool is_mctp;
+ 	bool atomic_mode;
+ 	bool dma_mode;
++	/* runtime-PM reference taken by system suspend, dropped on resume */
++	bool system_suspend_ref;
+ 	bool msg_read;
+ };
+ 
+@@ -2425,11 +2427,18 @@
+ 
+ static int __maybe_unused tegra_i2c_suspend(struct device *dev)
+ {
++	struct tegra_i2c_dev *i2c_dev = dev_get_drvdata(dev);
++	int err;
++
+ 	/*
+ 	 * Bring the controller up and hold a usage count so it stays
+ 	 * available until the noirq phase.
+ 	 */
+-	return pm_runtime_resume_and_get(dev);
++	err = pm_runtime_resume_and_get(dev);
++	if (!err)
++		i2c_dev->system_suspend_ref = true;
++
++	return err;
+ }
+ 
+ static int __maybe_unused tegra_i2c_suspend_noirq(struct device *dev)
+@@ -2472,17 +2481,43 @@
+ 
+ static int __maybe_unused tegra_i2c_resume(struct device *dev)
+ {
+-	pm_runtime_put(dev);
++	struct tegra_i2c_dev *i2c_dev = dev_get_drvdata(dev);
++
++	/*
++	 * VI I2C sits in the VE power domain. Dropping the suspend reference
++	 * here lets runtime PM gate the domain again while the devices on this
++	 * bus (the p3450 INA3221) are still resuming asynchronously, so keep
++	 * the controller and its domain up until the system resume completes.
++	 */
++	if (IS_VI(i2c_dev))
++		return 0;
++
++	if (i2c_dev->system_suspend_ref) {
++		i2c_dev->system_suspend_ref = false;
++		pm_runtime_put(dev);
++	}
+ 
+ 	return 0;
+ }
+ 
++static void __maybe_unused tegra_i2c_complete(struct device *dev)
++{
++	struct tegra_i2c_dev *i2c_dev = dev_get_drvdata(dev);
++
++	/* Only a reference taken by a successful suspend is returned. */
++	if (i2c_dev->system_suspend_ref) {
++		i2c_dev->system_suspend_ref = false;
++		pm_runtime_put(dev);
++	}
++}
++
+ static const struct dev_pm_ops tegra_i2c_pm = {
+ 	SET_SYSTEM_SLEEP_PM_OPS(tegra_i2c_suspend, tegra_i2c_resume)
+ 	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(tegra_i2c_suspend_noirq,
+ 				      tegra_i2c_resume_noirq)
+ 	SET_RUNTIME_PM_OPS(tegra_i2c_runtime_suspend, tegra_i2c_runtime_resume,
+ 			   NULL)
++	.complete = pm_sleep_ptr(tegra_i2c_complete),
+ };
+ 
+ static const struct acpi_device_id tegra_i2c_acpi_match[] = {

@@ -1,0 +1,120 @@
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -679,11 +679,12 @@
+ 
+ static inline void nvmap_lru_reset(struct nvmap_handle *h)
+ {
+-	spin_lock(&nvmap_dev->lru_lock);
++	struct nvmap_device *dev = h->dev;
++	spin_lock(&dev->lru_lock);
+ 	BUG_ON(list_empty(&h->lru));
+ 	list_del(&h->lru);
+-	list_add_tail(&h->lru, &nvmap_dev->lru_handles);
+-	spin_unlock(&nvmap_dev->lru_lock);
++	list_add_tail(&h->lru, &dev->lru_handles);
++	spin_unlock(&dev->lru_lock);
+ }
+ 
+ static inline bool nvmap_handle_track_dirty(struct nvmap_handle *h)
+--- a/nvmap_dmabuf.c
++++ b/nvmap_dmabuf.c
+@@ -55,7 +55,9 @@
+ 	struct iommu_domain *domain;
+ 	enum dma_data_direction dir;
+ 	struct sg_table *sgt;
+-	struct device *dev;
++	struct device *dev; /* original DMA device, held through final return */
++	bool dma_mapped;
++	unsigned long attrs;
+ 
+ 	atomic_t refs;
+ 
+@@ -73,7 +75,9 @@
+ static bool nvmap_attach_handle_same_asid(struct dma_buf_attachment *attach,
+ 					struct nvmap_handle_sgt *nvmap_sgt)
+ {
+-	return iommu_get_domain_for_dev(attach->dev) == nvmap_sgt->domain;
++	/* A shared domain does not make DMA device/ops/masks interchangeable. */
++	return attach->dev == nvmap_sgt->dev &&
++		iommu_get_domain_for_dev(attach->dev) == nvmap_sgt->domain;
+ 
+ }
+ 
+@@ -153,23 +157,21 @@
+ static void __nvmap_dmabuf_free_sgt_locked(struct nvmap_handle_sgt *nvmap_sgt)
+ {
+ 	struct nvmap_handle_info *info = nvmap_sgt->owner;
+-	const unsigned long attrs = NVMAP_DMA_MAP_ATTRS;
++	struct device *device = nvmap_sgt->dev;
+ 
+ 	list_del(&nvmap_sgt->maps_entry);
+-
+-	if (!(nvmap_dev->dynamic_dma_map_mask & info->handle->heap_type)) {
++	/* Policy may change after mapping. Return exactly the original tuple. */
++	if (nvmap_sgt->dma_mapped)
++		nvmap_dma_unmap_sg(device, nvmap_sgt->sgt,
++				   nvmap_sgt->dir, nvmap_sgt->attrs);
++	else
+ 		sg_dma_address(nvmap_sgt->sgt->sgl) = 0;
+-	} else if (info->handle->heap_type == NVMAP_HEAP_CARVEOUT_VPR &&
+-			access_vpr_phys(nvmap_sgt->dev)) {
+-		sg_dma_address(nvmap_sgt->sgt->sgl) = 0;
+-	} else {
+-		nvmap_dma_unmap_sg(nvmap_sgt->dev, nvmap_sgt->sgt,
+-				   nvmap_sgt->dir, attrs);
+-	}
+ 	__nvmap_free_sg_table(NULL, info->handle, nvmap_sgt->sgt);
+ 
+ 	WARN(atomic_read(&nvmap_sgt->refs), "nvmap: Freeing reffed SGT!");
+ 	kmem_cache_free(handle_sgt_cache, nvmap_sgt);
++	/* Do not access freed map metadata or a mutable global beyond here. */
++	put_device(device);
+ }
+ 
+ /*
+@@ -199,7 +201,8 @@
+  */
+ static int __nvmap_dmabuf_prep_sgt_locked(struct dma_buf_attachment *attach,
+ 				   enum dma_data_direction dir,
+-				   struct sg_table *sgt)
++				   struct sg_table *sgt, bool dma_mapped,
++				   unsigned long attrs)
+ {
+ 	struct nvmap_handle_sgt *nvmap_sgt;
+ 	struct nvmap_handle_info *info = attach->dmabuf->priv;
+@@ -211,6 +214,12 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	if (!get_device(attach->dev)) {
++		kmem_cache_free(handle_sgt_cache, nvmap_sgt);
++		return -ENODEV;
++	}
++	nvmap_sgt->dma_mapped = dma_mapped;
++	nvmap_sgt->attrs = attrs;
+ 	nvmap_sgt->domain = iommu_get_domain_for_dev(attach->dev);
+ 	nvmap_sgt->dir = dir;
+ 	nvmap_sgt->sgt = sgt;
+@@ -320,7 +329,7 @@
+ 
+ 	if (!info->handle->alloc) {
+ 		goto err_map;
+-	} else if (!(nvmap_dev->dynamic_dma_map_mask &
++	} else if (!(info->dev->dynamic_dma_map_mask &
+ 			info->handle->heap_type)) {
+ 		sg_dma_address(sgt->sgl) = info->handle->carveout->base;
+ 	} else if (info->handle->heap_type == NVMAP_HEAP_CARVEOUT_VPR &&
+@@ -335,10 +344,10 @@
+ 		dma_mapped = true;
+ 	}
+ 
+-	if (__nvmap_dmabuf_prep_sgt_locked(attach, dir, sgt)) {
+-		WARN(1, "No mem to prep sgt.\n");
++	map_error = __nvmap_dmabuf_prep_sgt_locked(attach, dir, sgt,
++						 dma_mapped, attrs);
++	if (map_error)
+ 		goto err_prep;
+-	}
+ 
+ cache_hit:
+ 	attach->priv = sgt;

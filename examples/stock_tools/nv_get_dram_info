@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+#
+# nv_get_dram_info: size, clock and bandwidth of the memory of a Jetson Nano.
+#
+#   sudo nv_get_dram_info
+#
+# The size comes from the device tree, the clock from the memory controller's files below /sys/kernel/debug. The bus is
+# 64 bits wide and moves data twice in each clock (LPDDR4, data sheet of the Jetson Nano module). The maker of the
+# memory chips is not shown: the kernel does not offer it.
+set -u
+S=${JNR_ROOT:-}
+case ${1:-} in
+'') ;;
+-h | --help) sed -n '5,11s/^# \{0,1\}//p' "$0"; exit 0 ;;
+*) sed -n '5,11s/^# \{0,1\}//p' "$0" >&2; exit 64 ;;
+esac
+grep -qs 'nvidia,tegra210' "$S/proc/device-tree/compatible" || { echo 'nv_get_dram_info: this is not a Jetson Nano' >&2; exit 1; }
+rate() { [ -r "$1" ] && read -r r < "$1" && [ -n "$r" ] && echo "$r"; }
+speed() { awk -v r="$1" 'BEGIN { printf "%.1f MHz, %.1f GB/s", r / 1e6, r * 16 / 1e9 }'; }
+
+bytes=0
+for f in "$S"/proc/device-tree/memory@*/reg; do
+	[ -r "$f" ] || continue
+	# pairs of a 64-bit address and a 64-bit size
+	for n in $(od -An -v -tu8 -w16 --endian=big "$f" | awk '{ print $2 }'); do bytes=$((bytes + n)); done
+done
+echo 'Type: LPDDR4, 64 bits'
+[ "$bytes" -eq 0 ] || echo "Size: $((bytes / 1048576)) MiB"
+awk '/^MemTotal:/ { printf "Usable by Linux: %d MiB\n", $2 / 1024 }' "$S/proc/meminfo"
+D=$S/sys/kernel/debug
+now=$(rate "$D/clk/emc/clk_rate") || { echo 'Clock: not readable; run the program with sudo'; exit 0; }
+echo "Clock now: $(speed "$now")"
+if top=$(rate "$D/emc/max_rate"); then echo "Upper limit: $(speed "$top")"; fi
+if all=$(rate "$D/emc/available_rates"); then
+	printf 'Clocks (MHz):'
+	for r in $all; do awk -v r="$r" 'BEGIN { printf " %.1f", r / 1e6 }'; done
+	echo
+fi

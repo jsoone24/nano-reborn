@@ -1,0 +1,7 @@
+#!/bin/sh
+# Nano Reborn: first in PATH for gnome-shell in the gdm-launched non-login session (gnome-initial-setup) only, via
+# /usr/libexec/jnr-gdm-shell. gnome-shell 46 IBusManager starts ibus-daemon itself there (no reachable systemd user unit):
+# once at startup (--panel disable), then restartDaemon -r [--xim] on init-xserver / x11-display-closing. Those replace
+# starts race the first daemon; drop them silently, keep the single startup daemon.
+for a; do case "$a" in -r|--replace) exit 0 ;; esac; done
+exec /usr/bin/ibus-daemon "$@"

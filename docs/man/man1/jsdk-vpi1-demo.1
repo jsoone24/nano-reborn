@@ -1,0 +1,18 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JSDK\-VPI1\-DEMO 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jsdk\-vpi1\-demo \- start a demo program of VPI 1.2
+.SH SYNOPSIS
+.B jsdk\-vpi1\-demo stereo
+.br
+.B jsdk\-vpi1\-demo remap
+.SH OPTIONS
+.TP
+.B \-\-frames N
+Stop after N frames and print the speed.
+.SH DESCRIPTION
+Shows VPI 1.2 in a window, the input beside the result: stereo computes the depth from a stereo video, remap shows a video through a lens whose strength changes. Close the window or press Esc to stop. The videos are those of NVIDIA's package vpi1\-demos. The menu has an entry for each. The program is there after sudo nano\-reborn\-sdk install.
+.SH SEE ALSO
+.BR jsdk\-vpi1\-run (1),
+.BR nano\-reborn\-sdk (8)

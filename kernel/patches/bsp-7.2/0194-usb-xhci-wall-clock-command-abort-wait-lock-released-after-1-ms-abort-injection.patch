@@ -1,0 +1,679 @@
+usb: xhci: bound the Command Abort CRR wait by wall-clock time and release the lock after 1 ms; host-ownership checks; runtime-only abort injection; xhci-tegra: flush the timeout work before power-gating
+
+BSP 0194. Robustness.
+
+xhci_handshake() is readl_poll_timeout_atomic(), whose timeout counts only its
+udelay() steps, not the register reads. With slow reads the 5 s Command Abort
+wait of xhci_abort_cmd_ring() can take much longer, with xhci->lock held and
+interrupts off.
+
+- The CRR wait is bounded by 5 s of ktime_get() time (taken before each read,
+  so a read always follows the bound). The first 1 ms is polled with the lock
+  held as before; after that the lock is released and the wait sleeps 50-100
+  us between reads. Healthy aborts are unchanged; interrupts are off for at
+  most ~1 ms plus one read. Without the lock the wait stops reading once
+  HCD_HW_ACCESSIBLE is clear or the host is dying, removed or halted.
+- While released: no doorbell (the ring is ABORTED, then STOPPED). Commands
+  queued meanwhile are on the ring; the xHC ignores the CRCR pointer while
+  CRR is set, so a running xHC can run such a command or abort it, and an
+  aborted innocent command returns COMP_COMMAND_ABORTED to its caller, as
+  commands queued before the timeout could. Events handled meanwhile are
+  handled under the lock as in the 2 s stop-event wait upstream runs
+  unlocked. Ring memory and registers are only freed after
+  cancel_delayed_work_sync() of this work.
+- After the lock is taken again (CRR wait and stop-event wait),
+  xhci_abort_lost_host(): dying (nothing more); removed (commands returned,
+  no register access); halted: dead only with USBSTS all-ones, HSE or HCE,
+  otherwise (resume reset, xhci_stop, shutdown, hub test mode) the commands
+  are returned as upstream does for a halted ring; suspended, or suspended
+  and resumed again: commands returned and an emptied ring left idle
+  (RUNNING) for the next command; restarted by another path: the timer is
+  re-armed. Every exit returns the queued commands or re-arms the timer.
+- xhci_handle_command_timeout() does not read a host that is not accessible:
+  it returns the commands (suspend cleared the ring).
+- Failure and success lines give the time, the number of reads and whether
+  the lock was released.
+- xhci_hcd.cmd_abort_inject (0600, runtime only: refused before
+  SYSTEM_RUNNING, so a kernel command line value fails at boot; test only):
+  1 makes an injection pending; the next command queued on an idle ring that
+  is not a Stop Endpoint arms it and holds the command doorbell until its 5 s
+  timeout, so a real abort runs; 2 also reports CRR as set for the whole
+  wait, so the abort fails after 5 s and the host is declared dead; 0
+  disarms (pending dropped; armed released: the doorbell is no longer held,
+  the held command starts at the next doorbell or at its timeout, without
+  an abort). -EBUSY while armed; values above 2 -EINVAL. The injection
+  belongs to the command that armed it: it ends when that command leaves
+  the command list (xhci_complete_del_and_free_cmd()), and only that
+  command's timeout consumes it. Set, arm and release are serialized by a
+  spinlock taken inside xhci->lock. Only injected timeouts are counted. Reading gives idle/pending/armed/released and
+  the count fired. A timeout that finds CRR clear logs NOT_EXPOSED.
+- xhci-tegra: tegra_xusb_quiesce_cmd_timer() flushes the timeout work after
+  xhci_suspend() in tegra_xusb_enter_elpg() (before the partitions are
+  power-gated), and in tegra_xusb_shutdown() after xhci_shutdown() clears
+  HCD_FLAG_HW_ACCESSIBLE on both HCDs under the lock (before
+  tegra_xusb_disable()). Flushed, not cancelled: a pending timeout returns
+  its commands instead of leaving them without a timer.
+
+Not taken: dropping the lock with the iteration-budget poll (the RFC), a
+wall-clock bound alone under the lock, the Nyman/Menzel pending-completion
+check (needs its 1/2, absent in 7.2.8). xhci_handshake() itself and its other
+callers are unchanged.
+
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -56,6 +56,10 @@
+ #include <linux/scatterlist.h>
+ #include <linux/slab.h>
+ #include <linux/string_choices.h>
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include <linux/ktime.h>
++#include <linux/moduleparam.h>
+ #include <linux/dma-mapping.h>
+ #include "xhci.h"
+ #include "xhci-trace.h"
+@@ -419,11 +423,208 @@ static unsigned int xhci_ring_expansion_needed(struct xhci_hcd *xhci, struct xhc
+ }
+ 
+ /* Ring the host controller doorbell after placing a command on the ring */
++/*
++ * Test hook (BSP 0194): force a real command timeout and, optionally, a
++ * failed command ring abort, to exercise the abort and host-death paths on a
++ * healthy host.
++ *
++ * Writing 1 makes an injection pending. The next command queued on an idle
++ * command ring that is not a Stop Endpoint command (a Stop Endpoint timeout
++ * takes the halt path, not the abort) arms it: the command ring doorbell is
++ * held, so neither that command nor any queued behind it reaches the xHC.
++ * Its 5 s timeout runs the real abort (Command Abort is written, the xHC
++ * stops the ring), the commands are completed as aborted and the ring
++ * restarts. Writing 2 does the same and in addition reports CRR as still set
++ * for the whole abort wait, so the abort fails after its 5 s bound and the
++ * host is declared dead. One shot; one injection at a time (-EBUSY while
++ * one is armed).
++ *
++ * Writing 0 disarms: a pending injection is dropped; an armed one is
++ * released: the doorbell is no longer held, and the held command starts at
++ * the next doorbell or at its timeout, without an abort.
++ *
++ * An injection belongs to the command that armed it: it ends when that
++ * command leaves the command list (completed, aborted or returned), and
++ * only that command's timeout consumes it. Set, arm and release are
++ * serialized by cmd_abort_inject_lock (taken inside xhci->lock).
++ *
++ * Reading gives the state: "idle", "pending <mode>", "armed <mode> type <t>"
++ * or "released <mode> type <t>", and "fired <n>" (injected timeouts so far).
++ *
++ * Runtime only (0600): the set operation refuses any value before the
++ * system is running, so xhci_hcd.cmd_abort_inject on the kernel command line
++ * is rejected with an error at boot. (A module load option of a modular
++ * xhci-hcd would be accepted; the Nano kernels build it in.) Default idle:
++ * no effect but one READ_ONCE per command queued on an idle ring and per
++ * command completion.
++ */
++static DEFINE_SPINLOCK(cmd_abort_inject_lock);
++static unsigned int cmd_abort_inject_pending;
++/* The armed injection: its host and command, mode, command type, release */
++static struct xhci_hcd *cmd_abort_inject_xhci;
++static struct xhci_command *cmd_abort_inject_cmd;
++static unsigned int cmd_abort_inject_mode;
++static unsigned int cmd_abort_inject_type;
++static bool cmd_abort_inject_released;
++static unsigned int cmd_abort_inject_fired;
++
++/* cmd_abort_inject_lock held */
++static void cmd_abort_inject_clear_locked(void)
++{
++	WRITE_ONCE(cmd_abort_inject_xhci, NULL);
++	WRITE_ONCE(cmd_abort_inject_cmd, NULL);
++	cmd_abort_inject_mode = 0;
++	cmd_abort_inject_type = 0;
++	WRITE_ONCE(cmd_abort_inject_released, false);
++}
++
++static int cmd_abort_inject_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned long flags;
++	unsigned int v;
++	int ret;
++
++	if (system_state != SYSTEM_RUNNING)
++		return -EPERM;
++	ret = kstrtouint(val, 0, &v);
++	if (ret)
++		return ret;
++	if (v > 2)
++		return -EINVAL;
++
++	ret = 0;
++	spin_lock_irqsave(&cmd_abort_inject_lock, flags);
++	if (!v) {
++		WRITE_ONCE(cmd_abort_inject_pending, 0);
++		if (cmd_abort_inject_xhci)
++			WRITE_ONCE(cmd_abort_inject_released, true);
++	} else if (cmd_abort_inject_xhci) {
++		ret = -EBUSY;
++	} else {
++		WRITE_ONCE(cmd_abort_inject_pending, v);
++	}
++	spin_unlock_irqrestore(&cmd_abort_inject_lock, flags);
++	return ret;
++}
++
++static int cmd_abort_inject_get(char *buf, const struct kernel_param *kp)
++{
++	unsigned int pending, mode, type, fired;
++	bool armed, released;
++	unsigned long flags;
++
++	spin_lock_irqsave(&cmd_abort_inject_lock, flags);
++	pending = cmd_abort_inject_pending;
++	armed = cmd_abort_inject_xhci;
++	mode = cmd_abort_inject_mode;
++	type = cmd_abort_inject_type;
++	released = cmd_abort_inject_released;
++	fired = cmd_abort_inject_fired;
++	spin_unlock_irqrestore(&cmd_abort_inject_lock, flags);
++
++	if (armed)
++		return scnprintf(buf, PAGE_SIZE, "%s %u type %u fired %u\n",
++				 released ? "released" : "armed", mode, type,
++				 fired);
++	if (pending)
++		return scnprintf(buf, PAGE_SIZE, "pending %u fired %u\n",
++				 pending, fired);
++	return scnprintf(buf, PAGE_SIZE, "idle fired %u\n", fired);
++}
++
++static const struct kernel_param_ops cmd_abort_inject_ops = {
++	.set = cmd_abort_inject_set,
++	.get = cmd_abort_inject_get,
++};
++module_param_cb(cmd_abort_inject, &cmd_abort_inject_ops, NULL, 0600);
++MODULE_PARM_DESC(cmd_abort_inject,
++		 "Test only, runtime only, one shot: 1 = hold the command doorbell from the next non-Stop-Endpoint command until its timeout (a real abort follows), 2 = as 1 and report the abort's CRR as stuck (host declared dead), 0 = disarm; reads the state");
++
++/* Called by queue_command() with xhci->lock held, for an idle command ring */
++static void xhci_cmd_abort_inject_arm(struct xhci_hcd *xhci,
++				      struct xhci_command *cmd, u32 field4)
++{
++	unsigned int mode = 0;
++	unsigned long flags;
++
++	if (likely(!READ_ONCE(cmd_abort_inject_pending)))
++		return;
++	if (TRB_FIELD_TO_TYPE(field4) == TRB_STOP_RING)
++		return;
++
++	spin_lock_irqsave(&cmd_abort_inject_lock, flags);
++	if (cmd_abort_inject_pending && !cmd_abort_inject_xhci) {
++		mode = cmd_abort_inject_pending;
++		WRITE_ONCE(cmd_abort_inject_pending, 0);
++		cmd_abort_inject_mode = mode;
++		cmd_abort_inject_type = TRB_FIELD_TO_TYPE(field4);
++		WRITE_ONCE(cmd_abort_inject_released, false);
++		WRITE_ONCE(cmd_abort_inject_cmd, cmd);
++		WRITE_ONCE(cmd_abort_inject_xhci, xhci);
++	}
++	spin_unlock_irqrestore(&cmd_abort_inject_lock, flags);
++	if (mode)
++		xhci_warn(xhci, "cmd_abort_inject=%u: armed, holding the command doorbell from a type %u command until its timeout\n",
++			  mode, TRB_FIELD_TO_TYPE(field4));
++}
++
++static bool xhci_cmd_abort_inject_holds(struct xhci_hcd *xhci)
++{
++	return unlikely(READ_ONCE(cmd_abort_inject_xhci) == xhci) &&
++	       !READ_ONCE(cmd_abort_inject_released);
++}
++
++/* @cmd leaves the command list (completed, aborted or returned) */
++static void xhci_cmd_abort_inject_forget(struct xhci_command *cmd)
++{
++	unsigned long flags;
++
++	if (likely(READ_ONCE(cmd_abort_inject_cmd) != cmd))
++		return;
++	spin_lock_irqsave(&cmd_abort_inject_lock, flags);
++	if (cmd_abort_inject_cmd == cmd)
++		cmd_abort_inject_clear_locked();
++	spin_unlock_irqrestore(&cmd_abort_inject_lock, flags);
++}
++
++/*
++ * At a command timeout (xhci->lock held): the injection of this host's
++ * timed-out command ends here. Returns its mode, 0 if the timed-out command
++ * holds none; *released: it had been disarmed. Counts injected timeouts.
++ */
++static unsigned int xhci_cmd_abort_inject_take(struct xhci_hcd *xhci,
++						bool *released)
++{
++	unsigned int mode = 0;
++	unsigned long flags;
++
++	*released = false;
++	if (likely(READ_ONCE(cmd_abort_inject_xhci) != xhci))
++		return 0;
++
++	spin_lock_irqsave(&cmd_abort_inject_lock, flags);
++	if (cmd_abort_inject_xhci == xhci &&
++	    cmd_abort_inject_cmd == xhci->current_cmd) {
++		mode = cmd_abort_inject_mode;
++		*released = cmd_abort_inject_released;
++		if (!*released)
++			cmd_abort_inject_fired++;
++		cmd_abort_inject_clear_locked();
++	}
++	spin_unlock_irqrestore(&cmd_abort_inject_lock, flags);
++	return mode;
++}
++
+ void xhci_ring_cmd_db(struct xhci_hcd *xhci)
+ {
+ 	if (!(xhci->cmd_ring_state & CMD_RING_STATE_RUNNING))
+ 		return;
+ 
++	if (xhci_cmd_abort_inject_holds(xhci)) {
++		xhci_dbg(xhci, "cmd_abort_inject: doorbell held\n");
++		return;
++	}
++
+ 	xhci_dbg(xhci, "// Ding dong!\n");
+ 
+ 	trace_xhci_ring_host_doorbell(0, DB_VALUE_HOST);
+@@ -486,11 +687,219 @@ static void xhci_handle_stopped_cmd_ring(struct xhci_hcd *xhci,
+ 	}
+ }
+ 
++/*
++ * xHCI 1.0 section 4.6.1.2: if CRR is not cleared within 5 s of a Command
++ * Abort, software handles it as if the host died.
++ *
++ * The 5 s are wall-clock time here. readl_poll_timeout_atomic() (and so
++ * xhci_handshake()) counts only its udelay() steps against the timeout, not the
++ * time the register reads take: with a slow read path a "5 s" CRR poll can take
++ * much longer with xhci->lock held and interrupts off, and the hardlockup
++ * detector then panics the system.
++ *
++ * The first XHCI_ABORT_CRR_ATOMIC_US are polled with the lock held, as
++ * before: an abort a healthy xHC finishes in that time sees no change. After
++ * that the lock is released (interrupts on, sleeping between reads) for the
++ * rest of the 5 s. What holds while it is released:
++ *  - No doorbell: the caller set cmd_ring_state to CMD_RING_STATE_ABORTED
++ *    (a completion of the aborted command sets STOPPED), and
++ *    xhci_ring_cmd_db() rings only in CMD_RING_STATE_RUNNING. queue_command()
++ *    can still append commands to the ring. The xHC ignores the CRCR pointer
++ *    while CRR is set, so the pointer written with Command Abort does not
++ *    keep them out: an xHC that is still running when the timed-out command
++ *    ends goes on to the TRBs it finds, so such a command can run or be the
++ *    one the abort stops. An aborted command that was not the timed-out one
++ *    completes to its caller with COMP_COMMAND_ABORTED (handle_cmd_completion()
++ *    runs its handler), as commands queued before the timeout always could.
++ *  - Events: cmd_ring_stop_completion was re-armed before Command Abort was
++ *    written, so a Command Ring Stopped event handled meanwhile is kept, and
++ *    an aborted command's completion event frees it under the lock as during
++ *    the stop-event wait below (which upstream always ran unlocked). No
++ *    command pointer is held across the release.
++ *  - Lifetime: ring memory and registers are freed only by xhci_mem_cleanup()
++ *    and the lost-power resume, both after cancel_delayed_work_sync() of this
++ *    timeout work; the Tegra power-gating paths flush it first (BSP 0194).
++ *  - Between reads without the lock, HCD_HW_ACCESSIBLE (cleared under the
++ *    lock by suspend before it stops the xHC) and a dying, removed or halted
++ *    host end the wait without another read.
++ * After the lock is taken again, xhci_abort_lost_host() decides whether
++ * another path owns the host; every such exit returns the queued commands
++ * or re-arms the timer.
++ */
++#define XHCI_ABORT_CRR_TIMEOUT_US	(5 * USEC_PER_SEC)
++#define XHCI_ABORT_CRR_ATOMIC_US	1000
++#define XHCI_ABORT_CRR_SLEEP_MIN_US	50
++#define XHCI_ABORT_CRR_SLEEP_MAX_US	100
++
++/* 1: CRR set, 0: CRR clear, -ENODEV: all-ones read (host removed) */
++static int xhci_abort_crr_state(struct xhci_hcd *xhci, bool crr_stuck,
++				unsigned int *reads)
++{
++	u32 crcr_lo = readl(&xhci->op_regs->cmd_ring);
++
++	(*reads)++;
++	if (crcr_lo == U32_MAX)
++		return -ENODEV;
++	if (crr_stuck)
++		return 1;
++	return !!(crcr_lo & CMD_RING_RUNNING);
++}
++
++/*
++ * Wait for CRR to clear, see above. Called and returns with xhci->lock held;
++ * *dropped tells whether it was released in between. Returns 0, -ENODEV,
++ * -ETIMEDOUT, or -ESHUTDOWN (while released, the host was not accessible or
++ * was dying, being removed or halted; the state may have changed again by
++ * the time the lock is retaken).
++ */
++static int xhci_abort_wait_crr(struct xhci_hcd *xhci, unsigned long *flags,
++			       bool crr_stuck, bool *dropped, s64 *elapsed_us,
++			       unsigned int *reads)
++{
++	struct usb_hcd *hcd = xhci_to_hcd(xhci);
++	ktime_t start = ktime_get();
++	ktime_t atomic_end = ktime_add_us(start, XHCI_ABORT_CRR_ATOMIC_US);
++	ktime_t deadline = ktime_add_us(start, XHCI_ABORT_CRR_TIMEOUT_US);
++	ktime_t now;
++	int ret;
++
++	*dropped = false;
++	*reads = 0;
++
++	/* The time is taken before each read, so a read follows the bound */
++	for (;;) {
++		now = ktime_get();
++		ret = xhci_abort_crr_state(xhci, crr_stuck, reads);
++		if (ret <= 0)
++			goto out;
++		if (ktime_after(now, atomic_end))
++			break;
++		udelay(1);
++	}
++
++	*dropped = true;
++	spin_unlock_irqrestore(&xhci->lock, *flags);
++	for (;;) {
++		if (!HCD_HW_ACCESSIBLE(hcd) ||
++		    (READ_ONCE(xhci->xhc_state) & (XHCI_STATE_DYING |
++						   XHCI_STATE_REMOVING |
++						   XHCI_STATE_HALTED))) {
++			ret = -ESHUTDOWN;
++			break;
++		}
++		now = ktime_get();
++		ret = xhci_abort_crr_state(xhci, crr_stuck, reads);
++		if (ret <= 0)
++			break;
++		if (ktime_after(now, deadline)) {
++			ret = -ETIMEDOUT;
++			break;
++		}
++		usleep_range(XHCI_ABORT_CRR_SLEEP_MIN_US,
++			     XHCI_ABORT_CRR_SLEEP_MAX_US);
++	}
++	spin_lock_irqsave(&xhci->lock, *flags);
++out:
++	*elapsed_us = ktime_us_delta(ktime_get(), start);
++	return ret;
++}
++
++/*
++ * The queued commands go back to their callers (COMP_COMMAND_ABORTED). If
++ * the command ring is empty (suspend cleared it), it is left idle
++ * (CMD_RING_STATE_RUNNING) so that the next command rings the doorbell, as
++ * on any idle host; otherwise the state is left to the stopped-ring path.
++ */
++static void xhci_abort_return_commands(struct xhci_hcd *xhci)
++{
++	xhci_cleanup_command_queue(xhci);
++	if (xhci->cmd_ring->dequeue == xhci->cmd_ring->enqueue)
++		xhci->cmd_ring_state = CMD_RING_STATE_RUNNING;
++}
++
++/*
++ * After xhci->lock was released during an abort: has another path taken the
++ * host over? If so, the commands are returned or the timer is re-armed, and
++ * true is returned. @shutdown: the CRR wait saw the host inaccessible or
++ * dying/removed/halted while the lock was released. Called with xhci->lock
++ * held.
++ */
++static bool xhci_abort_lost_host(struct xhci_hcd *xhci, const char *phase,
++				 bool shutdown)
++{
++	struct usb_hcd *hcd = xhci_to_hcd(xhci);
++	u32 usbsts;
++
++	/* xhci_hc_died() returned the queued commands */
++	if (xhci->xhc_state & XHCI_STATE_DYING)
++		return true;
++
++	/* Removal owns registers and ring: no register access */
++	if (xhci->xhc_state & XHCI_STATE_REMOVING) {
++		xhci_warn(xhci, "Host removed during the command abort (%s), returning the queued commands\n",
++			  phase);
++		xhci_cleanup_command_queue(xhci);
++		return true;
++	}
++
++	/*
++	 * Halted by another path. Only a Host System/Controller Error (or an
++	 * all-ones read) is fatal; the resume reset, xhci_stop(), shutdown
++	 * and the hub test mode halt a host that upstream keeps: their owner
++	 * resets or tears it down, the abort returns the commands as upstream
++	 * does for a halted ring.
++	 */
++	if (xhci->xhc_state & XHCI_STATE_HALTED) {
++		usbsts = HCD_HW_ACCESSIBLE(hcd) ?
++			 readl(&xhci->op_regs->status) : 0;
++		if (usbsts == U32_MAX || (usbsts & (STS_FATAL | STS_HCE))) {
++			xhci_err(xhci, "Host halted with USBSTS %08x during the command abort (%s), assume dead\n",
++				 usbsts, phase);
++			xhci_hc_died(xhci);
++		} else {
++			xhci_warn(xhci, "Host halted by another path during the command abort (%s), returning the queued commands\n",
++				  phase);
++			xhci_cleanup_command_queue(xhci);
++		}
++		return true;
++	}
++
++	/* Suspended, or suspended and resumed again (a transient snapshot) */
++	if (!HCD_HW_ACCESSIBLE(hcd) || shutdown) {
++		xhci_warn(xhci, "Host %s during the command abort (%s), returning the queued commands\n",
++			  HCD_HW_ACCESSIBLE(hcd) ? "suspended and resumed" :
++			  "suspended", phase);
++		xhci_abort_return_commands(xhci);
++		return true;
++	}
++
++	/*
++	 * Restarted by another path (not expected: only a run after a reset
++	 * does this, and the reset paths wait for this work first). Its owner
++	 * has the ring and its commands; returning them here would let their
++	 * completion events find an empty command list. Re-arm the timer for
++	 * them instead.
++	 */
++	if (xhci->cmd_ring_state & CMD_RING_STATE_RUNNING) {
++		xhci_warn(xhci, "Command ring restarted during the command abort (%s)\n",
++			  phase);
++		if (xhci->current_cmd)
++			xhci_mod_cmd_timer(xhci);
++		return true;
++	}
++
++	return false;
++}
++
+ /* Must be called with xhci->lock held, releases and acquires lock back */
+-static int xhci_abort_cmd_ring(struct xhci_hcd *xhci, unsigned long flags)
++static int xhci_abort_cmd_ring(struct xhci_hcd *xhci, unsigned long flags,
++			       bool crr_stuck)
+ {
+ 	struct xhci_segment *new_seg	= xhci->cmd_ring->deq_seg;
+ 	union xhci_trb *new_deq		= xhci->cmd_ring->dequeue;
++	unsigned int reads;
++	s64 elapsed_us;
++	bool dropped;
+ 	u64 crcr;
+ 	int ret;
+ 
+@@ -513,20 +922,28 @@ static int xhci_abort_cmd_ring(struct xhci_hcd *xhci, unsigned long flags)
+ 	crcr = xhci_trb_virt_to_dma(new_seg, new_deq);
+ 	xhci_write_64(xhci, crcr | CMD_RING_ABORT, &xhci->op_regs->cmd_ring);
+ 
+-	/* Section 4.6.1.2 of xHCI 1.0 spec says software should also time the
+-	 * completion of the Command Abort operation. If CRR is not negated in 5
+-	 * seconds then driver handles it as if host died (-ENODEV).
+-	 * In the future we should distinguish between -ENODEV and -ETIMEDOUT
+-	 * and try to recover a -ETIMEDOUT with a host controller reset.
++	/*
++	 * Wait up to 5 s (wall clock) for CRR to clear; if it does not, the
++	 * driver handles it as if host died. In the future we should
++	 * distinguish between -ENODEV and -ETIMEDOUT and try to recover a
++	 * -ETIMEDOUT with a host controller reset.
+ 	 */
+-	ret = xhci_handshake(&xhci->op_regs->cmd_ring,
+-			CMD_RING_RUNNING, 0, 5 * 1000 * 1000);
++	ret = xhci_abort_wait_crr(xhci, &flags, crr_stuck, &dropped,
++				  &elapsed_us, &reads);
++	if (dropped && xhci_abort_lost_host(xhci, "CRR wait",
++					    ret == -ESHUTDOWN))
++		return -ESHUTDOWN;
+ 	if (ret < 0) {
+-		xhci_err(xhci, "Abort failed to stop command ring: %d\n", ret);
++		xhci_err(xhci, "Abort failed to stop command ring: %d (%lld us, %u reads, lock %s%s)\n",
++			 ret, elapsed_us, reads, dropped ? "released" : "held",
++			 crr_stuck ? ", CRR stuck injected" : "");
+ 		xhci_halt(xhci);
+ 		xhci_hc_died(xhci);
+ 		return ret;
+ 	}
++	dev_warn_ratelimited(xhci_to_hcd(xhci)->self.controller,
++			     "Command ring aborted: CRR clear after %lld us (%u reads, lock %s)\n",
++			     elapsed_us, reads, dropped ? "released" : "held");
+ 	/*
+ 	 * Writing the CMD_RING_ABORT bit should cause a cmd completion event,
+ 	 * however on some host hw the CMD_RING_RUNNING bit is correctly cleared
+@@ -537,6 +954,8 @@ static int xhci_abort_cmd_ring(struct xhci_hcd *xhci, unsigned long flags)
+ 	ret = wait_for_completion_timeout(&xhci->cmd_ring_stop_completion,
+ 					  msecs_to_jiffies(2000));
+ 	spin_lock_irqsave(&xhci->lock, flags);
++	if (xhci_abort_lost_host(xhci, "stop event wait", false))
++		return -ESHUTDOWN;
+ 	if (!ret) {
+ 		xhci_dbg(xhci, "No stop event for abort, ring start fail?\n");
+ 		xhci_cleanup_command_queue(xhci);
+@@ -1711,6 +2130,7 @@ static void xhci_handle_cmd_nec_get_fw(struct xhci_hcd *xhci,
+ 
+ static void xhci_complete_del_and_free_cmd(struct xhci_command *cmd, u32 comp_code, u32 comp_param)
+ {
++	xhci_cmd_abort_inject_forget(cmd);	/* BSP 0194 */
+ 	list_del(&cmd->cmd_list);
+ 
+ 	if (cmd->completion) {
+@@ -1739,6 +2159,8 @@ void xhci_handle_command_timeout(struct work_struct *work)
+ 	u64		crcr;
+ 	u32		cmd_field3;
+ 	u32		usbsts;
++	unsigned int	inject;
++	bool		released;
+ 
+ 	xhci = container_of(to_delayed_work(work), struct xhci_hcd, cmd_timer);
+ 
+@@ -1753,6 +2175,31 @@ void xhci_handle_command_timeout(struct work_struct *work)
+ 		return;
+ 	}
+ 
++	/*
++	 * BSP 0194: a suspended or shut-down host is not read (on Tegra it may
++	 * be power-gated; its paths flush this work first). Suspend cleared
++	 * the ring: the commands can only be returned.
++	 */
++	if (!HCD_HW_ACCESSIBLE(xhci_to_hcd(xhci))) {
++		xhci_warn(xhci, "Command timeout on a host that is not accessible (suspended or shut down), returning the queued commands\n");
++		if (xhci->xhc_state & XHCI_STATE_HALTED)
++			xhci_cleanup_command_queue(xhci);
++		else
++			xhci_abort_return_commands(xhci);
++		goto time_out_completed;
++	}
++
++	inject = xhci_cmd_abort_inject_take(xhci, &released);
++	if (released) {
++		xhci_warn(xhci, "cmd_abort_inject: released, starting the held commands without an abort\n");
++		xhci_mod_cmd_timer(xhci);
++		xhci_ring_cmd_db(xhci);
++		goto time_out_completed;
++	}
++	if (inject)
++		xhci_warn(xhci, "cmd_abort_inject=%u: command timeout injected\n",
++			  inject);
++
+ 	cmd_field3 = le32_to_cpu(xhci->current_cmd->command_trb->generic.field[3]);
+ 	usbsts = readl(&xhci->op_regs->status);
+ 	xhci_dbg(xhci, "Command timeout, USBSTS:%s\n", xhci_decode_usbsts(str, usbsts));
+@@ -1818,7 +2265,7 @@ void xhci_handle_command_timeout(struct work_struct *work)
+ 		/* Prevent new doorbell, and start command abort */
+ 		xhci->cmd_ring_state = CMD_RING_STATE_ABORTED;
+ 		xhci_dbg(xhci, "Command timeout\n");
+-		xhci_abort_cmd_ring(xhci, flags);
++		xhci_abort_cmd_ring(xhci, flags, inject == 2);
+ 		goto time_out_completed;
+ 	}
+ 
+@@ -1832,6 +2279,9 @@ void xhci_handle_command_timeout(struct work_struct *work)
+ 
+ 	/* command timeout on stopped ring, ring can't be aborted */
+ 	xhci_dbg(xhci, "Command timeout on stopped ring\n");
++	if (inject)
++		xhci_warn(xhci, "cmd_abort_inject=%u: CRR clear at the timeout (stopped ring), no abort ran (NOT_EXPOSED)\n",
++			  inject);
+ 	xhci_handle_stopped_cmd_ring(xhci, xhci->current_cmd);
+ 
+ time_out_completed:
+@@ -4425,6 +4875,7 @@ static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
+ 
+ 	/* if there are no other commands queued we start the timeout timer */
+ 	if (list_empty(&xhci->cmd_list)) {
++		xhci_cmd_abort_inject_arm(xhci, cmd, field4);
+ 		xhci->current_cmd = cmd;
+ 		xhci_mod_cmd_timer(xhci);
+ 	}
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -2116,6 +2116,33 @@ static void tegra_xusb_remove(struct platform_device *pdev)
+ 	tegra_xusb_padctl_put(tegra->padctl);
+ }
+ 
++/*
++ * BSP 0194: the xHCI command timeout work reads xHC registers without
++ * xhci->lock while it waits for a Command Abort, checking
++ * HCD_FLAG_HW_ACCESSIBLE between reads (CONFIG_PREEMPT: it can be preempted
++ * between the check and the read). Before the partitions are power-gated
++ * or disabled, clear the flag under the lock (xhci_suspend() already did on
++ * the ELPG path) and flush the work: a pending timeout runs now and returns
++ * its commands without touching the xHC, a running one ends. Flushed rather
++ * than cancelled, so that no command is left without its timeout.
++ */
++static void tegra_xusb_quiesce_cmd_timer(struct tegra_xusb *tegra,
++					 bool clear_accessible)
++{
++	struct xhci_hcd *xhci = hcd_to_xhci(tegra->hcd);
++	unsigned long flags;
++
++	if (clear_accessible) {
++		spin_lock_irqsave(&xhci->lock, flags);
++		clear_bit(HCD_FLAG_HW_ACCESSIBLE, &tegra->hcd->flags);
++		if (xhci->shared_hcd)
++			clear_bit(HCD_FLAG_HW_ACCESSIBLE,
++				  &xhci->shared_hcd->flags);
++		spin_unlock_irqrestore(&xhci->lock, flags);
++	}
++	flush_delayed_work(&xhci->cmd_timer);
++}
++
+ static void tegra_xusb_shutdown(struct platform_device *pdev)
+ {
+ 	struct tegra_xusb *tegra = platform_get_drvdata(pdev);
+@@ -2131,6 +2158,7 @@ static void tegra_xusb_shutdown(struct platform_device *pdev)
+ 
+ 	disable_irq(tegra->xhci_irq);
+ 	xhci_shutdown(tegra->hcd);
++	tegra_xusb_quiesce_cmd_timer(tegra, true);
+ 	tegra_xusb_disable(tegra);
+ }
+ 
+@@ -2393,6 +2421,8 @@ static int tegra_xusb_enter_elpg(struct tegra_xusb *tegra, bool is_auto_resume)
+ 		goto out;
+ 	}
+ 
++	tegra_xusb_quiesce_cmd_timer(tegra, false);	/* BSP 0194 */
++
+ 	tegra_xusb_save_context(tegra);
+ 
+ 	if (wakeup)

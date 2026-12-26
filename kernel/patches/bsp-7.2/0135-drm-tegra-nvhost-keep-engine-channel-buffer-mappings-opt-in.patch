@@ -1,0 +1,77 @@
+drm/tegra: nvhost: keep engine channel buffer mappings for the buffer lifetime (opt-in)
+
+A VIC blit has several relocations; host1x_job_pin() pins each one
+separately, so nvhost_dbo_pin() maps the whole dma-buf per relocation (two
+planes of one NV12 buffer: two full mappings) into tegra->domain with
+iommu_map_sgtable() under tegra->mm_lock, and the job's cleanup unmaps it
+again. tegra-smmu sets every PTE with a cache clean, a PTC flush, a TLB
+flush and an MC read-back. R32 keeps an engine's mapping as long as the
+nvmap buffer (deferred unmapping in kernel-4.9 drivers/dma-buf/dma-buf.c,
+see BSP 0124), so a blit costs no IOMMU work there.
+
+With tegra_drm.nvhost_persist_engines=Y (0644, default N) relocations on an
+engine channel's own device (VIC, NVENC, NVDEC, NVJPG) use the channel's
+persistent cache like the camera channels: one BIDIRECTIONAL attachment and
+one tegra->domain node per dma-buf, at most 256 entries per channel (then the
+per-job mapping, with the existing rate-limited warning), dropped when user
+space has freed the buffer (checked on the next miss), on the last channel fd
+close and at unregister after the job drain. The parameter is read at each
+submit; entries created while Y stay until they are dropped. Every channel now
+has persist.dev set; an unused cache is empty and its drops are no-ops.
+
+Risk: the cache keeps an IOVA node per live buffer in the shared
+tegra->domain, up to 256 per engine channel, so the IOVA space use
+grows with the number of distinct buffers the engines see.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -300,6 +300,25 @@ void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id);
+  */
+ #define NVHOST_PERSIST_MAX	256	/* entries per channel; then per-job maps */
+ 
++/*
++ * BSP 0135: the same cache for the engine channels (VIC, NVENC, NVDEC, NVJPG).
++ * R32 nvmap kept an engine's mapping of a buffer as long as the buffer, so a
++ * job cost no IOMMU work. Here host1x_job_pin() maps every relocation
++ * separately (two planes of one buffer: two mappings of the whole buffer) into
++ * tegra->domain under tegra->mm_lock and unmaps it at completion, and
++ * tegra-smmu writes, cleans and flushes (PTC, TLB, MC read-back) one PTE at a
++ * time. A VIC job of a camera pipeline has several relocations of a few MiB
++ * each, so this work is done for thousands of PTEs, twice, in every job.
++ * Y: relocations on an engine channel's own device use its persistent cache
++ * (entries dropped as for the camera channels: buffer freed by user space, last
++ * channel fd closed, client unregistered). N: per-job mappings. Read at each
++ * submit; entries made while Y stay until they are dropped.
++ */
++static bool nvhost_persist_engines;
++module_param(nvhost_persist_engines, bool, 0644);
++MODULE_PARM_DESC(nvhost_persist_engines,
++		 "Keep VIC/NVENC/NVDEC/NVJPG relocation mappings for the buffer lifetime like VI/ISP (BSP 0135)");
++
+ struct nvhost_persist_cache {
+ 	struct mutex lock;		/* list, count, entry creation */
+ 	struct list_head list;
+@@ -1013,7 +1032,7 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 	table->import_dev = dev->client->host;
+ 	if (dev->drm)
+ 		table->tegra = ((struct drm_device *)dev_get_drvdata(dev->client->host))->dev_private;
+-	if (dev->persist.dev)
++	if (dev->r32_moduleid || READ_ONCE(nvhost_persist_engines))
+ 		table->persist = &dev->persist;
+ 	err = nvhost_r32_translate_submit(&in, &fds, plan);
+ 	if (err) {
+@@ -1745,9 +1764,11 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ 	init_waitqueue_head(&dev->drain_wq);
+ 	mutex_init(&dev->persist.lock);
+ 	INIT_LIST_HEAD(&dev->persist.list);
+-	/* Camera channels (R32 module id): relocs keep their mapping. */
+-	if (dev->r32_moduleid)
+-		dev->persist.dev = client->dev;
++	/*
++	 * Camera channels (R32 module id): relocs keep their mapping. Engine
++	 * channels: only while nvhost_persist_engines is set (per submit).
++	 */
++	dev->persist.dev = client->dev;
+ 	dev->misc.minor = MISC_DYNAMIC_MINOR;
+ 	dev->misc.name = dev->name;
+ 	dev->misc.fops = &nvhost_chan_fops;

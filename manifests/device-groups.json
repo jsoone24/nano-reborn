@@ -1,0 +1,9 @@
+{
+  "scope": "Groups that own device files in the image, with fixed IDs. No user is added to them automatically.",
+  "groups": {"crypto": 980, "debug": 981, "trusty": 982},
+  "image_groups": {
+    "scope": "System groups for the 40-pin header, with fixed IDs. scripts/build-image.py creates them and declares them in /usr/lib/sysusers.d/nano-reborn-image-groups.conf.",
+    "groups": {"gpio": {"gid": 983, "members": ["jetson"], "users": "Jetson.GPIO udev rule /etc/udev/rules.d/99-gpio.rules (SDK kit): gpiochip, pwmchip export and spidev nodes"},
+               "i2c": {"gid": 984, "members": ["jetson"], "users": "image udev rule /etc/udev/rules.d/60-jnr-i2c.rules (scripts/public_edition/image_content.py I2C_UDEV_RULES): /dev/i2c-* root:i2c 0660, as in stock Jetson Linux"}}
+  }
+}

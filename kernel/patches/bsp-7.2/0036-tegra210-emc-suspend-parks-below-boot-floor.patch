@@ -1,0 +1,42 @@
+--- a/drivers/memory/tegra/tegra210-emc-core.c
++++ b/drivers/memory/tegra/tegra210-emc-core.c
+@@ -2098,7 +2098,29 @@ static int __maybe_unused tegra210_emc_suspend(struct device *dev)
+ 
+ 	emc->resume_rate = clk_get_rate(emc->clk);
+ 
+-	clk_set_rate(emc->clk, 204000000);
++	/*
++	 * SC7 warm boot restores the boot rate (204 MHz), so the clock framework
++	 * must reach exactly that rate before the clock is detached. A minimum
++	 * above it (BSP 0024 floor_khz or a debugfs min_rate write) would clamp
++	 * the request and leave the framework at the floor rate while hardware
++	 * resumes at the boot rate. Lower the minimum for the park and refuse
++	 * the suspend if the park rate is still not reached.
++	 */
++	if (emc->debugfs.min_rate > 204000000) {
++		err = clk_set_min_rate(emc->clk, 204000000);
++		if (err < 0)
++			dev_err(dev, "failed to lower floor for suspend: %d\n", err);
++	}
++
++	err = clk_set_rate(emc->clk, 204000000);
++	if (err < 0 || clk_get_rate(emc->clk) != 204000000) {
++		dev_err(dev, "cannot park at 204 MHz for suspend (%lu Hz): %d\n",
++			clk_get_rate(emc->clk), err);
++		clk_set_min_rate(emc->clk, emc->debugfs.min_rate);
++		clk_rate_exclusive_put(emc->clk);
++		return -EBUSY;
++	}
++
+ 	tegra210_clk_emc_detach(emc->clk);
+ 
+ 	dev_dbg(dev, "suspending at %lu Hz\n", clk_get_rate(emc->clk));
+@@ -2118,6 +2140,8 @@ static int __maybe_unused tegra210_emc_resume(struct device *dev)
+ 	}
+ 
+ 	clk_set_rate(emc->clk, emc->resume_rate);
++	/* Restore the floor lowered by suspend (no-op otherwise). */
++	clk_set_min_rate(emc->clk, emc->debugfs.min_rate);
+ 	clk_rate_exclusive_put(emc->clk);
+ 
+ 	dev_dbg(dev, "resuming at %lu Hz\n", clk_get_rate(emc->clk));

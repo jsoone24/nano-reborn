@@ -1,0 +1,148 @@
+{
+ "schema": "nano-reborn-vendor-allowlist-v1",
+ "purpose": "Paths where a file whose sha256 equals a member of an NVIDIA archive may be in the image. Every other such file is an error in scripts/build-image.py.",
+ "allow": [
+  {
+   "prefix": "/opt/nano-reborn/sdk-kit/r36/lib/",
+   "why": "R36.4.4 multimedia supplement (nvidia-l4t-multimedia, -gstreamer), Jetson Linux licence, unmodified"
+  },
+  {
+   "prefix": "/opt/nano-reborn/sdk-kit/r36/gst/",
+   "why": "R36.4.4 GStreamer plugins from nvidia-l4t-gstreamer, Jetson Linux licence, unmodified"
+  },
+  {
+   "prefix": "/opt/nano-reborn/sdk-kit/argus-r32/",
+   "why": "R32.7.6 Argus camera files (nvidia-l4t-camera, -gstreamer, -multimedia), Jetson Linux licence, unmodified"
+  },
+  {
+   "prefix": "/opt/nvidia-gfx-r36/",
+   "why": "R36.4.4 graphics/multimedia bundle (scripts/nvidia-gfx-r36-bundle.py): Jetson Linux driver files, unmodified, with the Jetson Linux licence beside them"
+  },
+  {
+   "prefix": "/opt/nvidia-gfx-r32/",
+   "why": "R32.7.6 video bundle (scripts/nvidia-full-gfx-r32-bundle.py): Jetson Linux driver files, unmodified, with the Jetson Linux licence beside them"
+  },
+  {
+   "prefix": "/opt/nvidia-nvphs-r32/",
+   "why": "R32.7.6 power hinting daemon nvphsd, its libraries and the copyright files of their packages (nvidia-l4t-core, nvidia-l4t-init): Jetson Linux licence 1.1(d), unmodified, licence beside them"
+  },
+  {
+   "prefix": "/etc/nvphsd.conf",
+   "why": "nvidia-l4t-init 32.7.6; BSD-3-Clause, notice in the file"
+  },
+  {
+   "prefix": "/etc/nvphsd_common.conf",
+   "why": "nvidia-l4t-init 32.7.6; BSD-3-Clause, notice in the file"
+  },
+  {
+   "prefix": "/etc/systemd/system/nvphs.service",
+   "why": "nvidia-l4t-init 32.7.6; BSD-3-Clause, notice in the file"
+  },
+  {
+   "prefix": "/usr/sbin/nvphsd_setup.sh",
+   "why": "nvidia-l4t-init 32.7.6; BSD-3-Clause, notice in the file"
+  },
+  {
+   "prefix": "/opt/jnr-gnome-nv/",
+   "why": "R36 GLX/glcore/egl-wayland driver files, unmodified (egl-wayland MIT)"
+  },
+  {
+   "prefix": "/lib/firmware/",
+   "why": "R32 firmware (nvidia-l4t-firmware, -xusb-firmware), Jetson Linux licence"
+  },
+  {
+   "prefix": "/usr/lib/firmware/",
+   "why": "same files through the usr-merged path"
+  },
+  {
+   "prefix": "/boot/",
+   "why": "initrd-xusb-fw.img carries xusb.bin (Jetson Linux licence)"
+  },
+  {
+   "prefix": "/var/nvidia/nvcam/",
+   "why": "nvidia-l4t-camera data files, Jetson Linux licence, unmodified"
+  },
+  {
+   "prefix": "/opt/nvidia/jetson-desktop/nvgst/",
+   "why": "nvgstplayer: Jetson Linux licence, unmodified; nvgstcapture-1.0: project build from its MIT source"
+  },
+  {
+   "prefix": "/usr/bin/nvidia-c",
+   "why": "nvidia-container-toolkit 1.16.2 (Apache-2.0)"
+  },
+  {
+   "prefix": "/usr/lib/aarch64-linux-gnu/libnvidia-container",
+   "why": "libnvidia-container 1.16.2 (Apache-2.0)"
+  },
+  {
+   "prefix": "/usr/share/doc/libnvidia-container",
+   "why": "libnvidia-container package docs (Apache-2.0)"
+  },
+  {
+   "prefix": "/usr/share/weston/wayland.svg",
+   "why": "from Ubuntu's package weston; MIT, notice in the file. nvidia-l4t-weston has the same file"
+  },
+  {
+   "prefix": "/usr/share/doc/nvidia-container-toolkit",
+   "why": "nvidia-container-toolkit package docs (Apache-2.0)"
+  },
+  {
+   "prefix": "/usr/share/lintian/overrides/libnvidia-container",
+   "why": "container toolkit packaging metadata"
+  },
+  {
+   "prefix": "/usr/share/lintian/overrides/nvidia-container-toolkit",
+   "why": "container toolkit packaging metadata"
+  },
+  {
+   "prefix": "/usr/local/lib/python3.12/dist-packages/cupy/_core/include/cupy/_cccl/",
+   "why": "CCCL (CUB, Thrust, libcu++) headers bundled by the cupy wheel; CCCL is open source (Apache-2.0 with LLVM exception / BSD-3), the same bytes appear in the cuda_cccl redist archive"
+  },
+  {
+   "prefix": "/usr/local/cuda-11.8/samples/",
+   "why": "NVIDIA cuda-samples v11.8 from GitHub (BSD-3-Clause)"
+  },
+  {
+   "prefix": "/usr/local/cuda-12.9/samples/",
+   "why": "NVIDIA cuda-samples v12.9 from GitHub (BSD-3-Clause)"
+  },
+  {
+   "prefix": "/usr/include/GL/freeglut.h",
+   "why": "freeglut header (X-Consortium licence) shipped by cuda-samples and Ubuntu alike"
+  },
+  {
+   "prefix": "/opt/nvidia/jetson-io/",
+   "why": "nvidia-l4t-jetson-io 32.7.6; MIT, notice in each file with code"
+  },
+  {
+   "prefix": "/opt/nvidia/graphics_demos/README",
+   "why": "nvidia-l4t-graphics-demos 32.7.6; MIT, notice in the file"
+  },
+  {
+   "prefix": "/opt/nvidia/graphics_demos/LICENSE",
+   "why": "MIT licence text of the graphics demos source"
+  },
+  {
+   "prefix": "/usr/share/common-licenses/Apache-2.0",
+   "why": "Ubuntu base-files Apache-2.0 text; VPI debs carry the same text"
+  },
+  {
+   "prefix": "/usr/share/doc/nano-reborn/licenses/",
+   "why": "licence texts the shipped components require to be passed on; the Jetson Linux licence is also an archive member"
+  },
+  {
+   "prefix": "/opt/nvidia-gfx-r36/LICENSE",
+   "why": "Jetson Linux licence beside the R36 driver libraries it covers (section 1.1(d)(ii) of that licence)"
+  },
+  {
+   "prefix": "/opt/nvidia-gfx-r32/LICENSE",
+   "why": "Jetson Linux licence beside the R32 driver libraries it covers (section 1.1(d)(ii) of that licence)"
+  }
+ ],
+ "allow_members": [
+  {
+   "member_regex": "/src/python/pybind11/",
+   "why": "pybind11 (BSD-3-Clause) that NVIDIA bundles in vpi3-python-src; the image copy is the one torch ships under torch/include/pybind11"
+  }
+ ]
+}

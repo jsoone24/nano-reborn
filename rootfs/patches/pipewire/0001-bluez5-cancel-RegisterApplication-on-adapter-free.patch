@@ -1,0 +1,119 @@
+Description: bluez5: cancel pending RegisterApplication() calls when the adapter goes away
+ If bluetoothd removes an adapter (org.bluez.Adapter1/Media1 InterfacesRemoved)
+ before the RegisterApplication() reply arrives, adapter_free() releases the
+ struct spa_bt_adapter while the DBusPendingCall still carries it as user_data.
+ The late (error) reply then runs bluez_register_application_{a2dp,bap}_reply()
+ on freed memory and wireplumber dies with SIGSEGV (observed on Jetson Nano
+ after s2idle resume, when the xHCI reset makes bluetoothd drop and re-add the
+ adapters).
+ .
+ Minimal 1.0.5 backport of upstream ddab12a5 (1.6 branch 682b9710): keep the
+ pending calls in the adapter and cancel them in adapter_free(). Also drops the
+ legacy RegisterEndpoint() fallback after a failed RegisterApplication(), as
+ upstream eec372ba (1.6 branch 8d44db1b) did, because those calls are not
+ tracked either; noble ships bluez 5.72, which has RegisterApplication().
+Origin: backport, https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/ddab12a5aac54016e648c45cba3cc28ba8461fa8
+Bug: https://gitlab.freedesktop.org/pipewire/pipewire/-/issues/5096
+Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/pipewire/+bug/2139019
+Forwarded: not-needed
+Last-Update: 2026-11-08
+---
+--- a/spa/plugins/bluez5/bluez5-dbus.c
++++ b/spa/plugins/bluez5/bluez5-dbus.c
+@@ -1340,6 +1340,9 @@
+ 		if (d->adapter == adapter)
+ 			device_free(d);
+ 
++	cancel_and_unref(&adapter->a2dp_register_call);
++	cancel_and_unref(&adapter->bap_register_call);
++
+ 	spa_bt_player_destroy(adapter->dummy_player);
+ 
+ 	spa_list_remove(&adapter->link);
+@@ -4621,7 +4624,7 @@
+ 	return 0;
+ }
+ 
+-static int adapter_register_endpoints_legacy(struct spa_bt_adapter *a)
++SPA_UNUSED static int adapter_register_endpoints_legacy(struct spa_bt_adapter *a)
+ {
+ 	struct spa_bt_monitor *monitor = a->monitor;
+ 	const struct media_codec * const * const media_codecs = monitor->media_codecs;
+@@ -4877,29 +4880,26 @@
+ {
+ 	struct spa_bt_adapter *adapter = user_data;
+ 	struct spa_bt_monitor *monitor = adapter->monitor;
+-	bool fallback = true;
+ 
+-	spa_autoptr(DBusMessage) r = steal_reply_and_unref(&pending);
++	spa_assert(adapter->a2dp_register_call == pending);
++	spa_autoptr(DBusMessage) r = steal_reply_and_unref(&adapter->a2dp_register_call);
+ 	if (r == NULL)
+ 		return;
+ 
++	/* Legacy RegisterEndpoint() fallback removed as upstream 8d44db1b/eec372ba:
++	 * its pending calls are not tracked either (#5096); noble bluez 5.72 has RegisterApplication(). */
+ 	if (dbus_message_is_error(r, BLUEZ_ERROR_NOT_SUPPORTED)) {
+ 		spa_log_warn(monitor->log, "Registering media applications for adapter %s is disabled in bluez5", adapter->path);
+-		goto finish;
++		return;
+ 	}
+ 
+ 	if (dbus_message_get_type(r) == DBUS_MESSAGE_TYPE_ERROR) {
+ 		spa_log_error(monitor->log, "RegisterApplication() failed: %s",
+ 		        dbus_message_get_error_name(r));
+-		goto finish;
++		return;
+ 	}
+ 
+-	fallback = false;
+ 	adapter->a2dp_application_registered = true;
+-
+-finish:
+-	if (fallback)
+-		adapter_register_endpoints_legacy(adapter);
+ }
+ 
+ static void bluez_register_application_bap_reply(DBusPendingCall *pending, void *user_data)
+@@ -4907,7 +4907,8 @@
+ 	struct spa_bt_adapter *adapter = user_data;
+ 	struct spa_bt_monitor *monitor = adapter->monitor;
+ 
+-	spa_autoptr(DBusMessage) r = steal_reply_and_unref(&pending);
++	spa_assert(adapter->bap_register_call == pending);
++	spa_autoptr(DBusMessage) r = steal_reply_and_unref(&adapter->bap_register_call);
+ 	if (r == NULL)
+ 		return;
+ 
+@@ -5054,6 +5055,8 @@
+ 		return 0;
+ 	if (!bap && a->a2dp_application_registered)
+ 		return 0;
++	if ((bap ? a->bap_register_call : a->a2dp_register_call) != NULL)
++		return -EINPROGRESS;
+ 
+ 	if ((bap && !a->le_audio_supported) && (bap && !a->le_audio_bcast_supported)) {
+ 		spa_log_info(monitor->log, "Adapter %s indicates LE Audio unsupported: not registering application",
+@@ -5082,7 +5085,9 @@
+ 	dbus_message_iter_open_container(&i, DBUS_TYPE_ARRAY, "{sv}", &d);
+ 	dbus_message_iter_close_container(&i, &d);
+ 
+-	if (!send_with_reply(monitor->conn, m, bap ? bluez_register_application_bap_reply : bluez_register_application_a2dp_reply, a))
++	DBusPendingCall **call = bap ? &a->bap_register_call : &a->a2dp_register_call;
++	*call = send_with_reply(monitor->conn, m, bap ? bluez_register_application_bap_reply : bluez_register_application_a2dp_reply, a);
++	if (!*call)
+ 		return -EIO;
+ 
+ 	return 0;
+--- a/spa/plugins/bluez5/defs.h
++++ b/spa/plugins/bluez5/defs.h
+@@ -358,6 +358,9 @@
+ 	unsigned int has_msbc:1;
+ 	unsigned int msbc_probed:1;
+ 	unsigned int legacy_endpoints_registered:1;
++	/* pending RegisterApplication() calls; cancelled in adapter_free() (upstream #5096) */
++	DBusPendingCall *a2dp_register_call;
++	DBusPendingCall *bap_register_call;
+ 	unsigned int a2dp_application_registered:1;
+ 	unsigned int bap_application_registered:1;
+ 	unsigned int player_registered:1;

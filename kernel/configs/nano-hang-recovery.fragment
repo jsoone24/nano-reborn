@@ -1,0 +1,13 @@
+# Unattended boards: the p3450 DT has no hardware watchdog bound by
+# upstream, so turn detectable kernel hangs into a panic and reboot (the
+# stock extlinux DEFAULT then boots). Undetectable hangs (all CPUs wedged on
+# the bus) still need a power cycle.
+CONFIG_SOFTLOCKUP_DETECTOR=y
+CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC=1
+CONFIG_HARDLOCKUP_DETECTOR=y
+CONFIG_BOOTPARAM_HARDLOCKUP_PANIC=y
+CONFIG_DETECT_HUNG_TASK=y
+CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=120
+CONFIG_BOOTPARAM_HUNG_TASK_PANIC=1
+CONFIG_PANIC_ON_OOPS=y
+CONFIG_PANIC_TIMEOUT=10

@@ -1,0 +1,37 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JSDK\-VISIONWORKS\-RUN 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jsdk\-visionworks\-run \- run a program that uses VisionWorks 1.6
+.SH SYNOPSIS
+.B jsdk\-visionworks\-run [\-\-driver r32|r36] PROGRAM [ARGUMENT...]
+.SH DESCRIPTION
+VisionWorks 1.6 is the version of JetPack 4.6. This program starts PROGRAM with VisionWorks, CUDA 10.2 and the chosen driver files. The program is there after sudo nano\-reborn\-sdk install.
+.SH OPTIONS
+.TP
+.B \-\-driver r32
+Use the driver files of Jetson Linux R32.7.6, in a clean environment. This is the default.
+.TP
+.B \-\-driver r36
+Use the driver files of the system, in the environment of the caller. A program that opens a window needs this.
+.SH EXIT STATUS
+.TP
+.B 64
+Wrong options.
+.TP
+.B 65
+A variable in JSDK_VISIONWORKS_KEEP_ENV was refused.
+.TP
+.B 69
+Files are missing.
+.TP
+.B 127
+The program was not found.
+.SH EXAMPLES
+.nf
+jsdk\-visionworks\-run ./nvx_sample_object_tracker_nvxcu
+jsdk\-visionworks\-run \-\-driver r36 ./nvx_demo_feature_tracker
+.fi
+.SH SEE ALSO
+.BR jsdk\-visionworks\-samples (1),
+.BR nano\-reborn\-sdk (8)

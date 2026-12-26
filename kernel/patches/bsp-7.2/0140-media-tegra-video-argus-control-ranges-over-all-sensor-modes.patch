@@ -1,0 +1,144 @@
+media: tegra-video: argus: control ranges over all sensor modes
+
+BSP 0087 creates the Gain/Exposure/Frame Rate controls with the mode 0 ranges
+(3280x2464, max 15 fps) and narrows them to the selected mode only at
+STREAMON. Argus sets Frame Rate 30 fps before STREAMON, the V4L2 core clamps
+the INTEGER64 value to the mode 0 maximum, and mode 1 then streams with the 15
+fps frame length. After the first session the ranges are mode 1's, which is
+why later sessions are correct (and why a mode 0 session would re-arm the
+defect for the next mode 1 session).
+
+Create the three controls with the union of all mode ranges (mode 0
+steps and defaults kept) and stop narrowing them at STREAMON. The apply
+functions clamp gain, exposure and frame rate to the selected mode's
+range before converting to the upstream sensor controls, so per-mode
+limits still hold at the sensor whatever order the client uses.
+
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -435,6 +435,7 @@ static int tegra_argus_apply_gain(struct tegra_argus_chan *ac)
+ 
+ 	if (!ac->sd_again || gain <= 0)
+ 		return 0;
++	gain = clamp_t(s64, gain, cp->min_gain_val, cp->max_gain_val);
+ 	reg = 256 - div64_s64(256LL * cp->gain_factor, gain);
+ 	return v4l2_ctrl_s_ctrl(ac->sd_again, tegra_argus_clamp(ac->sd_again, reg));
+ }
+@@ -453,6 +454,8 @@ static int tegra_argus_apply_framerate(struct tegra_argus_chan *ac)
+ 
+ 	if (!ac->sd_vblank || fr <= 0 || !llp)
+ 		return 0;
++	fr = clamp_t(s64, fr, m->control_properties.min_framerate,
++		     m->control_properties.max_framerate);
+ 	fl = div64_u64(pix_clk * m->control_properties.framerate_factor,
+ 		       (u64)llp * fr);
+ 	return v4l2_ctrl_s_ctrl(ac->sd_vblank,
+@@ -476,6 +479,8 @@ static int tegra_argus_apply_exposure(struct tegra_argus_chan *ac)
+ 
+ 	if (!ac->sd_exposure || exp <= 0 || !llp || !ef)
+ 		return 0;
++	exp = clamp_t(s64, exp, m->control_properties.min_exp_time.val,
++		      m->control_properties.max_exp_time.val);
+ 	lines = div64_u64((u64)exp * pix_clk, (u64)ef * llp);
+ 	return v4l2_ctrl_s_ctrl(ac->sd_exposure,
+ 				tegra_argus_clamp(ac->sd_exposure, lines));
+@@ -499,28 +504,35 @@ static int tegra_argus_apply_hblank(struct tegra_argus_chan *ac)
+ 	return v4l2_ctrl_s_ctrl(ac->sd_hblank, hb);
+ }
+ 
+-/* tegracam_init_ctrl_ranges_by_mode() */
+-static void tegra_argus_ranges_by_mode(struct tegra_argus_chan *ac)
++/*
++ * BSP 0140: the gain, exposure and frame rate controls cover the union of all
++ * sensor modes, and the apply functions above clamp to the selected mode. With
++ * the controls created at the mode 0 ranges (imx219 3280x2464, 15 frames/s) and
++ * narrowed only at STREAMON, the V4L2 core would clamp a frame rate that is set
++ * before the first STREAMON. Order-independent ranges keep any mode's request
++ * intact whichever mode the previous session left behind.
++ */
++static void tegra_argus_union_ranges(struct tegra_argus_chan *ac, s64 r[3][2])
+ {
+-	const struct sensor_control_properties *cp =
+-		&tegra_argus_mode(ac)->control_properties;
+-	int err = 0;
+-
+-	if (ac->ctrl_gain)
+-		err |= v4l2_ctrl_modify_range(ac->ctrl_gain, cp->min_gain_val,
+-					      cp->max_gain_val, cp->step_gain_val,
+-					      cp->default_gain);
+-	if (ac->ctrl_framerate)
+-		err |= v4l2_ctrl_modify_range(ac->ctrl_framerate, cp->min_framerate,
+-					      cp->max_framerate, cp->step_framerate,
+-					      cp->default_framerate);
+-	if (ac->ctrl_exposure)
+-		err |= v4l2_ctrl_modify_range(ac->ctrl_exposure, cp->min_exp_time.val,
+-					      cp->max_exp_time.val, cp->step_exp_time.val,
+-					      cp->default_exp_time.val);
+-	if (err)
+-		dev_warn(ac->chan->vi->dev, "argus: mode %u control range update failed\n",
+-			 ac->cur_mode);
++	unsigned int i;
++
++	for (i = 0; i < ac->num_modes; i++) {
++		const struct sensor_control_properties *cp =
++			&ac->modes[i].control_properties;
++
++		if (!i || cp->min_gain_val < r[0][0])
++			r[0][0] = cp->min_gain_val;
++		if (!i || cp->max_gain_val > r[0][1])
++			r[0][1] = cp->max_gain_val;
++		if (!i || cp->min_exp_time.val < r[1][0])
++			r[1][0] = cp->min_exp_time.val;
++		if (!i || cp->max_exp_time.val > r[1][1])
++			r[1][1] = cp->max_exp_time.val;
++		if (!i || cp->min_framerate < r[2][0])
++			r[2][0] = cp->min_framerate;
++		if (!i || cp->max_framerate > r[2][1])
++			r[2][1] = cp->max_framerate;
++	}
+ }
+ 
+ /* --------------------------------------------------------------------- */
+@@ -709,6 +721,7 @@ static int tegra_argus_add_ctrls(struct tegra_argus_chan *ac)
+ {
+ 	struct v4l2_ctrl_handler *hdl = &ac->chan->ctrl_handler;
+ 	const struct sensor_control_properties *cp = &ac->modes[0].control_properties;
++	s64 r[3][2] = {};
+ 	struct v4l2_ctrl_config cfg;
+ 	struct v4l2_ctrl *ctrl;
+ 	unsigned int i, m;
+@@ -760,17 +773,21 @@ static int tegra_argus_add_ctrls(struct tegra_argus_chan *ac)
+ 		}
+ 	}
+ 
+-	/* tegracam controls of nv_imx219, mode 0 ranges (tegracam_init_ctrl_ranges). */
++	/*
++	 * tegracam controls of nv_imx219: mode 0 steps and defaults, ranges
++	 * over all modes (BSP 0140).
++	 */
++	tegra_argus_union_ranges(ac, r);
+ 	ac->ctrl_gain = tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_GAIN, "Gain",
+-					    cp->min_gain_val, cp->max_gain_val,
++					    r[0][0], r[0][1],
+ 					    cp->step_gain_val, cp->default_gain);
+ 	ac->ctrl_exposure = tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_EXPOSURE, "Exposure",
+-						cp->min_exp_time.val, cp->max_exp_time.val,
++						r[1][0], r[1][1],
+ 						cp->step_exp_time.val,
+ 						cp->default_exp_time.val);
+ 	ac->ctrl_framerate = tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_FRAME_RATE,
+-						 "Frame Rate", cp->min_framerate,
+-						 cp->max_framerate, cp->step_framerate,
++						 "Frame Rate", r[2][0], r[2][1],
++						 cp->step_framerate,
+ 						 cp->default_framerate);
+ 	tegra_argus_new_s64(hdl, TEGRA_CAMERA_CID_SENSOR_MODE_ID, "Sensor Mode",
+ 			    0, ac->num_modes, 1, 0);
+@@ -953,7 +970,6 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 		dev_err(vi->dev, "argus: sensor mode %u: %d\n", ac->cur_mode, ret);
+ 		goto put_csi;
+ 	}
+-	tegra_argus_ranges_by_mode(ac);
+ 	/* set_fmt reset the blanking: line length, frame rate, exposure, gain. */
+ 	tegra_argus_apply_hblank(ac);
+ 	tegra_argus_apply_framerate(ac);

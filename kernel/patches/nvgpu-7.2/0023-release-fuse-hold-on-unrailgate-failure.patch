@@ -1,0 +1,17 @@
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -960,6 +960,14 @@
+ 	nvgpu_mutex_acquire(&platform->railgate_lock);
+ 	ret = platform->unrailgate(dev);
+ 	nvgpu_mutex_release(&platform->railgate_lock);
++	if (ret) {
++		/* The acquired supplier reference belongs to this failed attempt. */
++		int fuse_err = tegra_fuse_clock_disable();
++
++		if (fuse_err)
++			nvgpu_err(g, "failed to release fuse clock after unrailgate failure: %d", fuse_err);
++		return ret;
++	}
+ 
+ #ifdef CONFIG_DEBUG_FS
+ 	g->pstats.last_rail_ungate_complete = jiffies;

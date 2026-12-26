@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NVIDIA Camera
+Comment=nvgstcapture-1.0: CSI camera (IMX219-class, Argus) or USB camera capture
+Icon=/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg
+Exec=/usr/libexec/jetson-desktop/nvgstcapture-gui
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Video;
+X-Nano-Reborn=jetson-desktop

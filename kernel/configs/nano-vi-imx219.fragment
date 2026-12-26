@@ -1,0 +1,13 @@
+# Real camera sensor through the upstream tegra-video sensor graph
+# (nvmap-integration DT 0020: one Sony IMX219 / RPi Camera v2 on CAM0 =
+# CSI-A behind the GPIO cam I2C mux). TPG mode and the DT sensor graph are
+# mutually exclusive in tegra-video (vi.c tegra_vi_init / csi.c channel
+# allocation), so TPG is off in this kernel.
+# CONFIG_VIDEO_TEGRA_TPG is not set
+CONFIG_VIDEO_TEGRA=m
+CONFIG_VIDEO_IMX219=m
+CONFIG_V4L2_CCI_I2C=m
+CONFIG_I2C_MUX_GPIO=m
+CONFIG_VIDEO_CAMERA_SENSOR=y
+CONFIG_VIDEO_V4L2_SUBDEV_API=y
+CONFIG_REGULATOR_FIXED_VOLTAGE=y

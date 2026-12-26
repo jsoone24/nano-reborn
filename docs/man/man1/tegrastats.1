@@ -1,0 +1,102 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH TEGRASTATS 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+tegrastats \- print memory, load, clocks, temperatures and power
+.SH SYNOPSIS
+.B tegrastats
+.RB [ \-h ]
+.RB [ \-\-interval
+.IR MS ]
+.RB [ \-\-logfile
+.IR FILE ]
+.RB [ \-\-verbose ]
+.RB [ \-\-stop ]
+.RB [ \-\-count
+.IR N ]
+.SH DESCRIPTION
+The program prints one line of values every second. Press Ctrl+C to end it. It needs no root rights.
+.PP
+This program belongs to Nano Reborn. It has the name and the usual options of the tool in NVIDIA Jetson Linux, but it is not an NVIDIA product.
+.SH OPTIONS
+.TP
+.BI "\-\-interval " MS
+Time between two lines in milliseconds. The default is 1000.
+.TP
+.BI "\-\-logfile " FILE
+Add the lines to this file and print nothing.
+.TP
+.B \-\-verbose
+Also name each value that cannot be read.
+.TP
+.B \-\-stop
+End all running instances, for example one that you started in the background.
+.TP
+.BI "\-\-count " N
+End after
+.I N
+lines.
+.TP
+.BR \-h ", " \-\-help
+Show the options.
+.SH OUTPUT
+.TP
+.B RAM \fIused\fB/\fItotal\fBMB (lfb \fIn\fBx\fIsize\fB)
+Memory. lfb is the largest free block: how many there are and their size.
+.TP
+.B SWAP \fIused\fB/\fItotal\fBMB (cached \fIn\fBMB)
+Swap space.
+.TP
+.B IRAM \fIused\fB/\fItotal\fBkB(lfb \fIn\fBkB)
+Memory inside the chip.
+.TP
+.B CPU [\fIload\fB%@\fIMHz\fB,...]
+Load and clock of each core.
+.B off
+is a core that the power mode turned off.
+.TP
+.B EMC_FREQ \fIload\fB%@\fIMHz
+Memory controller: used share of the bandwidth, and clock.
+.TP
+.B GR3D_FREQ \fIload\fB%@\fIMHz
+GPU.
+.TP
+.B VIC_FREQ \fIload\fB%@\fIMHz
+Video image compositor. The load is 0% while its clock is off. The fallback boot entry (v97) has no load for it and shows only the clock while it runs.
+.TP
+.B APE \fIMHz
+Audio processor.
+.TP
+.BR NVENC ", " NVDEC " \fIMHz"
+Video encoder and decoder, only while they run.
+.TP
+.I NAME\fB@\fItemperature\fBC
+A temperature sensor, for example CPU, GPU or PMIC, in degrees Celsius.
+.TP
+.I rail now\fB/\fIaverage
+Power of a supply rail in milliwatts: now, and the average since the program started. On the Jetson Nano the rails are for the whole board, the GPU and the CPU.
+.PP
+A value without a source is left out. Some values are open to root only; the service
+.B jnr\-clock\-rates.socket
+hands them to the program.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+The log file cannot be written, or
+.B \-\-stop
+cannot end an instance of another user.
+.TP
+.B 2
+Wrong option.
+.SH EXAMPLES
+.nf
+tegrastats
+tegrastats \-\-interval 500 \-\-logfile stats.txt &
+tegrastats \-\-stop
+.fi
+.SH SEE ALSO
+.BR nvpmodel (8),
+.BR jetson_clocks (1)

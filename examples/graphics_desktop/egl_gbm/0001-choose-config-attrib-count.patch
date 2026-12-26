@@ -1,0 +1,17 @@
+egl-gbm 1.1.0: eGbmChooseConfigHook sized newAttribs from nAttribs on the second
+assignment, discarding the +2 slot reserved for the added EGL_SURFACE_TYPE pair; a
+list without EGL_SURFACE_TYPE then writes 2 EGLints (8 bytes) past the malloc.
+Same change as upstream egl-gbm 1.1.1 (only this hunk; the 1.1.1 backend-name check is not taken).
+SPDX-License-Identifier: MIT (egl-gbm)
+
+--- a/src/gbm-display.c
++++ b/src/gbm-display.c
+@@ -474,7 +474,7 @@
+      * EGL_NATIVE_VISUAL_ID attrib if present
+      */
+     nNewAttribs = (surfType ? nAttribs : nAttribs + 2);
+-    nNewAttribs = (nativeVisualID ? nAttribs - 2 : nAttribs);
++    nNewAttribs = (nativeVisualID ? nNewAttribs - 2 : nNewAttribs);
+ 
+     newAttribs = malloc((nNewAttribs + 1) * sizeof(*newAttribs));
+ 

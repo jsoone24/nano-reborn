@@ -1,0 +1,19 @@
+--- a/drivers/spi/spidev.c
++++ b/drivers/spi/spidev.c
+@@ -695,6 +695,7 @@
+ 	{ .name = /* lwn */ "bk4-spi" },
+ 	{ .name = /* menlo */ "m53cpld" },
+ 	{ .name = /* micron */ "spi-authenta" },
++	{ .name = /* nvidia */ "tegra-spidev" },
+ 	{ .name = /* rohm */ "bh2228fv" },
+ 	{ .name = /* rohm */ "dh2228fv" },
+ 	{ .name = /* semtech */ "sx1301" },
+@@ -729,6 +730,8 @@
+ 	{ .compatible = "lwn,bk4-spi", .data = &spidev_of_check },
+ 	{ .compatible = "menlo,m53cpld", .data = &spidev_of_check },
+ 	{ .compatible = "micron,spi-authenta", .data = &spidev_of_check },
++	/* Jetson Nano 40-pin header SPI1/SPI2 user chip selects, as L4T R32 */
++	{ .compatible = "nvidia,tegra-spidev", .data = &spidev_of_check },
+ 	{ .compatible = "rohm,bh2228fv", .data = &spidev_of_check },
+ 	{ .compatible = "rohm,dh2228fv", .data = &spidev_of_check },
+ 	{ .compatible = "semtech,sx1301", .data = &spidev_of_check },

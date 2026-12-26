@@ -1,0 +1,43 @@
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -313,6 +313,21 @@
+  mutex_unlock(&dev->clients_lock);
+ }
+ 
++/* Close admission before synchronizing misc open, then join all original
++ * client/exporter/handle returns. Keep dev and suppliers alive throughout;
++ * this retires misc consumers, not debugfs/pools/heaps/global providers.
++ */
++void nvmap_misc_close_and_drain(struct nvmap_device *dev)
++{
++	mutex_lock(&dev->clients_lock);
++	dev->clients_closing = true;
++	mutex_unlock(&dev->clients_lock);
++
++	/* misc core holds misc_mtx through fops->open; deregister joins it. */
++	misc_deregister(&dev->dev_user);
++	nvmap_handles_close_and_drain(dev);
++}
++
+ struct nvmap_client *__nvmap_create_client(struct nvmap_device *dev,
+ 					   const char *name)
+ {
+@@ -1538,7 +1553,7 @@
+ 	struct nvmap_handle *h;
+ 	int i;
+ 
+-	misc_deregister(&dev->dev_user);
++	nvmap_misc_close_and_drain(dev);
+ 
+ 	while ((n = rb_first(&dev->handles))) {
+ 		h = rb_entry(n, struct nvmap_handle, node);
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -517,6 +517,7 @@
+ int nvmap_handle_owner_acquire(struct nvmap_device *dev);
+ void nvmap_handle_owner_returned(struct nvmap_device *dev);
+ void nvmap_handles_close_and_drain(struct nvmap_device *dev);
++void nvmap_misc_close_and_drain(struct nvmap_device *dev);
+ 
+ int nvmap_dmabuf_stash_init(void);
+ 

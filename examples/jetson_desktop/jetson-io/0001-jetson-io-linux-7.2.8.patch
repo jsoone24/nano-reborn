@@ -1,0 +1,110 @@
+# Nano Reborn: Jetson-IO (L4T R32.7.6, MIT license) on Linux 7.2.8 upstream Tegra drivers.
+# - board.py: /boot on the root file system (no APP partlabel); DTB = FDT of the DEFAULT extlinux entry
+#   (per-kernel /boot/nano-reborn/<label>/ directories); once JetsonIO is DEFAULT, the entry that the first-run
+#   backup names as DEFAULT, with its FDT line of today (oc1-select may have changed it).
+# - pmx.py: upstream pinctrl debugfs formats ("\tfunction=<f>" and "function <n>: <f>, groups = [...]").
+
+diff -ru a/Jetson/board.py b/Jetson/board.py
+--- a/Jetson/board.py
++++ b/Jetson/board.py
+@@ -117,6 +117,49 @@
+     return dtbs[0]
+ 
+ 
++def _board_read_fdts(conf):
++    # Nano Reborn: (DEFAULT label, {label: FDT}) of an extlinux.conf.
++    fio.is_readable(conf)
++    default = None
++    current = None
++    fdts = {}
++    with open(conf, 'r') as f:
++        for line in f:
++            words = line.strip().split(None, 1)
++            if len(words) < 2:
++                continue
++            key = words[0].upper()
++            if key == 'DEFAULT' and default is None:
++                default = words[1].strip()
++            elif key == 'LABEL':
++                current = words[1].strip()
++            elif key == 'FDT' and current is not None:
++                fdts[current] = words[1].strip()
++    return default, fdts
++
++
++def _board_get_default_fdt(extlinux, compat, model):
++    # Nano Reborn: FDT of the DEFAULT entry of extlinux.conf.  Once
++    # Jetson-IO has run, the DEFAULT entry is its own 'JetsonIO' entry with
++    # the merged DTB, so the saved copy of the original extlinux.conf (made
++    # by extlinux.add_entry on the first run) names the entry instead.  The
++    # FDT line of that entry comes from the file in use: oc1-select may have
++    # changed it since then (over-current alarm 1 of later modules).
++    default, fdts = _board_read_fdts(extlinux)
++    backup = extlinux + '.jetson-io-backup'
++    if os.path.exists(backup):
++        default, saved = _board_read_fdts(backup)
++        fdts = dict(saved, **fdts)
++    if default is None or default not in fdts:
++        raise RuntimeError("No FDT for the DEFAULT entry in %s!" % extlinux)
++    dtb = fdts[default]
++    if not os.path.isabs(dtb):
++        dtb = os.path.join('/boot', dtb)
++    if compat != dtc.get_compatible(dtb) or model != dtc.get_model(dtb):
++        raise RuntimeError("DTB %s does not match the running system!" % dtb)
++    return dtb
++
++
+ def _board_partition_exists(partlabel):
+     numparts = 0
+     partlabels = syscall.call_out('lsblk -n -r -o partlabel')
+@@ -209,6 +252,10 @@
+             if mountpoint != '/':
+                 self.bootdir = mountpoint
+             dtbdir = os.path.join(self.bootdir, 'dtb')
++        elif os.path.exists(os.path.join(self.bootdir, 'extlinux/extlinux.conf')):
++            # Nano Reborn: the root file system carries /boot (its
++            # partition is not labelled APP); nothing to mount.
++            dtbdir = None
+         else:
+             self.appdir = _board_partition_mount('APP')
+             dtbdir = os.path.join(self.appdir, 'boot/dtb')
+@@ -219,7 +266,14 @@
+         # Import platform specific data
+         self.compat = dt.read_prop('compatible')
+         self.model = dt.read_prop('model')
+-        self.dtb = _board_get_dtb(self.compat, self.model, dtbdir)
++        if dtbdir is not None and glob.glob(os.path.join(dtbdir, '*.dtb')):
++            self.dtb = _board_get_dtb(self.compat, self.model, dtbdir)
++        else:
++            # Nano Reborn: the kernel DTBs live in per-kernel
++            # directories (/boot/nano-reborn/<label>/); use the FDT of the
++            # DEFAULT boot entry from before the first Jetson-IO change.
++            self.dtb = _board_get_default_fdt(self.extlinux, self.compat,
++                                              self.model)
+         dtbos = dtc.find_compatible_dtbo_files(self.compat.split(),
+                                                self.bootdir)
+         # Import pinmux
+diff -ru a/Jetson/pmx.py b/Jetson/pmx.py
+--- a/Jetson/pmx.py
++++ b/Jetson/pmx.py
+@@ -62,7 +62,8 @@
+         if res:
+             input_en = res.groups()[0]
+ 
+-        res = re.match(r'\tfunc=([0-z]*)', pinconf)
++        # R32 4.9: '\tfunc=<f>'; upstream Linux: '\tfunction=<f>'
++        res = re.match(r'\tfunc(?:tion)?=([0-z]*)', pinconf)
+         if res:
+             function = res.groups()[0]
+ 
+@@ -92,7 +93,9 @@
+             if pin not in line:
+                 continue
+ 
+-            res = re.match(r'function: ([0-z]*), .*', line)
++            # R32 4.9: 'function: <f>, groups = [...]'; upstream Linux:
++            # 'function <n>: <f>, groups = [...]'
++            res = re.match(r'function(?: [0-9]+)?: ([0-z]*), .*', line)
+             if res is None:
+                 raise RuntimeError("Function for pin %s not found!" % pin)
+ 

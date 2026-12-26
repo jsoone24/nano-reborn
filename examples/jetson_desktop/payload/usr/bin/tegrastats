@@ -1,0 +1,360 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+#
+# This is an independent program. It is not an NVIDIA product and NVIDIA does
+# not endorse or support it.
+"""Print memory, load, clock, temperature and power values, one line per sample.
+
+The options and the fields follow "tegrastats Utility" in the NVIDIA Jetson
+Linux Developer Guide (R32.7.6; the form "NAME @Y" for a clock without a known
+load is in the R36.4.4 edition). The values come from files that every user
+can read:
+
+  RAM, SWAP, lfb  /proc/meminfo and /proc/buddyinfo
+  CPU             /proc/stat and cpufreq
+  EMC_FREQ        /sys/kernel/actmon_avg_activity/mc_all (kHz) and the devfreq
+                  device of the activity monitor (Hz)
+  GR3D_FREQ       the devfreq device and the load file of the GPU driver
+  NAME@..C        /sys/class/thermal
+  rails           the ina3221 driver in /sys/class/hwmon
+  load of the VIC the file "load" of its device (0 to 1000)
+
+IRAM, VIC_FREQ, APE, NVENC and NVDEC are in debugfs, which is open to root
+only. The service jnr-clock-rates reads them and hands them out on a socket.
+A field without a source is left out.
+"""
+
+import argparse
+import glob
+import json
+import os
+import signal
+import socket
+import sys
+import time
+
+ROOT = ""           # --sysroot, for tests
+VERBOSE = False
+RATES_SOCKET = "/run/nano-reborn/clock-rates.sock"
+GPU = "57000000.gpu"
+
+
+def read(path):
+    try:
+        with open(ROOT + path, encoding="utf-8", errors="replace") as stream:
+            return stream.read().strip()
+    except OSError as error:
+        if VERBOSE:
+            print("tegrastats: cannot read %s: %s" % (path, error.strerror),
+                  file=sys.stderr)
+        return ""
+
+
+def read_number(path):
+    try:
+        return int(read(path))
+    except ValueError:
+        return None
+
+
+def find(pattern):
+    """Paths that match, without the test root, in the order of their numbers."""
+    paths = glob.glob(glob.escape(ROOT) + pattern)
+    return sorted((path[len(ROOT):] for path in paths),
+                  key=lambda path: (len(path), path))
+
+
+class Rates:
+    """The connection to the service for the values that only root can read."""
+
+    def __init__(self):
+        self.link = None
+        self.connect()
+
+    def connect(self):
+        self.answer, self.asked = b"", False
+        self.link = socket.socket(socket.AF_UNIX)
+        self.link.settimeout(2)
+        try:
+            self.link.connect(ROOT + RATES_SOCKET)
+        except OSError as error:
+            self.close(error)
+
+    def close(self, reason):
+        if VERBOSE:
+            print("tegrastats: %s: %s" % (RATES_SOCKET, reason),
+                  file=sys.stderr)
+        self.link.close()
+        self.link = None
+
+    def sample(self):
+        """One byte asks for a sample; the answer is one line of JSON."""
+        if not self.link:
+            self.connect()      # the service may have come back
+        if not self.link:
+            return {}
+        try:
+            if not self.asked:
+                self.link.sendall(b"\n")
+                self.asked = True
+            while not self.answer.endswith(b"\n"):
+                part = self.link.recv(4096)
+                if not part:
+                    raise OSError("the service closed the connection")
+                self.answer += part
+            answer, self.answer, self.asked = self.answer, b"", False
+            return json.loads(answer)
+        except TimeoutError:    # it still starts; the next line has the answer
+            return {}
+        except (OSError, ValueError) as error:
+            self.close(error)
+            return {}
+
+
+def memory():
+    info = {}
+    for line in read("/proc/meminfo").splitlines():
+        name, value = line.split(":", 1)
+        info[name] = int(value.split()[0])
+    total, swap = info.get("MemTotal", 0), info.get("SwapTotal", 0)
+    return "RAM %d/%dMB%s SWAP %d/%dMB (cached %dMB)" % (
+        (total - info.get("MemAvailable", 0)) // 1024, total // 1024,
+        largest_free_block(), (swap - info.get("SwapFree", 0)) // 1024,
+        swap // 1024, info.get("SwapCached", 0) // 1024)
+
+
+def largest_free_block():
+    """The largest size with free blocks in any zone, and how many there are."""
+    counts = {}
+    for line in read("/proc/buddyinfo").splitlines():
+        # Node 0, zone   Normal   <free blocks of 1, 2, 4 ... pages>
+        for order, count in enumerate(line.split()[4:]):
+            counts[order] = counts.get(order, 0) + int(count)
+    used = [order for order, count in counts.items() if count]
+    if not used:
+        return ""
+    size = (os.sysconf("SC_PAGE_SIZE") << max(used)) // 1024
+    text = "%dMB" % (size // 1024) if size >= 1024 else "%dkB" % size
+    return " (lfb %dx%s)" % (counts[max(used)], text)
+
+
+def cpu_times():
+    """{core: (all ticks, idle ticks)}"""
+    times = {}
+    for line in read("/proc/stat").splitlines():
+        name, *ticks = line.split()
+        if name.startswith("cpu") and name != "cpu":
+            ticks = [int(tick) for tick in ticks[:8]]   # guest is in user
+            times[int(name[3:])] = (sum(ticks), sum(ticks[3:5]))
+    return times
+
+
+def cpus(before, now):
+    cores = []
+    for path in find("/sys/devices/system/cpu/cpu[0-9]*"):
+        core = int(path.rsplit("cpu", 1)[1])
+        if core not in now:     # /proc/stat lists the cores that are on
+            cores.append("off")
+            continue
+        old = before.get(core, (0, 0))
+        ticks = now[core][0] - old[0]
+        busy = max(ticks - (now[core][1] - old[1]), 0)
+        rate = read_number(path + "/cpufreq/scaling_cur_freq")
+        cores.append("%d%%%s" % (
+            min(100 * busy // ticks, 100) if ticks > 0 else 0,
+            "" if rate is None else "@%d" % (rate // 1000)))
+    return "CPU [%s]" % ",".join(cores)
+
+
+def engine(name, load, rate):
+    """'NAME X%@Y', or 'NAME @Y' when the load is not known; rate in Hz."""
+    return "%s %s@%d" % (name, "" if load is None else "%d%%" % load,
+                         rate // 1000000)
+
+
+def memory_clock(rates):
+    """Load and rate of the memory controller (EMC).
+
+    mc_all is the average activity in kHz of the EMC clock, so its share of the
+    present rate is the bandwidth in use. A kernel that has the file also
+    reports the true EMC rate in the devfreq device of the activity monitor.
+    """
+    activity = read_number("/sys/kernel/actmon_avg_activity/mc_all")
+    if activity is not None:
+        for path in find("/sys/class/devfreq/*.actmon/cur_freq"):
+            rate = read_number(path)
+            if rate:
+                return [engine("EMC_FREQ",
+                               min(100, activity * 100000 // rate), rate)]
+    if "emc" in rates:
+        return [engine("EMC_FREQ", None, rates["emc"][0])]
+    return []
+
+
+def gpu():
+    rate = read_number("/sys/class/devfreq/%s/cur_freq" % GPU)
+    if rate is None:
+        return []
+    load = read_number("/sys/devices/platform/%s/load" % GPU)   # 0 to 1000
+    return [engine("GR3D_FREQ", None if load is None else load // 10, rate)]
+
+
+def wait(interval, load):
+    """Sleep for INTERVAL ms. The average of the file LOAD in percent, or None.
+
+    The file covers a few milliseconds only, so it is read several times."""
+    values = []
+    parts = min(10, max(1, interval // 50)) if load else 1
+    for _ in range(parts):
+        time.sleep(interval / 1000 / parts)
+        value = read_number(load[0]) if load else None
+        if value is not None:
+            values.append(value)
+    return sum(values) / len(values) / 10 if values else None
+
+
+def engines(rates, load):
+    fields = []
+    if "vic03" in rates:
+        rate, running = rates["vic03"]
+        # An engine without a clock does nothing. A kernel without patch 0207
+        # has no load for a running one.
+        fields.append(engine("VIC_FREQ", load if running else 0, rate))
+    if "ape" in rates:
+        fields.append("APE %d" % (rates["ape"][0] // 1000000))
+    for name in ("nvenc", "nvdec"):
+        # The guide: "Shown only when the hardware ... engine is used".
+        if rates.get(name, (0, 0))[1]:
+            fields.append("%s %d" % (name.upper(), rates[name][0] // 1000000))
+    return fields
+
+
+def temperatures():
+    names = {"PLLX": "PLL", "PMIC-DIE": "PMIC"}     # as in the guide
+    fields = []
+    for zone in find("/sys/class/thermal/thermal_zone[0-9]*"):
+        name = read(zone + "/type").upper()
+        name = name[:-len("-THERMAL")] if name.endswith("-THERMAL") else name
+        value = read_number(zone + "/temp")
+        if name and value is not None:
+            fields.append("%s@%gC" % (names.get(name, name),
+                                      round(value / 1000, 2)))
+    return fields
+
+
+def rails(sums):
+    """Present and average power of each rail in mW."""
+    fields = []
+    for monitor in find("/sys/class/hwmon/hwmon[0-9]*"):
+        if read(monitor + "/name") != "ina3221":
+            continue
+        for channel in (1, 2, 3):
+            name = read("%s/in%d_label" % (monitor, channel))
+            volt = read_number("%s/in%d_input" % (monitor, channel))
+            ampere = read_number("%s/curr%d_input" % (monitor, channel))
+            if not name or volt is None or ampere is None:
+                continue
+            power = volt * ampere // 1000
+            total, count = sums.get(name, (0, 0))
+            sums[name] = total, count = total + power, count + 1
+            fields.append("%s %d/%d" % (name, power, total // count))
+    return fields
+
+
+def iram(rates):
+    if "iram" not in rates:
+        return []
+    return ["IRAM %d/%dkB(lfb %dkB)" % tuple(rates["iram"])]
+
+
+def run(interval, count, output):
+    service, sums, before, lines = Rates(), {}, cpu_times(), 0
+    vic = find("/sys/bus/platform/devices/*.vic/load")
+    while not count or lines < count:
+        load = wait(interval, vic)
+        rates, now = service.sample(), cpu_times()
+        fields = [memory()] + iram(rates) + [cpus(before, now)] + \
+            memory_clock(rates) + gpu() + engines(rates, load) + temperatures() + \
+            rails(sums)
+        print(" ".join(fields), file=output, flush=True)
+        before, lines = now, lines + 1
+
+
+def stop():
+    """End the other running instances; exit status 1 if one cannot be ended."""
+    failed = 0
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            process = os.pidfd_open(int(entry))
+        except OSError:
+            continue
+        try:
+            # The kernel names a process after its script. It is read after
+            # the process is held, so the number cannot have a new owner.
+            with open("/proc/%s/comm" % entry) as stream:
+                if stream.read() == "tegrastats\n":
+                    signal.pidfd_send_signal(process, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            print("tegrastats: process %s belongs to another user; use sudo"
+                  % entry, file=sys.stderr)
+            failed = 1
+        except OSError:
+            pass
+        finally:
+            os.close(process)
+    return failed
+
+
+def milliseconds(text):
+    value = int(text)
+    if value < 1:
+        raise ValueError
+    return value
+
+
+def main():
+    global ROOT, VERBOSE
+    parser = argparse.ArgumentParser(
+        prog="tegrastats", description="Print memory, load, clock, "
+        "temperature and power values. This is not an NVIDIA product.",
+        epilog="Press Ctrl+C to end the program.")
+    parser.add_argument("--interval", type=milliseconds, default=1000,
+                        metavar="MS",
+                        help="time between two lines in ms (default 1000)")
+    parser.add_argument("--logfile", metavar="FILE",
+                        help="add the lines to this file")
+    parser.add_argument("--verbose", action="store_true",
+                        help="also name each value that cannot be read")
+    parser.add_argument("--stop", action="store_true",
+                        help="end all running instances")
+    parser.add_argument("--count", type=int, default=0, metavar="N",
+                        help="end after N lines (default: no end)")
+    parser.add_argument("--sysroot", default="", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    if options.stop:
+        return stop()
+    ROOT = options.sysroot.rstrip("/")
+    VERBOSE = options.verbose
+    try:
+        if options.logfile:
+            with open(options.logfile, "a", encoding="utf-8") as output:
+                run(options.interval, options.count, output)
+        else:
+            run(options.interval, options.count, sys.stdout)
+    except KeyboardInterrupt:
+        pass
+    except BrokenPipeError:     # the reader has gone, as with "| head"
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except OSError as error:
+        print("tegrastats: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

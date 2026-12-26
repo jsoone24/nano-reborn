@@ -1,0 +1,2 @@
+# DP AUX character device (/dev/drm_dp_aux*) for sink DPCD diagnostics.
+CONFIG_DRM_DISPLAY_DP_AUX_CHARDEV=y

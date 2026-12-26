@@ -1,0 +1,35 @@
+--- a/drivers/watchdog/watchdog_dev.c
++++ b/drivers/watchdog/watchdog_dev.c
+@@ -201,6 +201,20 @@ static int watchdog_ping(struct watchdog_device *wdd)
+ 	return __watchdog_ping(wdd);
+ }
+ 
++/*
++ * Once the kernel is restarting, halting or powering off, userspace can no
++ * longer feed the watchdog, and the reboot/poweroff path is expected to finish
++ * well within the timeout. Kernel keepalive pings from here on would only keep
++ * a hung device_shutdown() alive forever: systemd-shutdown closes the device
++ * without the magic character ("watchdog did not stop!"), so the worker kept
++ * pinging and neither the T210 SoC nor the MAX77620 watchdog ever expired.
++ * watchdog.restart_keepalive=1 restores the previous behaviour.
++ */
++static bool restart_keepalive;
++module_param(restart_keepalive, bool, 0644);
++MODULE_PARM_DESC(restart_keepalive,
++	"Keep pinging hardware watchdogs from the kernel during restart/halt/power-off (default false)");
++
+ static bool watchdog_worker_should_ping(struct watchdog_core_data *wd_data)
+ {
+ 	struct watchdog_device *wdd = wd_data->wdd;
+@@ -208,6 +222,11 @@ static bool watchdog_worker_should_ping(struct watchdog_core_data *wd_data)
+ 	if (!wdd)
+ 		return false;
+ 
++	if (!READ_ONCE(restart_keepalive) &&
++	    (system_state == SYSTEM_HALT || system_state == SYSTEM_POWER_OFF ||
++	     system_state == SYSTEM_RESTART))
++		return false;
++
+ 	if (watchdog_active(wdd))
+ 		return true;
+ 

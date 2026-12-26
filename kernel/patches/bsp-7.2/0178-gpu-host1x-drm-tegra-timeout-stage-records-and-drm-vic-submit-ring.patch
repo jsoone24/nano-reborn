@@ -1,0 +1,553 @@
+gpu: host1x, drm/tegra: timeout recovery stage records (host1x.timeout_console, host1x.timeout_ring) and DRM VIC submits in the nvhost-vic submit ring (tegra_drm.vic_submit_ring_drm)
+
+BSP 0178. Attribution only; no recovery behaviour changes.
+
+(a) Recovery stages. A confirmed channel timeout records its stages:
+    begin, snapshot, freeze, reset_begin, reset_end (the job's engine
+    reset: VIC, ISP, VI), cpu_incr or cancel, resume, release; each with
+    its duration.
+    - host1x.timeout_ring (0444): the last 64 stage records, oldest first:
+      "t_ns=.. channel=.. syncpt=.. class=0x.. stage=.. us=..".
+    - host1x.timeout_console (bool 0644, default N). Y: at the start of a
+      recovery one KERN_ERR line through printk_deferred() (the cdma lock
+      is held): "host1x <dev>: timeout recovery begin: channel C syncpt S
+      class 0xK armed N ms (host1x.timeout_console, BSP 0178)". After the
+      recovery, once the cdma lock and the per-engine claim are released,
+      one KERN_ERR line per stage of 300 ms or more: "timeout recovery
+      stage: channel C syncpt S stage NAME N ms (BSP 0178)", and "stage
+      total" when the whole recovery took 300 ms or more. Shorter stages
+      are in the ring only.
+    The stage log is per channel (struct host1x_cdma) and written by that
+    channel's timeout work only.
+    kernel/printk: _printk_deferred() is exported (GPL) for the host1x module.
+(b) DRM UAPI v2 VIC submits. tegra_drm.vic_submit_ring_drm (bool 0644,
+    default N): a DRM VIC job is recorded in the nvhost-vic submit ring of
+    BSP 0165 after host1x_job_submit() (new client op job_submitted;
+    host1x_channel_id()). The 0165 timeout report prints such a record with
+    " drm ch N" appended to the tail field; nvhost records are unchanged.
+
+Defaults: no new console output, no change of the 0165 report; the ring is
+filled by every recovery.
+
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -87,6 +87,8 @@ struct tegra_drm_client_ops {
+ 	int (*can_use_memory_ctx)(struct tegra_drm_client *client, bool *supported);
+ 	/* BSP 0172: per-job timeout callbacks of the engine (NULL: none) */
+ 	void (*job_timeout_hooks)(struct tegra_drm_client *client, struct host1x_job *job);
++	/* BSP 0178: after host1x_job_submit() succeeded; the caller holds @job */
++	void (*job_submitted)(struct tegra_drm_client *client, struct host1x_job *job);
+ };
+ 
+ int tegra_drm_submit(struct tegra_drm_context *context,
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -404,6 +404,8 @@ struct nvhost_submit_rec {
+ 	u32 extra;			/* further syncpoints of the job */
+ 	bool own_channel;		/* not the engine's shared channel (0157) */
+ 	u8 tail;			/* BSP 0169 nvhost_vic_tail_wait mode; 0: none */
++	bool drm;			/* BSP 0178: a DRM UAPI v2 job (vic_submit_ring_drm) */
++	u16 channel;			/* BSP 0178: host1x channel id */
+ 	pid_t tgid;
+ 	char comm[TASK_COMM_LEN];
+ };
+@@ -950,7 +952,7 @@ static void nvhost_bo_table_put(struct nvhost_bo_table *t)
+ 
+ /* ---- submit ---------------------------------------------------------------- */
+ 
+-static void nvhost_record_submit(struct nvhost_chan_dev *dev, struct host1x_job *job)
++static void nvhost_record_submit_one(struct nvhost_chan_dev *dev, struct host1x_job *job, bool drm)
+ {
+ 	struct nvhost_submit_rec *r;
+ 	unsigned long flags;
+@@ -963,6 +965,8 @@ static void nvhost_record_submit(struct nvhost_chan_dev *dev, struct host1x_job
+ 	r->extra = job->num_extra_syncpts;
+ 	r->own_channel = job->channel != dev->channel;
+ 	r->tail = !job->tail_wait ? 0 : job->tail_work_done ? 1 : 2;
++	r->drm = drm;
++	r->channel = job->channel ? host1x_channel_id(job->channel) : 0xffff;
+ 	r->tgid = task_tgid_nr(current);
+ 	get_task_comm(r->comm, current);
+ 	dev->recent_next = (dev->recent_next + 1) % NVHOST_RECENT_SUBMITS;
+@@ -971,6 +975,24 @@ static void nvhost_record_submit(struct nvhost_chan_dev *dev, struct host1x_job
+ 	spin_unlock_irqrestore(&dev->recent_lock, flags);
+ }
+ 
++static void nvhost_record_submit(struct nvhost_chan_dev *dev, struct host1x_job *job)
++{
++	nvhost_record_submit_one(dev, job, false);
++}
++
++/*
++ * BSP 0178: a DRM UAPI v2 job of the engine (vic.c, tegra_drm.
++ * vic_submit_ring_drm), after host1x_job_submit(); the caller holds a job
++ * reference. Printed with " drm ch N" by the 0165 timeout report.
++ */
++void tegra_nvhost_channel_record_drm_submit(struct nvhost_chan_dev *dev, struct host1x_job *job)
++{
++	if (IS_ERR_OR_NULL(dev) || !READ_ONCE(nvhost_submit_ring))
++		return;
++	nvhost_record_submit_one(dev, job, true);
++}
++EXPORT_SYMBOL_GPL(tegra_nvhost_channel_record_drm_submit);
++
+ /*
+  * BSP 0165: called from an engine's channel timeout callback (host1x cdma
+  * timeout work, before the CPU increments). Prints the recorded submits,
+@@ -1003,12 +1025,18 @@ void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev)
+ 		struct host1x_syncpt *sp = host1x_syncpt_get_by_id_noref(host1x, recs[i].syncpt);
+ 		u32 val = sp ? host1x_syncpt_read(sp) : 0;
+ 
+-		/* BSP 0169: " tail N" only for a tail-wait submit (the previous format
+-otherwise) */
+-		char tail[8] = "";
++		/*
++		 * BSP 0169: " tail N" only for a tail-wait submit (the previous
++		 * format otherwise); BSP 0178: " drm ch N" only for a DRM UAPI
++		 * v2 job.
++		 */
++		char tail[32] = "";
++		int tl = 0;
+ 
+ 		if (recs[i].tail)
+-			snprintf(tail, sizeof(tail), " tail %u", recs[i].tail);
++			tl += scnprintf(tail + tl, sizeof(tail) - tl, " tail %u", recs[i].tail);
++		if (recs[i].drm)
++			scnprintf(tail + tl, sizeof(tail) - tl, " drm ch %u", recs[i].channel);
+ 		dev_warn(dev->client->dev,
+ 			 "nvhost: submit t_ns=%llu age_ms=%llu %s channel syncpt %u end %u now %u %s extra %u%s by %d/%s\n",
+ 			 recs[i].t_ns, div_u64(now - recs[i].t_ns, NSEC_PER_MSEC),
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -67,6 +67,7 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev);
+ bool tegra_nvhost_trace(void);
+ void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev);
++void tegra_nvhost_channel_record_drm_submit(struct nvhost_chan_dev *dev, struct host1x_job *job);
+ unsigned long tegra_nvhost_channel_emc_rate(struct nvhost_chan_dev *dev);
+ #else
+ static inline struct nvhost_chan_dev *
+@@ -83,6 +84,8 @@ tegra_nvhost_channel_register_ext(const struct tegra_nvhost_chan_desc *desc)
+ static inline void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev) {}
+ static inline bool tegra_nvhost_trace(void) { return false; }
+ static inline void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev) {}
++static inline void tegra_nvhost_channel_record_drm_submit(struct nvhost_chan_dev *dev,
++							  struct host1x_job *job) {}
+ static inline unsigned long tegra_nvhost_channel_emc_rate(struct nvhost_chan_dev *dev) { return 0; }
+ #endif
+ 
+--- a/drivers/gpu/drm/tegra/submit.c
++++ b/drivers/gpu/drm/tegra/submit.c
+@@ -665,6 +665,10 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
+ 		goto unpin_job;
+ 	}
+ 
++	/* BSP 0178: e.g. the VIC submit record (tegra_drm.vic_submit_ring_drm) */
++	if (context->client->ops->job_submitted)
++		context->client->ops->job_submitted(context->client, job);
++
+ 	/* Return postfences to userspace and add fences to DMA reservations. */
+ 	args->syncpt.value = job->syncpt_end;
+ 
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -956,6 +956,26 @@ static void vic_job_timeout_hooks(struct tegra_drm_client *client, struct host1x
+ 	job->fast_owed = tegra_vic_fast_owed(job->fast_timeout_ms);	/* BSP 0176 */
+ }
+ 
++/*
++ * BSP 0178: tegra_drm.vic_submit_ring_drm (0644, default N): DRM UAPI v2 VIC
++ * jobs (the R36 island:src stream) also go to the nvhost-vic submit ring of
++ * BSP 0165 (time, syncpoint, end value, submitter, channel), so a VIC
++ * timeout report shows the DRM jobs around the stalled one (near-follower
++ * timing). Needs /dev/nvhost-vic and tegra_drm.nvhost_submit_ring=Y.
++ */
++static bool vic_submit_ring_drm;
++module_param(vic_submit_ring_drm, bool, 0644);
++MODULE_PARM_DESC(vic_submit_ring_drm,
++		 "Record DRM UAPI v2 VIC submits in the nvhost-vic submit ring (BSP 0178, default N)");
++
++static void vic_job_submitted(struct tegra_drm_client *client, struct host1x_job *job)
++{
++	struct vic *vic = to_vic(client);
++
++	if (READ_ONCE(vic_submit_ring_drm) && vic->nvhost)
++		tegra_nvhost_channel_record_drm_submit(vic->nvhost, job);
++}
++
+ static const struct tegra_drm_client_ops vic_ops = {
+ 	.open_channel = vic_open_channel,
+ 	.close_channel = vic_close_channel,
+@@ -963,6 +983,7 @@ static const struct tegra_drm_client_ops vic_ops = {
+ 	.get_streamid_offset = tegra_drm_get_streamid_offset_thi,
+ 	.can_use_memory_ctx = vic_can_use_memory_ctx,
+ 	.job_timeout_hooks = vic_job_timeout_hooks,
++	.job_submitted = vic_job_submitted,
+ };
+ 
+ #define NVIDIA_TEGRA_124_VIC_FIRMWARE "nvidia/tegra124/vic03_ucode.bin"
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -13,7 +13,10 @@
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
+ #include <linux/kfifo.h>
++#include <linux/printk.h>
+ #include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/timekeeping.h>
+ #include <trace/events/host1x.h>
+ 
+ #include "cdma.h"
+@@ -484,6 +487,172 @@ static const struct kernel_param_ops host1x_fast_stats_ops = {
+ module_param_cb(timeout_fast_stats, &host1x_fast_stats_ops, NULL, 0444);
+ MODULE_PARM_DESC(timeout_fast_stats, "Fast timeout check outcome counters (BSP 0176)");
+ 
++/*
++ * BSP 0178: host1x.timeout_console (default N): one KERN_ERR line at the
++ * start of each timeout recovery (printk_deferred(), under the cdma lock),
++ * and after the recovery, once the cdma lock and the engine claim are
++ * released, one line per stage that took HOST1X_TSTAGE_CONSOLE_MS or more
++ * (and the total, if that did). Every stage goes to host1x.timeout_ring
++ * (read-only, the last HOST1X_TRING_N records), console or not. So the
++ * console shows which recovery stage a silent hang started in, with no
++ * console output for the many short recoveries.
++ */
++static bool host1x_timeout_console;
++module_param_named(timeout_console, host1x_timeout_console, bool, 0644);
++MODULE_PARM_DESC(timeout_console,
++		 "Timeout recovery stages on the console: begin, and stages >= 300 ms (BSP 0178, default N)");
++
++static const char * const host1x_tstage_names[HOST1X_TSTAGE_N] = {
++	[HOST1X_TSTAGE_BEGIN] = "begin",
++	[HOST1X_TSTAGE_SNAPSHOT] = "snapshot",
++	[HOST1X_TSTAGE_FREEZE] = "freeze",
++	[HOST1X_TSTAGE_RESET_BEGIN] = "reset_begin",
++	[HOST1X_TSTAGE_RESET_END] = "reset_end",
++	[HOST1X_TSTAGE_CPU_INCR] = "cpu_incr",
++	[HOST1X_TSTAGE_CANCEL] = "cancel",
++	[HOST1X_TSTAGE_CAMERA] = "camera",
++	[HOST1X_TSTAGE_RESUME] = "resume",
++	[HOST1X_TSTAGE_RELEASE] = "release",
++};
++
++#define HOST1X_TRING_N	64
++
++struct host1x_trec {
++	u64 t_ns;			/* CLOCK_BOOTTIME at the end of the stage */
++	u32 dur_us;
++	u16 channel;
++	u16 syncpt;
++	u16 class;
++	u8 stage;
++};
++
++static DEFINE_SPINLOCK(host1x_tring_lock);
++static struct host1x_trec host1x_tring[HOST1X_TRING_N];
++static unsigned int host1x_tring_next, host1x_tring_count;
++
++static void host1x_tring_add(struct host1x_cdma *cdma, u8 stage, u32 dur_us)
++{
++	struct host1x_trec *r;
++	unsigned long flags;
++
++	spin_lock_irqsave(&host1x_tring_lock, flags);
++	r = &host1x_tring[host1x_tring_next];
++	r->t_ns = ktime_get_boottime_ns();
++	r->dur_us = dur_us;
++	r->channel = cdma_to_channel(cdma)->id;
++	r->syncpt = cdma->tstage.syncpt;
++	r->class = cdma->tstage.class;
++	r->stage = stage;
++	host1x_tring_next = (host1x_tring_next + 1) % HOST1X_TRING_N;
++	if (host1x_tring_count < HOST1X_TRING_N)
++		host1x_tring_count++;
++	spin_unlock_irqrestore(&host1x_tring_lock, flags);
++}
++
++static int host1x_tring_get(char *buf, const struct kernel_param *kp)
++{
++	struct host1x_trec *recs;
++	unsigned int n, first, i;
++	unsigned long flags;
++	int len = 0;
++
++	recs = kmalloc_array(HOST1X_TRING_N, sizeof(*recs), GFP_KERNEL);
++	if (!recs)
++		return -ENOMEM;
++	spin_lock_irqsave(&host1x_tring_lock, flags);
++	n = host1x_tring_count;
++	first = (host1x_tring_next + HOST1X_TRING_N - n) % HOST1X_TRING_N;
++	for (i = 0; i < n; i++)
++		recs[i] = host1x_tring[(first + i) % HOST1X_TRING_N];
++	spin_unlock_irqrestore(&host1x_tring_lock, flags);
++	for (i = 0; i < n && len < PAGE_SIZE - 80; i++)
++		len += scnprintf(buf + len, PAGE_SIZE - len,
++				 "t_ns=%llu channel=%u syncpt=%u class=%#x stage=%s us=%u\n",
++				 recs[i].t_ns, recs[i].channel, recs[i].syncpt, recs[i].class,
++				 recs[i].stage < HOST1X_TSTAGE_N ? host1x_tstage_names[recs[i].stage] : "?",
++				 recs[i].dur_us);
++	kfree(recs);
++	return len;
++}
++
++static const struct kernel_param_ops host1x_tring_ops = {
++	.get = host1x_tring_get,
++};
++module_param_cb(timeout_ring, &host1x_tring_ops, NULL, 0444);
++MODULE_PARM_DESC(timeout_ring, "The last timeout recovery stages, oldest first (BSP 0178)");
++
++static u32 host1x_tstage_us(ktime_t from, ktime_t to)
++{
++	s64 us = ktime_us_delta(to, from);
++
++	return us < 0 ? 0 : us > U32_MAX ? U32_MAX : us;
++}
++
++/* BSP 0178: a confirmed timeout's recovery starts (cdma lock held). */
++void host1x_tstage_begin(struct host1x_cdma *cdma, u32 syncpt, u32 class, ktime_t entry,
++			 s64 armed_ms)
++{
++	struct host1x_tstage_log *l = &cdma->tstage;
++	struct host1x *host1x = cdma_to_host1x(cdma);
++
++	l->active = true;
++	l->n = 0;
++	l->syncpt = syncpt;
++	l->class = class;
++	l->t0 = entry;
++	l->last = entry;
++	if (READ_ONCE(host1x_timeout_console))
++		printk_deferred(KERN_ERR "host1x %s: timeout recovery begin: channel %u syncpt %u class %#x armed %lld ms (host1x.timeout_console, BSP 0178)\n",
++				dev_name(host1x->dev), cdma_to_channel(cdma)->id, syncpt, class,
++				armed_ms);
++	host1x_tstage_mark(cdma, HOST1X_TSTAGE_BEGIN);
++}
++
++void host1x_tstage_mark(struct host1x_cdma *cdma, enum host1x_tstage stage)
++{
++	struct host1x_tstage_log *l = &cdma->tstage;
++	ktime_t now = ktime_get();
++	u32 us;
++
++	if (!l->active)
++		return;
++	us = host1x_tstage_us(l->last, now);
++	l->last = now;
++	if (l->n < HOST1X_TSTAGE_LOG_MAX) {
++		l->stage[l->n] = stage;
++		l->dur_us[l->n] = us;
++		l->n++;
++	}
++	host1x_tring_add(cdma, stage, us);
++}
++
++/* BSP 0178: after the cdma lock and the engine claim are released. */
++void host1x_tstage_report(struct host1x_cdma *cdma)
++{
++	struct host1x_tstage_log *l = &cdma->tstage;
++	struct host1x *host1x = cdma_to_host1x(cdma);
++	unsigned int i, ch = cdma_to_channel(cdma)->id;
++	u32 total;
++
++	if (!l->active)
++		return;
++	host1x_tstage_mark(cdma, HOST1X_TSTAGE_RELEASE);
++	l->active = false;
++	if (!READ_ONCE(host1x_timeout_console))
++		return;
++	for (i = 0; i < l->n; i++)
++		if (l->dur_us[i] >= HOST1X_TSTAGE_CONSOLE_MS * USEC_PER_MSEC)
++			dev_err(host1x->dev,
++				"timeout recovery stage: channel %u syncpt %u stage %s %u ms (BSP 0178)\n",
++				ch, l->syncpt, host1x_tstage_names[l->stage[i]],
++				(unsigned int)(l->dur_us[i] / USEC_PER_MSEC));
++	total = host1x_tstage_us(l->t0, l->last);
++	if (total >= HOST1X_TSTAGE_CONSOLE_MS * USEC_PER_MSEC)
++		dev_err(host1x->dev,
++			"timeout recovery stage: channel %u syncpt %u stage total %u ms (BSP 0178)\n",
++			ch, l->syncpt, (unsigned int)(total / USEC_PER_MSEC));
++}
++
+ /* BSP 0170: how far a job's own syncpoint got: 0 none, 1 partly, 2 done. */
+ static int job_progress(struct host1x_job *job, u32 *val)
+ {
+@@ -886,10 +1055,12 @@ syncpt_incr:
+ 		 */
+ 		if (job->engine_reset_ex || job->engine_reset) {
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "pre_reset");
++			host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESET_BEGIN);	/* BSP 0178 */
+ 			if (job->engine_reset_ex)	/* BSP 0171 */
+ 				job->engine_reset_ex(job->engine_reset_data, cdma->timeout_flags);
+ 			else
+ 				job->engine_reset(job->engine_reset_data);
++			host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESET_END);
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "engine_reset");
+ 		}
+ 
+@@ -931,6 +1102,7 @@ syncpt_incr:
+ 		/* BSP 0170: the following jobs, and host1x.timeout_replay */
+ 		if (next_job)
+ 			restart_addr = timeout_replay(cdma, next_job, restart_addr);
++		host1x_tstage_mark(cdma, HOST1X_TSTAGE_CPU_INCR);	/* BSP 0178 */
+ 
+ 		dev_dbg(dev, "%s: finished sync_queue modification\n",
+ 			__func__);
+@@ -944,7 +1116,9 @@ syncpt_incr:
+ 		 */
+ 		if (job->engine_reset_ex) {
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "pre_reset");
++			host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESET_BEGIN);	/* BSP 0178 */
+ 			job->engine_reset_ex(job->engine_reset_data, cdma->timeout_flags);
++			host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESET_END);
+ 			host1x_cdma_owed_sample(cdma, &cdma->owed, "engine_reset");
+ 		}
+ 
+@@ -1005,11 +1179,13 @@ syncpt_incr:
+ 			restart_addr = timeout_replay(cdma, next_job, restart_addr);
+ 
+ 		update_cdma_locked(cdma);
++		host1x_tstage_mark(cdma, HOST1X_TSTAGE_CANCEL);	/* BSP 0178 */
+ 	}
+ 
+ resume:
+ 	/* roll back DMAGET and start up channel again */
+ 	host1x_hw_cdma_resume(host1x, cdma, restart_addr);
++	host1x_tstage_mark(cdma, HOST1X_TSTAGE_RESUME);	/* BSP 0178 */
+ }
+ 
+ static void cdma_update_work(struct work_struct *work)
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -179,6 +179,40 @@ struct host1x_cdma_owed {
+ 	u64 t0_ns;			/* CLOCK_BOOTTIME at the capture */
+ };
+ 
++/*
++ * BSP 0178: the stages of one timeout recovery (host1x.timeout_console,
++ * host1x.timeout_ring). Written by the channel's timeout work only: begin
++ * and the marks under the cdma lock, the report after the lock and the
++ * engine claim are released (the work is never reentered for a channel).
++ */
++enum host1x_tstage {
++	HOST1X_TSTAGE_BEGIN = 0,	/* the work's entry to the confirmed timeout */
++	HOST1X_TSTAGE_SNAPSHOT,		/* siblings stop, dump, owed and engine snapshot */
++	HOST1X_TSTAGE_FREEZE,		/* channel freeze and MLOCK release */
++	HOST1X_TSTAGE_RESET_BEGIN,	/* sync queue scan, up to the engine reset */
++	HOST1X_TSTAGE_RESET_END,	/* the engine reset (VIC, ISP, VI: job->engine_reset*) */
++	HOST1X_TSTAGE_CPU_INCR,		/* CPU increments, replay (syncpoint recovery) */
++	HOST1X_TSTAGE_CANCEL,		/* cancel and NOP of the following jobs (no recovery) */
++	HOST1X_TSTAGE_CAMERA,		/* BSP 0179 camera context cleanup */
++	HOST1X_TSTAGE_RESUME,		/* channel restart */
++	HOST1X_TSTAGE_RELEASE,		/* siblings restart, cdma unlock, engine claim release */
++	HOST1X_TSTAGE_N,
++};
++
++#define HOST1X_TSTAGE_LOG_MAX	12
++/* stages shorter than this go to the ring only (host1x.timeout_console) */
++#define HOST1X_TSTAGE_CONSOLE_MS	300
++
++struct host1x_tstage_log {
++	bool active;
++	unsigned int n;
++	u32 syncpt;
++	u32 class;
++	ktime_t t0, last;
++	u8 stage[HOST1X_TSTAGE_LOG_MAX];
++	u32 dur_us[HOST1X_TSTAGE_LOG_MAX];
++};
++
+ struct host1x_cdma {
+ 	struct mutex lock;		/* controls access to shared state */
+ 	struct completion complete;	/* signalled when event occurs */
+@@ -195,6 +229,7 @@ struct host1x_cdma {
+ 	struct work_struct update_work;
+ 	struct host1x_cdma_owed owed;	/* BSP 0170; under @lock */
+ 	unsigned int timeout_flags;	/* BSP 0171: HOST1X_TIMEOUT_*; under @lock */
++	struct host1x_tstage_log tstage;	/* BSP 0178; the timeout work only */
+ };
+ 
+ /* BSP 0171 (cdma.c): timeout recovery serialization and the engine interface check */
+@@ -230,4 +265,9 @@ void host1x_cdma_owed_sample(struct host1x_cdma *cdma, const struct host1x_cdma_
+ 			     const char *stage);
+ void host1x_cdma_update_sync_queue(struct host1x_cdma *cdma,
+ 				   struct device *dev);
++/* BSP 0178 (cdma.c): recovery stage records */
++void host1x_tstage_begin(struct host1x_cdma *cdma, u32 syncpt, u32 class, ktime_t entry,
++			 s64 armed_ms);
++void host1x_tstage_mark(struct host1x_cdma *cdma, enum host1x_tstage stage);
++void host1x_tstage_report(struct host1x_cdma *cdma);
+ #endif
+--- a/drivers/gpu/host1x/channel.c
++++ b/drivers/gpu/host1x/channel.c
+@@ -53,6 +53,13 @@ struct host1x_channel *host1x_channel_get(struct host1x_channel *channel)
+ }
+ EXPORT_SYMBOL(host1x_channel_get);
+ 
++/* BSP 0178: the channel's index, for submit records of host1x clients */
++unsigned int host1x_channel_id(const struct host1x_channel *channel)
++{
++	return channel->id;
++}
++EXPORT_SYMBOL(host1x_channel_id);
++
+ /**
+  * host1x_channel_get_index() - Attempt to get channel reference by index
+  * @host: Host1x device object
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -671,6 +671,9 @@ take_lock:
+ 		 ktime_ms_delta(entry, cdma->timeout.start_ktime), dump);
+ 
+ 	head = cdma_timeout_head(cdma);
++	/* BSP 0178: the recovery's stage records (host1x.timeout_console) */
++	host1x_tstage_begin(cdma, cdma->timeout.syncpt->id, head ? head->class : 0, entry,
++			    ktime_ms_delta(entry, cdma->timeout.start_ktime));
+ 	if (cdma->timeout.lent)
+ 		dev_warn(host1x->dev,
+ 			 "timeout: channel %u: the head job has no timeout of its own; the timer ran %u ms lent by a queued job (BSP 0171)\n",
+@@ -707,12 +710,14 @@ take_lock:
+ 		}
+ 		host1x_cdma_owed_sample(cdma, &cdma->owed, "snapshot");
+ 	}
++	host1x_tstage_mark(cdma, HOST1X_TSTAGE_SNAPSHOT);	/* BSP 0178 */
+ 
+ 	/* stop HW, resetting channel/module */
+ 	host1x_hw_cdma_freeze(host1x, cdma);
+ 
+ 	/* release any held MLOCK */
+ 	timeout_release_mlock(cdma);
++	host1x_tstage_mark(cdma, HOST1X_TSTAGE_FREEZE);	/* BSP 0178 */
+ 
+ 	host1x_cdma_update_sync_queue(cdma, ch->dev);
+ 	cdma_timeout_restart_siblings(host1x, stopped);
+@@ -748,6 +753,8 @@ static void cdma_timeout_handler(struct work_struct *work)
+ 	cdma_timeout_handle(work, &tail);
+ 	if (tail.serial)
+ 		host1x_timeout_serial_release(engine);
++	/* BSP 0178: the stage lines, with no lock or claim held */
++	host1x_tstage_report(cdma);
+ 
+ 	/*
+ 	 * BSP 0168: the dump's channel references, dropped without any lock
+--- a/include/linux/host1x.h
++++ b/include/linux/host1x.h
+@@ -251,6 +251,7 @@ struct host1x_job;
+ 
+ struct host1x_channel *host1x_channel_request(struct host1x_client *client);
+ struct host1x_channel *host1x_channel_get(struct host1x_channel *channel);
++unsigned int host1x_channel_id(const struct host1x_channel *channel);
+ void host1x_channel_stop(struct host1x_channel *channel);
+ void host1x_channel_put(struct host1x_channel *channel);
+ int host1x_job_submit(struct host1x_job *job);
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -4732,6 +4732,8 @@ int _printk_deferred(const char *fmt, ...)
+ 
+ 	return r;
+ }
++/* BSP 0178: host1x (a module) prints its timeout recovery begin line deferred */
++EXPORT_SYMBOL_GPL(_printk_deferred);
+ 
+ /*
+  * printk rate limiting, lifted from the networking subsystem.

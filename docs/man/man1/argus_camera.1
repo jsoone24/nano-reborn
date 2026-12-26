@@ -1,0 +1,21 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH ARGUS_CAMERA 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+argus_camera \- camera application with a window for all settings
+.SH SYNOPSIS
+.B argus_camera
+.RI [ option ...]
+.SH DESCRIPTION
+This is the camera example of the Jetson Multimedia API (R32.7.6), built for this system. It shows a CSI camera in a window and lets you change exposure, gain, white balance and more. It needs a desktop, a camera that the system knows, and the service
+.BR nvargus\-daemon (8).
+.PP
+All settings are in the window. The start options are described in the source of the example, folder argus/apps/camera of the Jetson Multimedia API.
+.SH ENVIRONMENT
+.TP
+.B JNR_ARGUS_START_LOCK=0
+Do not wait until another camera program has started.
+.SH SEE ALSO
+.BR nvgstcapture\-1.0 (1),
+.BR nvargus\-daemon (8),
+.BR jnr\-argus\-run (1)

@@ -1,0 +1,10 @@
+--- a/drivers/gpu/nvgpu/os/linux/nvlink.c
++++ b/drivers/gpu/nvgpu/os/linux/nvlink.c
+@@ -22,6 +22,7 @@
+ #include <nvgpu/nvlink.h>
+ #include <nvgpu/enabled.h>
+ #include "module.h"
++#include "nvlink.h"
+ 
+ #ifdef CONFIG_TEGRA_NVLINK
+ int nvgpu_nvlink_read_dt_props(struct gk20a *g)

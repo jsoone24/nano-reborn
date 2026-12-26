@@ -1,0 +1,100 @@
+drm/tegra: accept Tegra186-style INCR_SYNCPT words and the sector flag on Tegra210
+
+The host1x generations differ in two places that a command stream can show.
+INCR_SYNCPT has the condition at bit 8 up to Tegra210 (hw_host1x05_uclass.h)
+and at bit 10 from Tegra186 on (hw_host1x06_uclass.h). From Tegra194 on,
+address bit 39 selects the sector layout (drm/tegra: vic,
+SUBMIT_RELOC_SECTOR_LAYOUT); Tegra210 has no such bit. Accept both layouts on
+Tegra210: rewrite a Tegra186-style INCR_SYNCPT word to the Tegra210 layout and
+drop the sector flag. A word that is valid in the Tegra210 layout is not
+changed. tests/test_kernel_host1x_layouts.py repeats the comparison.
+
+--- a/drivers/gpu/drm/tegra/firewall.c
++++ b/drivers/gpu/drm/tegra/firewall.c
+@@ -38,6 +38,21 @@ static bool fw_check_addr_valid(struct tegra_drm_firewall *fw, u32 offset)
+ 	return false;
+ }
+ 
++/*
++ * Register 0 of every class is INCR_SYNCPT. Its condition field starts at bit 8
++ * up to Tegra210 and at bit 10 from Tegra186 on. A command stream that uses the
++ * newer position never increments the syncpoint on Tegra210. The engines behind
++ * this job interface signal with OP_DONE (condition 1), so a word with only the
++ * newer bit set is moved to the Tegra210 position.
++ */
++static u32 fw_narrow_syncpt_incr(struct tegra_drm_firewall *fw, u32 offset, u32 value)
++{
++	if (offset == 0 && fw->submit->narrow_incr && (value & ~0xff) == BIT(10))
++		value ^= BIT(10) | BIT(8);
++
++	return value;
++}
++
+ static int fw_check_reg(struct tegra_drm_firewall *fw, u32 offset)
+ {
+ 	bool is_addr;
+@@ -48,6 +63,9 @@ static int fw_check_reg(struct tegra_drm_firewall *fw, u32 offset)
+ 	if (err)
+ 		return err;
+ 
++	word = fw_narrow_syncpt_incr(fw, offset, word);
++	fw->data[fw->pos - 1] = word;
++
+ 	if (!fw->client->ops->is_addr_reg)
+ 		return 0;
+ 
+@@ -95,8 +113,12 @@ static int fw_check_regs_mask(struct tegra_drm_firewall *fw, u32 offset,
+ 
+ static int fw_check_regs_imm(struct tegra_drm_firewall *fw, u32 offset)
+ {
++	u32 word = fw->data[fw->pos - 1];
++	u32 imm = fw_narrow_syncpt_incr(fw, offset, word & 0xffff);
+ 	bool is_addr;
+ 
++	fw->data[fw->pos - 1] = (word & 0xffff0000) | imm;
++
+ 	if (!fw->client->ops->is_addr_reg)
+ 		return 0;
+ 
+--- a/drivers/gpu/drm/tegra/submit.c
++++ b/drivers/gpu/drm/tegra/submit.c
+@@ -232,7 +232,9 @@ static int submit_write_reloc(struct tegra_drm_context *context, struct gather_b
+ 	u32 written_ptr;
+ 
+ #ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
+-	if (buf->flags & DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT)
++	/* Tegra210 has 34-bit addresses and no sector layout switch in bit 39 */
++	if ((buf->flags & DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT) &&
++	    context->client->version != TEGRA210_ENGINE_VERSION)
+ 		iova |= BIT_ULL(39);
+ #endif
+ 
+@@ -566,6 +568,10 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
+ 		goto put_bo;
+ 	}
+ 
++	/* Engine syncpoint increments are rewritten for this layout (firewall.c). */
++	job_data->syncpt_id = args->syncpt.id;
++	job_data->narrow_incr = context->client->version == TEGRA210_ENGINE_VERSION;
++
+ 	/* Get data buffer mappings and do relocation patching. */
+ 	err = submit_process_bufs(context, bo, args, job_data);
+ 	if (err)
+--- a/drivers/gpu/drm/tegra/submit.h
++++ b/drivers/gpu/drm/tegra/submit.h
+@@ -9,9 +9,15 @@ struct tegra_drm_used_mapping {
+ 	u32 flags;
+ };
+ 
++/* tegra_drm_client.version of the Tegra210 engines */
++#define TEGRA210_ENGINE_VERSION	0x21
++
+ struct tegra_drm_submit_data {
+ 	struct tegra_drm_used_mapping *used_mappings;
+ 	u32 num_used_mappings;
++	/* Job syncpoint and whether its engine increments must be narrowed. */
++	u32 syncpt_id;
++	bool narrow_incr;
+ };
+ 
+ int tegra_drm_fw_validate(struct tegra_drm_client *client, u32 *data, u32 start,

@@ -1,0 +1,67 @@
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -20,6 +20,7 @@
+ 
+ #include <linux/list.h>
+ #include <linux/mm.h>
++#include "nvmap-dma-pin.h"
+ #include <linux/mutex.h>
+ #include <linux/rtmutex.h>
+ #include <linux/rbtree.h>
+--- a/nvmap_alloc.c
++++ b/nvmap_alloc.c
+@@ -702,8 +702,8 @@
+ 	if (IS_ERR_OR_NULL(pages))
+ 		return PTR_ERR(pages);
+ 
+-	ret = nvmap_get_user_pages(vaddr & PAGE_MASK, nr_page, pages, true,
+-				(flags & NVMAP_HANDLE_RO) ? 0 : FOLL_WRITE);
++	ret = nvmap_pin_user_pages(vaddr & PAGE_MASK, nr_page, pages,
++				  !(flags & NVMAP_HANDLE_RO));
+ 	if (ret) {
+ 		nvmap_altfree(pages, nr_page * sizeof(*pages));
+ 		return ret;
+@@ -980,7 +980,7 @@
+ 
+ 	for (i = page_index; i < nr_page; i++) {
+ 		if (h->from_va)
+-			put_page(h->pgalloc.pages[i]);
++			nvmap_unpin_user_pages(&h->pgalloc.pages[i], 1, !h->is_ro);
+ 		else
+ 			__free_page(h->pgalloc.pages[i]);
+ 	}
+--- /dev/null
++++ b/nvmap-dma-pin.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Paired retained user-VA DMA pins; ordinary diagnostic GUP remains separate. */
++#ifndef NVMAP_DMA_PIN_H
++#define NVMAP_DMA_PIN_H
++#include <linux/mm.h>
++#include <linux/limits.h>
++
++static inline int nvmap_pin_user_pages(unsigned long address,
++                                      unsigned long count, struct page **pages,
++                                      bool writable)
++{
++    long pinned;
++    unsigned int flags = FOLL_LONGTERM | FOLL_FORCE;
++
++    if (!pages || !count || count > LONG_MAX)
++        return -EINVAL;
++    if (writable)
++        flags |= FOLL_WRITE;
++    pinned = pin_user_pages_unlocked(address & PAGE_MASK, count, pages, flags);
++    if (pinned == count)
++        return 0;
++    if (pinned > 0)
++        unpin_user_pages(pages, pinned);
++    return pinned < 0 ? pinned : -ENOMEM;
++}
++
++static inline void nvmap_unpin_user_pages(struct page **pages,
++                                         unsigned long count, bool writable)
++{
++    unpin_user_pages_dirty_lock(pages, count, writable);
++}
++#endif

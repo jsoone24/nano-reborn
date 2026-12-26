@@ -1,0 +1,126 @@
+--- a/nvmap_pp.c
++++ b/nvmap_pp.c
+@@ -22,6 +22,7 @@
+ #include <linux/moduleparam.h>
+ #include <linux/nodemask.h>
+ #include <linux/shrinker.h>
++#include "nvmap-shrinker.h"
+ #include <linux/kthread.h>
+ #include <linux/debugfs.h>
+ #include <linux/freezer.h>
+@@ -245,7 +246,7 @@
+ 
+ 		if (use_page_list_bp) {
+ 			for (i = 0; i < pool->pages_per_big_pg; i++)
+-				__free_page(nth_page(page, i));
++				__free_page(nvmap_nth_page(page, i));
+ 			pr_debug("released %d pages\n", pool->pages_per_big_pg);
+ 			if (nr_pages > pool->pages_per_big_pg)
+ 				nr_pages -= pool->pages_per_big_pg;
+@@ -336,7 +337,7 @@
+ 			break;
+ 
+ 		for (i = 0; i < pool->pages_per_big_pg; i++)
+-			pages[ind + i] = nth_page(page, i);
++			pages[ind + i] = nvmap_nth_page(page, i);
+ 
+ 		ind += pool->pages_per_big_pg;
+ 	}
+@@ -362,7 +363,7 @@
+ 		return false;
+ 
+ 	for (i = 1; i < pool->pages_per_big_pg; i++)
+-		if (pages[idx + i] != nth_page(page, i))
++		if (pages[idx + i] != nvmap_nth_page(page, i))
+ 			break;
+ 
+ 	return i == pool->pages_per_big_pg ? true: false;
+@@ -530,11 +531,7 @@
+ 			   SHRINK_STOP : (sc->nr_to_scan - remaining);
+ }
+ 
+-static struct shrinker nvmap_page_pool_shrinker = {
+-	.count_objects = nvmap_page_pool_count_objects,
+-	.scan_objects = nvmap_page_pool_scan_objects,
+-	.seeks = 1,
+-};
++static struct shrinker *nvmap_page_pool_shrinker;
+ 
+ static void shrink_page_pools(int *total_pages, int *available_pages)
+ {
+@@ -712,12 +709,17 @@
+ 	pr_info("nvmap page pool size: %u pages (%u MB)\n", pool->max,
+ 		(pool->max * info.mem_unit) >> 20);
+ 
++	nvmap_page_pool_shrinker = nvmap_pool_shrinker_alloc(
++			nvmap_page_pool_count_objects, nvmap_page_pool_scan_objects);
++	if (!nvmap_page_pool_shrinker)
++		goto fail;
++
+ 	background_allocator = kthread_run(nvmap_background_zero_thread,
+ 					    NULL, "nvmap-bz");
+ 	if (IS_ERR(background_allocator))
+ 		goto fail;
+ 
+-	register_shrinker(&nvmap_page_pool_shrinker);
++	shrinker_register(nvmap_page_pool_shrinker);
+ 
+ 	return 0;
+ fail:
+@@ -729,15 +731,13 @@
+ {
+ 	struct nvmap_page_pool *pool = &dev->pool;
+ 
+-	/*
+-	 * if background allocator is not initialzed or not
+-	 * properly initialized, then shrinker is also not
+-	 * registered
++	/* Dynamic shrinker may exist even when worker creation failed.
++	 * Wait for in-flight reclaim before stopping/freeing pool providers.
+ 	 */
+-	if (!IS_ERR_OR_NULL(background_allocator)) {
+-		unregister_shrinker(&nvmap_page_pool_shrinker);
++	nvmap_pool_shrinker_free(&nvmap_page_pool_shrinker);
++	if (!IS_ERR_OR_NULL(background_allocator))
+ 		kthread_stop(background_allocator);
+-	}
++	background_allocator = NULL;
+ 
+ 	WARN_ON(!list_empty(&pool->page_list));
+ 
+--- /dev/null
++++ b/nvmap-shrinker.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_SHRINKER_H
++#define NVMAP_SHRINKER_H
++#include <linux/mm.h>
++#include <linux/shrinker.h>
++
++/* Preserve the L4T nth_page PFN rule, including non-compound page arrays. */
++static inline struct page *nvmap_nth_page(struct page *page, unsigned long n)
++{
++	return pfn_to_page(page_to_pfn(page) + n);
++}
++
++static inline struct shrinker *nvmap_pool_shrinker_alloc(
++	unsigned long (*count)(struct shrinker *, struct shrink_control *),
++	unsigned long (*scan)(struct shrinker *, struct shrink_control *))
++{
++	struct shrinker *shrinker = shrinker_alloc(0, "nvmap-page-pool");
++
++	if (!shrinker)
++		return NULL;
++	shrinker->count_objects = count;
++	shrinker->scan_objects = scan;
++	shrinker->seeks = 1;
++	return shrinker;
++}
++
++/* Must finish before freeing pool state or unloading its callback code. */
++static inline void nvmap_pool_shrinker_free(struct shrinker **owner)
++{
++	shrinker_free(*owner);
++	*owner = NULL;
++}
++#endif

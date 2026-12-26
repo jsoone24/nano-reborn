@@ -1,0 +1,602 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: ASoC: codecs: add the X-Powers AC108 4-channel ADC
+
+The ReSpeaker 4-microphone boards for the 40-pin header have an AC108. Linux has
+no driver for it. This driver supports one chip as a capture codec with 1 to 4
+channels; the comment at the top of the file names the source of the register
+data.
+
+---
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -16,6 +16,7 @@
+ 	depends on COMPILE_TEST
+ 	imply SND_SOC_88PM860X
+ 	imply SND_SOC_AB8500_CODEC
++	imply SND_SOC_AC108
+ 	imply SND_SOC_AC97_CODEC
+ 	imply SND_SOC_AD1836
+ 	imply SND_SOC_AD193X_SPI
+@@ -422,6 +423,15 @@
+ 	tristate
+ 	depends on ABX500_CORE
+ 
++config SND_SOC_AC108
++	tristate "X-Powers AC108 4-channel ADC"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Enable support for the X-Powers AC108, a 4-channel microphone ADC with
++	  an I2C control port. The ReSpeaker 4-microphone boards use it. The
++	  module is called snd-soc-ac108.
++
+ config SND_SOC_AC97_CODEC
+ 	tristate "Build generic ASoC AC97 CODEC driver"
+ 	select SND_AC97_CODEC
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ snd-soc-88pm860x-y := 88pm860x-codec.o
+ snd-soc-ab8500-codec-y := ab8500-codec.o
++snd-soc-ac108-y := ac108.o
+ snd-soc-ac97-y := ac97.o
+ snd-soc-ad1836-y := ad1836.o
+ snd-soc-ad193x-y := ad193x.o
+@@ -441,6 +442,7 @@
+ 
+ obj-$(CONFIG_SND_SOC_88PM860X)	+= snd-soc-88pm860x.o
+ obj-$(CONFIG_SND_SOC_AB8500_CODEC)	+= snd-soc-ab8500-codec.o
++obj-$(CONFIG_SND_SOC_AC108)	+= snd-soc-ac108.o
+ obj-$(CONFIG_SND_SOC_AC97_CODEC)	+= snd-soc-ac97.o
+ obj-$(CONFIG_SND_SOC_AD1836)	+= snd-soc-ad1836.o
+ obj-$(CONFIG_SND_SOC_AD193X)	+= snd-soc-ad193x.o
+--- /dev/null
++++ b/sound/soc/codecs/ac108.c
+@@ -0,0 +1,546 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * X-Powers AC108 4-channel audio ADC with an I2C control port
++ *
++ * Copyright (c) 2026 Nano Reborn contributors
++ *
++ * Register names, bit positions, PLL and rate tables come from the driver that
++ * Seeed Studio publishes for its ReSpeaker boards (seeed-voicecard, ac108.c and
++ * ac108.h, "GNU General Public License version 2"):
++ *   Copyright (C) Baozhu Zuo <zuobaozhu@gmail.com>
++ *   Copyright (C) panjunwen
++ *
++ * One chip per audio link: capture only, 1 to 4 channels. The ADC clock is made
++ * by the PLL from the clock in the "clocks" property.
++ */
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/regmap.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/tlv.h>
++
++#define AC108_RESET		0x00
++#define  AC108_RESET_VALUE	0x12
++#define AC108_PWR_CTRL6		0x06
++#define  AC108_LDO33ANA_EN	BIT(0)
++#define AC108_PWR_CTRL7		0x07
++#define  AC108_VREF_SEL		GENMASK(7, 3)
++#define  AC108_VREF_FASTSTART	BIT(1)
++#define  AC108_VREF_EN		BIT(0)
++#define AC108_PWR_CTRL9		0x09
++#define  AC108_VREFP_FASTSTART	BIT(7)
++#define  AC108_VREFP_RESCTRL	GENMASK(6, 5)
++#define  AC108_IGEN_TRIM	GENMASK(3, 1)
++#define  AC108_VREFP_EN		BIT(0)
++#define AC108_PLL_CTRL1		0x10
++#define  AC108_PLL_LOCKED	BIT(2)
++#define  AC108_PLL_COM_EN	BIT(1)
++#define  AC108_PLL_EN		BIT(0)
++#define AC108_PLL_CTRL2		0x11
++#define  AC108_PLL_M2		BIT(5)
++#define  AC108_PLL_M1		GENMASK(4, 0)
++#define AC108_PLL_CTRL3		0x12
++#define  AC108_PLL_N_HI		GENMASK(1, 0)
++#define AC108_PLL_CTRL4		0x13
++#define AC108_PLL_CTRL5		0x14
++#define  AC108_PLL_K2		BIT(5)
++#define  AC108_PLL_K1		GENMASK(4, 0)
++#define AC108_PLL_LOCK_CTRL	0x18
++#define  AC108_PLL_LOCK_EN	BIT(0)
++#define AC108_SYSCLK_CTRL	0x20
++#define  AC108_PLLCLK_EN	BIT(7)
++#define  AC108_PLLCLK_SRC	GENMASK(5, 4)	/* 0: MCLK pin */
++#define  AC108_SYSCLK_PLL	BIT(3)
++#define  AC108_SYSCLK_EN	BIT(0)
++#define AC108_MOD_CLK_EN	0x21
++#define AC108_MOD_RST_CTRL	0x22
++#define  AC108_MOD_ALL		(BIT(7) | BIT(4) | BIT(1) | BIT(0))
++#define AC108_I2S_CTRL		0x30
++#define  AC108_BCLK_IOEN	BIT(7)
++#define  AC108_LRCK_IOEN	BIT(6)
++#define  AC108_SDO2_EN		BIT(5)
++#define  AC108_SDO1_EN		BIT(4)
++#define  AC108_TXEN		BIT(2)
++#define  AC108_GEN		BIT(0)
++#define AC108_I2S_BCLK_CTRL	0x31
++#define  AC108_BCLK_INV		BIT(4)
++#define  AC108_BCLKDIV		GENMASK(3, 0)
++#define AC108_I2S_LRCK_CTRL1	0x32
++#define  AC108_LRCK_LEFT_HIGH	BIT(4)
++#define  AC108_LRCK_PERIOD_HI	GENMASK(1, 0)
++#define AC108_I2S_LRCK_CTRL2	0x33
++#define AC108_I2S_FMT_CTRL1	0x34
++#define  AC108_ENCD_SEL		BIT(6)
++#define  AC108_MODE		GENMASK(5, 4)
++#define  AC108_MODE_PCM		0
++#define  AC108_MODE_LEFT	1
++#define  AC108_TX_OFFSET	(BIT(3) | BIT(2))
++#define  AC108_TX_SLOT_HIZ	BIT(1)
++#define  AC108_TX_STATE		BIT(0)
++#define AC108_I2S_FMT_CTRL2	0x35
++#define  AC108_SLOT_WIDTH	GENMASK(6, 4)
++#define  AC108_SAMPLE_RES	GENMASK(2, 0)
++#define AC108_I2S_FMT_CTRL3	0x36
++#define  AC108_TX_LSB_FIRST	BIT(7)
++#define  AC108_SEXT		GENMASK(6, 5)
++#define  AC108_LRCK_WIDTH	BIT(2)
++#define  AC108_TX_PDM		GENMASK(1, 0)
++#define AC108_I2S_TX1_CTRL1	0x38
++#define AC108_I2S_TX1_CTRL2	0x39
++#define AC108_I2S_TX1_CTRL3	0x3a
++#define AC108_I2S_TX1_CHMP1	0x3c
++#define  AC108_CHMP_IDENTITY	0xe4		/* slot n carries ADC n */
++#define AC108_ADC_SPRC		0x60
++#define  AC108_ADC_FS		GENMASK(3, 0)
++#define AC108_ADC_DIG_EN	0x61
++#define AC108_HPF_EN		0x66
++#define AC108_ADC_DVOL(n)	(0x70 + (n))
++#define AC108_ANA_PGA(n)	(0x90 + (n))
++#define AC108_ANA_ADC(n)	(0xa0 + 7 * (n))
++#define  AC108_DSM_EN		2
++#define  AC108_PGA_EN		1
++#define  AC108_MICBIAS_EN	0
++#define AC108_ANA_ADC4_CTRL6	0xba
++#define  AC108_DSM_DEMOFF	5
++#define AC108_ANA_ADC4_CTRL7	0xbb
++#define AC108_MAX_REG		0xdf
++
++struct ac108_pll {
++	unsigned int in, out;
++	u16 n;
++	u8 m1, k1, k2;
++};
++
++struct ac108 {
++	struct regmap *regmap;
++	struct clk *mclk;
++	unsigned int mode;
++	bool provider;
++	bool running;
++};
++
++/* out = in * (n) / ((m1 + 1) * (k1 + 1) * (k2 + 1)), exact entries only */
++static const struct ac108_pll ac108_plls[] = {
++	{ 24000000, 24576000, 128, 4, 24, 0 },
++	{ 24000000, 22579200, 588, 24, 24, 0 },
++	{ 12288000, 24576000, 400, 9, 9, 1 },
++	{ 11289600, 22579200, 400, 9, 9, 1 },
++	{ 24576000, 24576000, 200, 9, 9, 1 },
++	{ 22579200, 22579200, 200, 9, 9, 1 },
++};
++
++static const unsigned int ac108_rates[] = {	/* the index is the register value */
++	8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 96000,
++};
++
++static const u8 ac108_bclk_divs[] = {		/* the index is the register value */
++	0, 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 176, 192,
++};
++
++static const DECLARE_TLV_DB_SCALE(ac108_pga_tlv, 0, 100, 0);
++static const DECLARE_TLV_DB_SCALE(ac108_dvol_tlv, -11925, 75, 0);
++
++static const struct snd_kcontrol_new ac108_controls[] = {
++	SOC_SINGLE_TLV("ADC1 Capture Volume", AC108_ADC_DVOL(0), 0, 0xff, 0, ac108_dvol_tlv),
++	SOC_SINGLE_TLV("ADC2 Capture Volume", AC108_ADC_DVOL(1), 0, 0xff, 0, ac108_dvol_tlv),
++	SOC_SINGLE_TLV("ADC3 Capture Volume", AC108_ADC_DVOL(2), 0, 0xff, 0, ac108_dvol_tlv),
++	SOC_SINGLE_TLV("ADC4 Capture Volume", AC108_ADC_DVOL(3), 0, 0xff, 0, ac108_dvol_tlv),
++	SOC_SINGLE_TLV("ADC1 PGA Capture Volume", AC108_ANA_PGA(0), 1, 0x1f, 0, ac108_pga_tlv),
++	SOC_SINGLE_TLV("ADC2 PGA Capture Volume", AC108_ANA_PGA(1), 1, 0x1f, 0, ac108_pga_tlv),
++	SOC_SINGLE_TLV("ADC3 PGA Capture Volume", AC108_ANA_PGA(2), 1, 0x1f, 0, ac108_pga_tlv),
++	SOC_SINGLE_TLV("ADC4 PGA Capture Volume", AC108_ANA_PGA(3), 1, 0x1f, 0, ac108_pga_tlv),
++};
++
++#define AC108_CHANNEL_WIDGETS(ch)						\
++	SND_SOC_DAPM_INPUT("MIC" #ch "P"),					\
++	SND_SOC_DAPM_INPUT("MIC" #ch "N"),					\
++	SND_SOC_DAPM_SUPPLY("MIC" #ch "BIAS", AC108_ANA_ADC((ch) - 1),		\
++			    AC108_MICBIAS_EN, 0, NULL, 0),			\
++	SND_SOC_DAPM_SUPPLY("ADC" #ch " CLK", AC108_ANA_ADC4_CTRL7,		\
++			    (ch) - 1, 0, NULL, 0),				\
++	SND_SOC_DAPM_PGA("PGA" #ch, AC108_ANA_ADC((ch) - 1),			\
++			 AC108_PGA_EN, 0, NULL, 0),				\
++	SND_SOC_DAPM_PGA("DSM" #ch, AC108_ANA_ADC((ch) - 1),			\
++			 AC108_DSM_EN, 0, NULL, 0),				\
++	SND_SOC_DAPM_ADC("ADC" #ch, NULL, AC108_ADC_DIG_EN, (ch) - 1, 0)
++
++#define AC108_CHANNEL_ROUTES(ch)						\
++	{ "PGA" #ch, NULL, "MIC" #ch "P" },					\
++	{ "PGA" #ch, NULL, "MIC" #ch "N" },					\
++	{ "PGA" #ch, NULL, "MIC" #ch "BIAS" },					\
++	{ "DSM" #ch, NULL, "PGA" #ch },						\
++	{ "DSM" #ch, NULL, "ADC" #ch " CLK" },					\
++	{ "DSM" #ch, NULL, "DSM Clock" },					\
++	{ "ADC" #ch, NULL, "DSM" #ch },						\
++	{ "ADC" #ch, NULL, "ADC Digital" },					\
++	{ "AIF", NULL, "ADC" #ch }
++
++static const struct snd_soc_dapm_widget ac108_widgets[] = {
++	AC108_CHANNEL_WIDGETS(1),
++	AC108_CHANNEL_WIDGETS(2),
++	AC108_CHANNEL_WIDGETS(3),
++	AC108_CHANNEL_WIDGETS(4),
++	SND_SOC_DAPM_SUPPLY("DSM Clock", AC108_ANA_ADC4_CTRL6, AC108_DSM_DEMOFF, 0, NULL, 0),
++	SND_SOC_DAPM_SUPPLY("ADC Digital", AC108_ADC_DIG_EN, 4, 0, NULL, 0),
++	SND_SOC_DAPM_AIF_OUT("AIF", "Capture", 0, SND_SOC_NOPM, 0, 0),
++};
++
++static const struct snd_soc_dapm_route ac108_routes[] = {
++	AC108_CHANNEL_ROUTES(1),
++	AC108_CHANNEL_ROUTES(2),
++	AC108_CHANNEL_ROUTES(3),
++	AC108_CHANNEL_ROUTES(4),
++};
++
++static int ac108_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
++{
++	struct ac108 *ac108 = snd_soc_dai_get_drvdata(dai);
++	unsigned int offset, bclk = 0, lrck = 0;
++
++	switch (fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) {
++	case SND_SOC_DAIFMT_CBP_CFP:
++		ac108->provider = true;
++		break;
++	case SND_SOC_DAIFMT_CBC_CFC:
++		ac108->provider = false;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_I2S:
++		ac108->mode = AC108_MODE_LEFT;
++		offset = AC108_TX_OFFSET;
++		break;
++	case SND_SOC_DAIFMT_LEFT_J:
++		ac108->mode = AC108_MODE_LEFT;
++		offset = 0;
++		break;
++	case SND_SOC_DAIFMT_DSP_A:
++		ac108->mode = AC108_MODE_PCM;
++		offset = AC108_TX_OFFSET;
++		break;
++	case SND_SOC_DAIFMT_DSP_B:
++		ac108->mode = AC108_MODE_PCM;
++		offset = 0;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
++	case SND_SOC_DAIFMT_NB_NF:
++		lrck = AC108_LRCK_LEFT_HIGH;
++		break;
++	case SND_SOC_DAIFMT_NB_IF:
++		break;
++	case SND_SOC_DAIFMT_IB_NF:
++		bclk = AC108_BCLK_INV;
++		lrck = AC108_LRCK_LEFT_HIGH;
++		break;
++	case SND_SOC_DAIFMT_IB_IF:
++		bclk = AC108_BCLK_INV;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	regmap_update_bits(ac108->regmap, AC108_I2S_BCLK_CTRL, AC108_BCLK_INV, bclk);
++	regmap_update_bits(ac108->regmap, AC108_I2S_LRCK_CTRL1, AC108_LRCK_LEFT_HIGH, lrck);
++	regmap_update_bits(ac108->regmap, AC108_I2S_FMT_CTRL1,
++			   AC108_ENCD_SEL | AC108_MODE | AC108_TX_OFFSET |
++			   AC108_TX_SLOT_HIZ | AC108_TX_STATE,
++			   FIELD_PREP(AC108_MODE, ac108->mode) | offset | AC108_TX_STATE);
++	return regmap_update_bits(ac108->regmap, AC108_I2S_FMT_CTRL3,
++				  AC108_TX_LSB_FIRST | AC108_SEXT | AC108_LRCK_WIDTH | AC108_TX_PDM,
++				  FIELD_PREP(AC108_SEXT, 3));
++}
++
++static int ac108_set_pll(struct ac108 *ac108, unsigned int rate, unsigned int *out)
++{
++	unsigned long in = clk_get_rate(ac108->mclk);
++	const struct ac108_pll *p = NULL;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ac108_plls); i++) {
++		if (ac108_plls[i].in == in && !(ac108_plls[i].out % rate)) {
++			p = &ac108_plls[i];
++			break;
++		}
++	}
++	if (!p)
++		return -EINVAL;
++
++	regmap_update_bits(ac108->regmap, AC108_PLL_CTRL5, AC108_PLL_K1 | AC108_PLL_K2,
++			   FIELD_PREP(AC108_PLL_K1, p->k1) | FIELD_PREP(AC108_PLL_K2, p->k2));
++	regmap_write(ac108->regmap, AC108_PLL_CTRL4, p->n & 0xff);
++	regmap_update_bits(ac108->regmap, AC108_PLL_CTRL3, AC108_PLL_N_HI, p->n >> 8);
++	regmap_update_bits(ac108->regmap, AC108_PLL_CTRL2, AC108_PLL_M1 | AC108_PLL_M2,
++			   FIELD_PREP(AC108_PLL_M1, p->m1));
++	regmap_update_bits(ac108->regmap, AC108_PLL_LOCK_CTRL,
++			   AC108_PLL_LOCK_EN, AC108_PLL_LOCK_EN);
++	*out = p->out;
++	return regmap_update_bits(ac108->regmap, AC108_SYSCLK_CTRL,
++				  AC108_PLLCLK_EN | AC108_PLLCLK_SRC | AC108_SYSCLK_PLL | AC108_SYSCLK_EN,
++				  AC108_PLLCLK_EN | AC108_SYSCLK_PLL | AC108_SYSCLK_EN);
++}
++
++static int ac108_hw_params(struct snd_pcm_substream *substream,
++			   struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
++{
++	struct ac108 *ac108 = snd_soc_dai_get_drvdata(dai);
++	unsigned int rate = params_rate(params), channels = params_channels(params);
++	unsigned int width = params_width(params);
++	unsigned int fs, div, period, res, sysclk;
++	int ret;
++
++	if (width != 16 && width != 32)
++		return -EINVAL;
++	if (ac108->mode != AC108_MODE_PCM && channels > 2)
++		return -EINVAL;
++
++	for (fs = 0; fs < ARRAY_SIZE(ac108_rates); fs++)
++		if (ac108_rates[fs] == rate)
++			break;
++	if (fs == ARRAY_SIZE(ac108_rates))
++		return -EINVAL;
++
++	ret = ac108_set_pll(ac108, rate, &sysclk);
++	if (ret) {
++		dev_err(dai->dev, "no PLL setting for %u Hz from a %lu Hz clock\n",
++			rate, clk_get_rate(ac108->mclk));
++		return ret;
++	}
++
++	/* DSP modes count the bit clocks of the frame, the others those of one channel */
++	if (ac108->mode == AC108_MODE_PCM)
++		period = width * channels;
++	else
++		period = width;
++
++	if (ac108->provider) {
++		unsigned int bclk = rate * period * (ac108->mode == AC108_MODE_PCM ? 1 : 2);
++
++		for (div = 1; div < ARRAY_SIZE(ac108_bclk_divs); div++)
++			if (ac108_bclk_divs[div] * bclk == sysclk)
++				break;
++		if (div == ARRAY_SIZE(ac108_bclk_divs)) {
++			dev_err(dai->dev, "no divider for a %u Hz bit clock\n", bclk);
++			return -EINVAL;
++		}
++		regmap_update_bits(ac108->regmap, AC108_I2S_BCLK_CTRL, AC108_BCLKDIV, div);
++	}
++
++	regmap_write(ac108->regmap, AC108_I2S_LRCK_CTRL2, (period - 1) & 0xff);
++	regmap_update_bits(ac108->regmap, AC108_I2S_LRCK_CTRL1,
++			   AC108_LRCK_PERIOD_HI, (period - 1) >> 8);
++
++	res = width / 4 - 1;
++	regmap_update_bits(ac108->regmap, AC108_I2S_FMT_CTRL2, AC108_SLOT_WIDTH | AC108_SAMPLE_RES,
++			   FIELD_PREP(AC108_SLOT_WIDTH, res) | FIELD_PREP(AC108_SAMPLE_RES, res));
++
++	regmap_write(ac108->regmap, AC108_I2S_TX1_CTRL1, channels - 1);
++	regmap_write(ac108->regmap, AC108_I2S_TX1_CTRL2, GENMASK(channels - 1, 0));
++	regmap_write(ac108->regmap, AC108_I2S_TX1_CTRL3, 0);
++	regmap_write(ac108->regmap, AC108_I2S_TX1_CHMP1, AC108_CHMP_IDENTITY);
++
++	regmap_update_bits(ac108->regmap, AC108_ADC_SPRC, AC108_ADC_FS, fs);
++	regmap_write(ac108->regmap, AC108_HPF_EN, 0x0f);
++	regmap_write(ac108->regmap, AC108_MOD_CLK_EN, AC108_MOD_ALL);
++	return regmap_write(ac108->regmap, AC108_MOD_RST_CTRL, AC108_MOD_ALL);
++}
++
++static int ac108_start(struct ac108 *ac108)
++{
++	unsigned int val, ioen = ac108->provider ? AC108_BCLK_IOEN | AC108_LRCK_IOEN : 0;
++	int ret;
++
++	regmap_update_bits(ac108->regmap, AC108_I2S_CTRL,
++			   AC108_BCLK_IOEN | AC108_LRCK_IOEN | AC108_SDO1_EN | AC108_SDO2_EN,
++			   ioen | AC108_SDO1_EN);
++	ret = regmap_write_bits(ac108->regmap, AC108_PLL_CTRL1, AC108_PLL_EN | AC108_PLL_COM_EN,
++				AC108_PLL_EN | AC108_PLL_COM_EN);
++	if (ret)
++		return ret;
++	if (regmap_read_poll_timeout(ac108->regmap, AC108_PLL_CTRL1, val,
++				     val & AC108_PLL_LOCKED, 1000, 20000))
++		dev_warn(regmap_get_device(ac108->regmap), "the PLL does not report a lock\n");
++
++	ret = regmap_update_bits(ac108->regmap, AC108_I2S_CTRL, AC108_TXEN | AC108_GEN,
++				 AC108_TXEN | AC108_GEN);
++	ac108->running = !ret;
++	return ret;
++}
++
++static int ac108_stop(struct ac108 *ac108)
++{
++	ac108->running = false;
++	regmap_update_bits(ac108->regmap, AC108_I2S_CTRL, AC108_TXEN | AC108_GEN, 0);
++	regmap_write_bits(ac108->regmap, AC108_PLL_CTRL1, AC108_PLL_EN | AC108_PLL_COM_EN, 0);
++	return regmap_update_bits(ac108->regmap, AC108_I2S_CTRL,
++				  AC108_BCLK_IOEN | AC108_LRCK_IOEN | AC108_SDO1_EN, 0);
++}
++
++static int ac108_prepare(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct ac108 *ac108 = snd_soc_dai_get_drvdata(dai);
++
++	return ac108->running ? 0 : ac108_start(ac108);
++}
++
++static int ac108_hw_free(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	return ac108_stop(snd_soc_dai_get_drvdata(dai));
++}
++
++static const struct snd_soc_dai_ops ac108_dai_ops = {
++	.set_fmt	= ac108_set_fmt,
++	.hw_params	= ac108_hw_params,
++	.prepare	= ac108_prepare,
++	.hw_free	= ac108_hw_free,
++};
++
++static struct snd_soc_dai_driver ac108_dai = {
++	.name = "ac10x-codec0",
++	.capture = {
++		.stream_name	= "Capture",
++		.channels_min	= 1,
++		.channels_max	= 4,
++		.rates		= SNDRV_PCM_RATE_8000_48000 | SNDRV_PCM_RATE_96000 |
++				  SNDRV_PCM_RATE_12000 | SNDRV_PCM_RATE_24000,
++		.formats	= SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S32_LE,
++	},
++	.ops = &ac108_dai_ops,
++};
++
++static int ac108_init(struct ac108 *ac108)
++{
++	int ret;
++
++	ret = regmap_write(ac108->regmap, AC108_RESET, AC108_RESET_VALUE);
++	if (ret)
++		return ret;
++	usleep_range(1000, 2000);
++	return 0;
++}
++
++static int ac108_power(struct ac108 *ac108)
++{
++	regmap_update_bits(ac108->regmap, AC108_PWR_CTRL6, AC108_LDO33ANA_EN, AC108_LDO33ANA_EN);
++	regmap_update_bits(ac108->regmap, AC108_PWR_CTRL7,
++			   AC108_VREF_SEL | AC108_VREF_FASTSTART | AC108_VREF_EN,
++			   FIELD_PREP(AC108_VREF_SEL, 0x13) | AC108_VREF_EN);
++	return regmap_update_bits(ac108->regmap, AC108_PWR_CTRL9,
++				  AC108_VREFP_FASTSTART | AC108_VREFP_RESCTRL |
++				  AC108_IGEN_TRIM | AC108_VREFP_EN,
++				  FIELD_PREP(AC108_IGEN_TRIM, 4) | AC108_VREFP_EN);
++}
++
++static int ac108_suspend(struct snd_soc_component *component)
++{
++	struct ac108 *ac108 = snd_soc_component_get_drvdata(component);
++
++	regcache_cache_only(ac108->regmap, true);
++	regcache_mark_dirty(ac108->regmap);
++	return 0;
++}
++
++static int ac108_resume(struct snd_soc_component *component)
++{
++	struct ac108 *ac108 = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	regcache_cache_only(ac108->regmap, false);
++	ret = ac108_init(ac108);
++	if (!ret)
++		ret = regcache_sync(ac108->regmap);
++	if (!ret && ac108->running)
++		ret = ac108_start(ac108);
++	return ret;
++}
++
++static const struct snd_soc_component_driver ac108_component = {
++	.controls		= ac108_controls,
++	.num_controls		= ARRAY_SIZE(ac108_controls),
++	.dapm_widgets		= ac108_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(ac108_widgets),
++	.dapm_routes		= ac108_routes,
++	.num_dapm_routes	= ARRAY_SIZE(ac108_routes),
++	.suspend		= ac108_suspend,
++	.resume			= ac108_resume,
++	.endianness		= 1,
++};
++
++static bool ac108_volatile(struct device *dev, unsigned int reg)
++{
++	return reg == AC108_RESET || reg == AC108_PLL_CTRL1;
++}
++
++static const struct regmap_config ac108_regmap = {
++	.reg_bits	= 8,
++	.val_bits	= 8,
++	.max_register	= AC108_MAX_REG,
++	.volatile_reg	= ac108_volatile,
++	.cache_type	= REGCACHE_MAPLE,
++};
++
++static int ac108_probe(struct i2c_client *i2c)
++{
++	struct device *dev = &i2c->dev;
++	struct ac108 *ac108;
++	int ret;
++
++	ac108 = devm_kzalloc(dev, sizeof(*ac108), GFP_KERNEL);
++	if (!ac108)
++		return -ENOMEM;
++	i2c_set_clientdata(i2c, ac108);
++
++	ac108->mclk = devm_clk_get_enabled(dev, NULL);
++	if (IS_ERR(ac108->mclk))
++		return dev_err_probe(dev, PTR_ERR(ac108->mclk), "no clock\n");
++
++	ac108->regmap = devm_regmap_init_i2c(i2c, &ac108_regmap);
++	if (IS_ERR(ac108->regmap))
++		return PTR_ERR(ac108->regmap);
++
++	ret = ac108_init(ac108);
++	if (!ret)
++		ret = ac108_power(ac108);
++	if (ret)
++		return dev_err_probe(dev, ret, "the codec does not answer\n");
++
++	return devm_snd_soc_register_component(dev, &ac108_component, &ac108_dai, 1);
++}
++
++static const struct of_device_id ac108_of_match[] = {
++	{ .compatible = "x-powers,ac108" },
++	{ .compatible = "x-power,ac108_0" },	/* name in the vendor's device trees */
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ac108_of_match);
++
++static const struct i2c_device_id ac108_i2c_id[] = {
++	{ "ac108" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, ac108_i2c_id);
++
++static struct i2c_driver ac108_i2c_driver = {
++	.driver = {
++		.name = "ac108",
++		.of_match_table = ac108_of_match,
++	},
++	.probe = ac108_probe,
++	.id_table = ac108_i2c_id,
++};
++module_i2c_driver(ac108_i2c_driver);
++
++MODULE_DESCRIPTION("X-Powers AC108 4-channel ADC driver");
++MODULE_AUTHOR("Nano Reborn contributors");
++MODULE_LICENSE("GPL");

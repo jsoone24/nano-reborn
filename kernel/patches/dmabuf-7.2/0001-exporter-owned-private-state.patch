@@ -1,0 +1,57 @@
+--- a/include/linux/dma-buf.h
++++ b/include/linux/dma-buf.h
+@@ -277,6 +277,14 @@
+ 
+ 	int (*vmap)(struct dma_buf *dmabuf, struct iosys_map *map);
+ 	void (*vunmap)(struct dma_buf *dmabuf, struct iosys_map *map);
++
++	/* Optional L4T exporter-owned per-device state. This survives detach.
++	 * The exporter owns locking, duplicate policy and destruction with its
++	 * underlying allocation. Importers must hold a buffer reference.
++	 */
++	void *(*get_drvdata)(struct dma_buf *, struct device *);
++	int (*set_drvdata)(struct dma_buf *, struct device *, void *,
++			   void (*destroy)(void *));
+ };
+ 
+ /**
+@@ -505,6 +513,10 @@
+  * This structure holds the information required to export the buffer. Used
+  * with dma_buf_export() only.
+  */
++void *dma_buf_get_drvdata(struct dma_buf *, struct device *);
++int dma_buf_set_drvdata(struct dma_buf *, struct device *, void *,
++		       void (*destroy)(void *));
++
+ struct dma_buf_export_info {
+ 	const char *exp_name;
+ 	struct module *owner;
+--- a/drivers/dma-buf/dma-buf.c
++++ b/drivers/dma-buf/dma-buf.c
+@@ -61,6 +61,26 @@
+ 
+ static inline int is_dma_buf_file(struct file *);
+ 
++/* Optional downstream contract: unsupported exporters fail explicitly.
++ * Destruction and allocation lifetime remain the exporter's responsibility.
++ */
++int dma_buf_set_drvdata(struct dma_buf *dmabuf, struct device *dev,
++		       void *priv, void (*destroy)(void *))
++{
++	if (!dmabuf || !dmabuf->ops || !dmabuf->ops->set_drvdata)
++		return -ENOSYS;
++	return dmabuf->ops->set_drvdata(dmabuf, dev, priv, destroy);
++}
++EXPORT_SYMBOL_NS_GPL(dma_buf_set_drvdata, "DMA_BUF");
++
++void *dma_buf_get_drvdata(struct dma_buf *dmabuf, struct device *dev)
++{
++	if (!dmabuf || !dmabuf->ops || !dmabuf->ops->get_drvdata)
++		return ERR_PTR(-ENOSYS);
++	return dmabuf->ops->get_drvdata(dmabuf, dev);
++}
++EXPORT_SYMBOL_NS_GPL(dma_buf_get_drvdata, "DMA_BUF");
++
+ static DEFINE_MUTEX(dmabuf_list_mutex);
+ static LIST_HEAD(dmabuf_list);
+ 

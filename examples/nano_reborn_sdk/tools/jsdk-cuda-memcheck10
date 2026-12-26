@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit: the stock JetPack 4.6 memory checker, cuda-memcheck 10.2.300, from the R32
+# CUDA 10.2 debugger island (the same island as jsdk-cuda-gdb10).
+#
+#   jsdk-cuda-memcheck10 [cuda-memcheck options...] PROGRAM [ARGS...]
+#       e.g. jsdk-cuda-memcheck10 --tool memcheck /opt/nano-reborn/sdk-kit/prebuilt/cudagdb10/jsdk_matmul10
+#
+# Why the island: cuda-memcheck 10.2 belongs to the R32.7.6 driver; the CUDA debugger does not work with the editions'
+# R36.4 driver on this board (see jsdk-cuda-gdb10).  The checker and PROGRAM get LD_LIBRARY_PATH = the directory of the
+# R32 graphics bundle first, so both and every process they start use the R32 libcuda.  PROGRAM must be a
+# CUDA 10.2 sm_53 program on the R32 driver (build it with jsdk-cudagdb10-build); an edition program (CUDA 11.8/12.9
+# run time) needs a newer driver than R32's 10.2 and fails with cudaErrorInsufficientDriver.  The compute-sanitizer of
+# the edition toolkit refuses the GM20B, so check an edition program with this tool on a CUDA 10.2 rebuild.
+# Kernel instrumentation needs access to /dev/nvhost-dbg-gpu (root, or group debug as on stock).
+set -eu
+ISL=/opt/nano-reborn/sdk-kit/cudagdb10-r32
+[ -x "$ISL/cuda-10.2/bin/cuda-memcheck" ] || { echo "jsdk-cuda-memcheck10: no cuda-memcheck 10.2 in $ISL" >&2; exit 69; }
+G3=/opt/nvidia-gfx-r32/current/lib
+[ -e "$G3/libcuda.so.1" ] || { echo "jsdk-cuda-memcheck10: no R32 libcuda.so.1 in $G3 (R32 graphics bundle)" >&2; exit 69; }
+LD_LIBRARY_PATH=$G3:$ISL/cuda-10.2/lib64
+export LD_LIBRARY_PATH
+exec "$ISL/cuda-10.2/bin/cuda-memcheck" "$@"

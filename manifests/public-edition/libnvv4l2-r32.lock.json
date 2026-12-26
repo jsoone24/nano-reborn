@@ -1,0 +1,7 @@
+{
+ "public_sources_url": "https://developer.nvidia.com/downloads/embedded/l4t/r32_release_v7.6/sources/t210/public_sources.tbz2",
+ "public_sources_sha256": "8e2d10fb5a582ab9802d4014740a54140bc204fcdcc29794bfa020a856d807c7",
+ "v4l2_libs_src_member": "Linux_for_Tegra/source/public/v4l2_libs_src.tbz2",
+ "v4l2_libs_src_sha256": "56ce818511d8d48299de440319ed25b2380c1a69fa4719714f0a21fb831119b3",
+ "licence": "LGPL-2.1-only (libv4l2 source headers)"
+}

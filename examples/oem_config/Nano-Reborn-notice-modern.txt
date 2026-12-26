@@ -1,0 +1,27 @@
+Nano Reborn: software licenses on this Jetson Nano image
+
+This image combines packages of Ubuntu 24.04 LTS, a maintained Linux kernel with Tegra support
+patches (GPL-2.0), the Nano Reborn project's own software (MIT), and the unmodified
+NVIDIA Jetson Linux user-space driver libraries for this board (graphics, GPU driver,
+multimedia, camera), which NVIDIA licenses under the Jetson Linux license. That license
+text is installed beside them, in /opt/nvidia-gfx-r36/LICENSE and
+/opt/nvidia-gfx-r32/LICENSE.
+
+NVIDIA's GPU software (CUDA 12.9, cuDNN 9.10.2, the CUDA math libraries and VPI) is NOT in this image. After this setup you can install it
+with "sudo nano-reborn-sdk install". It downloads each part from NVIDIA and shows you
+NVIDIA's license for it; nothing is installed unless you accept that license there.
+The same command then sets up the open-source GPU builds that need it (PyTorch 2.14.1 and the
+others in /usr/share/nano-reborn/gpu-payload).
+
+By going on with this setup you accept the licenses of the software in this image, including
+the Jetson Linux license for the NVIDIA driver libraries named above.
+
+Video codecs: H.264 and H.265 may be covered by patents in some countries. No patent
+license comes with this image; commercial users must check whether they need one.
+
+All license texts: /usr/share/doc/nano-reborn/licenses and THIRD-PARTY.txt there.
+Ubuntu packages: /usr/share/doc/*/copyright. Source code of the GPL and LGPL parts:
+/usr/share/doc/nano-reborn/SOURCE.
+
+Nano Reborn is not affiliated with, endorsed or sponsored by NVIDIA or Canonical. NVIDIA, Jetson,
+JetPack, CUDA, Tegra, TensorRT and Ubuntu are trademarks of their owners.

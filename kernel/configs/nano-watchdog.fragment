@@ -1,0 +1,6 @@
+# Hardware watchdog for unattended boards: the MAX77620 PMIC
+# watchdog that the stock boot also enables (ODMDATA 0xa4000,
+# enable-pmic-wdt). Armed only when userspace opens /dev/watchdog; use a
+# 64-128 s timeout and confirm the PMIC restart-on-expiry setting first.
+CONFIG_MAX77620_WATCHDOG=m
+CONFIG_WATCHDOG_SYSFS=y

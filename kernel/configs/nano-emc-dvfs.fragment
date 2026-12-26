@@ -1,0 +1,5 @@
+# Demand-driven EMC: the upstream ACTMON devfreq
+# governor (tegra30-devfreq, T210 node "nvidia,tegra124-actmon" fallback) drives
+# the EMC through the interconnect path of BSP 0067/0068. Module, so the governor
+# is a runtime toggle (modprobe / rmmod tegra30-devfreq, or modprobe.blacklist).
+CONFIG_ARM_TEGRA_DEVFREQ=m

@@ -1,0 +1,20 @@
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/version.h>
+ #include <linux/platform_device.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
+@@ -1614,5 +1615,9 @@
+ }
+ 
+ MODULE_LICENSE("GPL v2");
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
++/* dma-buf importer/exporter symbols live in the DMA_BUF namespace. */
++MODULE_IMPORT_NS("DMA_BUF");
++#endif
+ module_init(gk20a_init);
+ module_exit(gk20a_exit);

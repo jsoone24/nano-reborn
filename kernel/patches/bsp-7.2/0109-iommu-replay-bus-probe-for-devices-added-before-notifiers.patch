@@ -1,0 +1,72 @@
+iommu: replay the bus probe for devices added before the bus notifiers
+
+A device that was created before the IOMMU core listened for new devices gets
+"late IOMMU probe at driver bind, something fishy here!"
+(drivers/iommu/iommu.c). The IOMMU core registers its platform/PCI/... bus
+notifiers in iommu_subsys_init(), a subsys_initcall. The Tegra SMMU registers
+much earlier: tegra_mc_init() is an arch_initcall, and the MC is probed
+synchronously while of_platform_default_populate_init() (arch_initcall_sync)
+creates the DT platform devices in node order. iommu_device_register() ->
+bus_iommu_probe() therefore only sees the devices created before the MC node
+(pcie@1003000, host1x@50000000, gpu@57000000). Devices created after it are
+added while no bus notifier exists, so nothing probes them into an IOMMU
+group. In the p3450 DT the only such nodes with iommus are usb@70090000 (after
+memory-controller@70019000) and the root-level tegra-carveouts node. At driver
+bind, really_probe() -> platform_dma_configure() -> of_dma_configure() ->
+of_iommu_configure() finds dev->iommu == NULL and calls iommu_probe_device()
+itself; dev->driver is already set, so __iommu_probe_device() warns. PCI
+endpoints and host1x children are created after subsys_initcall and are probed
+by the notifier.
+
+Fix the ordering in the core instead of hiding the warning: once the
+notifiers are registered, if any IOMMU is already registered, run
+bus_iommu_probe() over each IOMMU bus again. Devices already in a group
+are skipped by __iommu_probe_device(); the missed ones are probed exactly
+as iommu_device_register() would have probed them (fwspec via
+dma_configure before bind, then default domain setup per group), so
+XUSB keeps the tegra-smmu default domain chosen by BSP 0075 (identity
+unless tegra_smmu.translate lists xusb_host) and tegra-carveouts joins
+the HC group already set up for host1x. Systems without an IOMMU
+registered before subsys_initcall are unchanged.
+
+--- a/drivers/iommu/iommu.c
++++ b/drivers/iommu/iommu.c
+@@ -228,6 +228,7 @@
+ static int __init iommu_subsys_init(void)
+ {
+ 	struct notifier_block *nb;
++	bool early;
+ 
+ 	if (!(iommu_cmd_line & IOMMU_CMD_LINE_DMA_API)) {
+ 		if (IS_ENABLED(CONFIG_IOMMU_DEFAULT_PASSTHROUGH))
+@@ -266,6 +267,30 @@
+ 		bus_register_notifier(iommu_buses[i], &nb[i]);
+ 	}
+ 
++	/*
++	 * An IOMMU registered before this initcall ran bus_iommu_probe() only
++	 * over the devices that existed at that moment. Tegra MC/SMMU does
++	 * this: tegra_mc_init() is an arch_initcall and the MC is probed while
++	 * of_platform_default_populate_init() (arch_initcall_sync) creates the
++	 * DT devices in node order, so every platform device after the MC node
++	 * (e.g. XUSB host, nvidia,carveouts) is added after that bus probe but
++	 * before the notifiers above exist. Such a device was never probed and
++	 * would only be added from of_iommu_configure() at driver bind (late
++	 * probe, WARN in __iommu_probe_device()). Replay the bus probe now that
++	 * the notifiers cover new devices; devices already in a group are
++	 * skipped, and nothing happens when no IOMMU registered early.
++	 */
++	spin_lock(&iommu_device_lock);
++	early = !list_empty(&iommu_device_list);
++	spin_unlock(&iommu_device_lock);
++	for (int i = 0; early && i < ARRAY_SIZE(iommu_buses); i++) {
++		int ret = bus_iommu_probe(iommu_buses[i]);
++
++		if (ret)
++			pr_warn("early IOMMU probe replay on %s failed: %d\n",
++				iommu_buses[i]->name, ret);
++	}
++
+ 	return 0;
+ }
+ subsys_initcall(iommu_subsys_init);

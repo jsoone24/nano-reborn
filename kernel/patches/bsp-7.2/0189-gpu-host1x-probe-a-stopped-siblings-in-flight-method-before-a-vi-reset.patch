@@ -1,0 +1,390 @@
+gpu: host1x: probe a stopped sibling's in-flight method before a VI reset; defer when it is accepted
+
+BSP 0189. A pulse with a stream live ends the other camera's session. The BSP
+0171 recovery has just stopped the other VI channels, and such a channel can
+look busy.
+
+A command processor stopped between methods shows the same frozen
+CBSTAT/FIFO state as one blocked in the engine's register interface; only
+letting it run tells them apart.
+
+- host1x_timeout_busy_probe_enable(dev, on) (exported): an engine opts in.
+  tegra-video registers the R32 VI device at nvhost init; VIC, ISP and
+  everything else never probe.
+- host1x.timeout_busy_probe_ms (0644, default 100, at most 200; 0: off; T210
+  (host1x05) only, a no-op elsewhere): for an opted-in engine, with IF_BUSY
+  and no SHARED_BUSY, when every busy channel of the engine is a sibling this
+  recovery stopped (never the timed-out channel), clear its CMDPROC_STOP, poll
+  CBSTAT, CBREAD and FIFOSTAT until each moved or the time is up, stop it
+  again, and wait up to 2 ms for its output FIFO (OUTFENTRIES) to drain. Moved
+  and drained: HOST1X_TIMEOUT_ENGINE_IF_PROGRESSED (new flag; IF_BUSY stays).
+  One line per probe or per skipped probe, with FIFOSTAT before and after.
+  host1x registers only.
+- tegra_video.argus_vi_busy_probe (0644, default Y; writes update the
+  registration): policy 1 defers an IF_BUSY timeout with IF_PROGRESSED like
+  one without IF_BUSY (counted: argus_vi_reset_stats[8]), without the
+  INCR_SYNCPT_ERROR read. N: the previous behaviour. Policy 2 likewise no
+  longer marks the VI unsafe for such a timeout.
+
+Not accepted in the probe, the timed-out channel itself busy, no-stall
+not armed, or the VI unsafe: the pulse as in 0187/0188. Modules only
+(host1x, tegra-video); host1x gains one exported symbol.
+
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -498,6 +498,61 @@ module_param_named(timeout_busy_guard, host1x_timeout_busy_guard, bool, 0644);
+ MODULE_PARM_DESC(timeout_busy_guard,
+ 		 "Tell engine timeout callbacks when the engine has a host1x method in flight (BSP 0171, default Y)");
+ 
++/*
++ * BSP 0189: host1x.timeout_busy_probe_ms (0644, default 100, at most 200; T210,
++ * host1x05, only): for an engine that opted in
++ * (host1x_timeout_busy_probe_enable(), the R32 VI), when the only channels with
++ * an engine-class method in flight are siblings this recovery stopped (BSP
++ * 0171), let them run again for up to this long and pass
++ * HOST1X_TIMEOUT_ENGINE_IF_PROGRESSED when each moved on. A healthy camera's VI
++ * channel stopped next to a timed-out one shows the same frozen state as a
++ * blocked one; only letting it run tells them apart. 0: no probe. VIC and ISP
++ * never opt in.
++ */
++unsigned int host1x_timeout_busy_probe_ms = 100;
++module_param_named(timeout_busy_probe_ms, host1x_timeout_busy_probe_ms, uint, 0644);
++MODULE_PARM_DESC(timeout_busy_probe_ms,
++		 "Let stopped sibling channels of an opted-in engine (R32 VI) with an engine method in flight run this long to see whether it is accepted (BSP 0189, default 100, at most 200, 0 off; T210 host1x05 only)");
++
++#define HOST1X_PROBE_DEVS	4
++static struct device *host1x_probe_devs[HOST1X_PROBE_DEVS];
++static DEFINE_SPINLOCK(host1x_probe_lock);
++
++int host1x_timeout_busy_probe_enable(struct device *engine, bool on)
++{
++	int i, free = -1, err = 0;
++
++	spin_lock(&host1x_probe_lock);
++	for (i = 0; i < HOST1X_PROBE_DEVS; i++) {
++		if (host1x_probe_devs[i] == engine)
++			break;
++		if (!host1x_probe_devs[i] && free < 0)
++			free = i;
++	}
++	if (i < HOST1X_PROBE_DEVS) {
++		if (!on)
++			WRITE_ONCE(host1x_probe_devs[i], NULL);
++	} else if (on) {
++		if (free >= 0)
++			WRITE_ONCE(host1x_probe_devs[free], engine);
++		else
++			err = -ENOSPC;
++	}
++	spin_unlock(&host1x_probe_lock);
++	return err;
++}
++EXPORT_SYMBOL(host1x_timeout_busy_probe_enable);
++
++bool host1x_timeout_busy_probe_wanted(struct device *engine)
++{
++	int i;
++
++	for (i = 0; i < HOST1X_PROBE_DEVS; i++)
++		if (READ_ONCE(host1x_probe_devs[i]) == engine)
++			return true;
++	return false;
++}
++
+ /*
+  * BSP 0176: host1x.timeout_fast_stats (0444): outcome counters of the fast
+  * timeout check, so a physical run can tell "not armed" from "armed and
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -407,6 +407,8 @@ struct host1x_cdma {
+ /* BSP 0171 (cdma.c): timeout recovery serialization and the engine interface check */
+ extern bool host1x_timeout_serialize;
+ extern bool host1x_timeout_busy_guard;
++extern unsigned int host1x_timeout_busy_probe_ms;	/* BSP 0189 */
++bool host1x_timeout_busy_probe_wanted(struct device *engine);
+ bool host1x_timeout_serial_claim(struct device *dev, s64 *waited_us);
+ void host1x_timeout_serial_release(struct device *dev);
+ /* BSP 0171: channel puts outside every timeout work */
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -381,6 +381,119 @@ static unsigned long cdma_timeout_stop_siblings(struct host1x *host, struct host
+ 	return stopped;
+ }
+ 
++/*
++ * BSP 0189: host1x.timeout_busy_probe_ms, after cdma_timeout_engine_flags(),
++ * for an engine that opted in: with IF_BUSY and no SHARED_BUSY, when every
++ * channel of @ch's engine with an engine-class method in flight is a
++ * sibling in @stopped (not @ch), let those run again (CMDPROC_STOP cleared)
++ * for up to the probe time and watch CBSTAT, CBREAD and the command FIFO: a
++ * command processor blocked on a method moves none of them. Then stop them
++ * again and require their output FIFOs (OUTFENTRIES, methods posted to the
++ * engine) to drain within HOST1X_PROBE_SETTLE_US. Both: IF_PROGRESSED.
++ * host1x registers only, no engine access; the cdma lock of @ch is held,
++ * sleeps between the polls. T210 only: host1x05 (HOST1X_HW 5) here, whose
++ * channel registers R32 nvhost names hw_host1x04_channel.h.
++ */
++#define HOST1X_PROBE_MAX_CH	16
++#define HOST1X_PROBE_SETTLE_US	2000
++#define HOST1X_FIFOSTAT_OUTFENTRIES_V(r)	(((r) >> 24) & 0x1f)	/* T210 */
++
++static noinline_for_stack unsigned int cdma_timeout_busy_probe(struct host1x *host,
++							       struct host1x_channel *ch,
++							       unsigned long stopped,
++							       unsigned int flags)
++{
++	unsigned int flags_out = 0;
++#if HOST1X_HW == 5
++	unsigned int ms = min(READ_ONCE(host1x_timeout_busy_probe_ms), 200u);
++	unsigned long busy = 0, moved = 0, settled = 0;
++	u32 cbstat0[HOST1X_PROBE_MAX_CH], cbread0[HOST1X_PROBE_MAX_CH];
++	u32 fifo0[HOST1X_PROBE_MAX_CH], fifo1[HOST1X_PROBE_MAX_CH];
++	unsigned int i, n = min_t(unsigned int, host->info->nb_channels, HOST1X_PROBE_MAX_CH);
++	const char *skip = NULL;
++	ktime_t start, deadline;
++	s64 took;
++
++	if (!ms || !(flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY) || (flags & HOST1X_TIMEOUT_ENGINE_SHARED_BUSY) ||
++	    !host1x_timeout_busy_probe_wanted(ch->dev))
++		return 0;
++	for (i = 0; i < n; i++) {
++		struct host1x_channel *c = &host->channel_list.channels[i];
++		u32 cbstat, fifostat;
++
++		if (!test_bit(i, host->channel_list.allocated_channels) || c->dev != ch->dev)
++			continue;
++		cbstat = host1x_sync_readl(host, HOST1X_SYNC_CBSTAT(c->id));
++		fifostat = host1x_ch_readl(c, HOST1X_CHANNEL_FIFOSTAT);
++		if (HOST1X_SYNC_CBSTAT_CBCLASS_V(cbstat) == HOST1X_CLASS_HOST1X ||
++		    HOST1X_CHANNEL_FIFOSTAT_CFEMPTY_V(fifostat))
++			continue;
++		if (c == ch) {
++			skip = "the timed-out channel itself";
++			break;
++		}
++		if (!test_bit(c->id, &stopped)) {
++			skip = "a channel this recovery did not stop";
++			break;
++		}
++		cbstat0[i] = cbstat;
++		cbread0[i] = host1x_sync_readl(host, HOST1X_SYNC_CBREAD(c->id));
++		fifo0[i] = fifostat;
++		__set_bit(i, &busy);
++	}
++	if (!skip && !busy)
++		skip = "no busy channel left";
++	if (skip) {
++		dev_warn(host->dev, "timeout: channel %u: engine method in flight not probed: %s (BSP 0189)\n",
++			 ch->id, skip);
++		return 0;
++	}
++	start = ktime_get();
++	deadline = ktime_add_ms(start, ms);
++	for_each_set_bit(i, &busy, HOST1X_PROBE_MAX_CH)
++		cdma_hw_cmdproc_stop(host, &host->channel_list.channels[i], false);
++	for (;;) {
++		for_each_set_bit(i, &busy, HOST1X_PROBE_MAX_CH) {
++			struct host1x_channel *c = &host->channel_list.channels[i];
++
++			if (test_bit(i, &moved))
++				continue;
++			if (host1x_sync_readl(host, HOST1X_SYNC_CBSTAT(c->id)) != cbstat0[i] ||
++			    host1x_sync_readl(host, HOST1X_SYNC_CBREAD(c->id)) != cbread0[i] ||
++			    HOST1X_CHANNEL_FIFOSTAT_CFEMPTY_V(host1x_ch_readl(c, HOST1X_CHANNEL_FIFOSTAT)))
++				__set_bit(i, &moved);
++		}
++		if (moved == busy || !ktime_before(ktime_get(), deadline))
++			break;
++		usleep_range(200, 500);
++	}
++	for_each_set_bit(i, &busy, HOST1X_PROBE_MAX_CH)
++		cdma_hw_cmdproc_stop(host, &host->channel_list.channels[i], true);
++	took = ktime_us_delta(ktime_get(), start);
++	/* stopped again: what they posted to the engine must be accepted */
++	deadline = ktime_add_us(ktime_get(), HOST1X_PROBE_SETTLE_US);
++	for (;;) {
++		for_each_set_bit(i, &busy, HOST1X_PROBE_MAX_CH) {
++			fifo1[i] = host1x_ch_readl(&host->channel_list.channels[i], HOST1X_CHANNEL_FIFOSTAT);
++			if (!HOST1X_FIFOSTAT_OUTFENTRIES_V(fifo1[i]))
++				__set_bit(i, &settled);
++		}
++		if (settled == busy || !ktime_before(ktime_get(), deadline))
++			break;
++		udelay(50);
++	}
++	if (moved == busy && settled == busy)
++		flags_out = HOST1X_TIMEOUT_ENGINE_IF_PROGRESSED;
++	i = find_first_bit(&busy, HOST1X_PROBE_MAX_CH);
++	dev_warn(host->dev,
++		 "timeout: channel %u: engine method in flight on channel(s) %#lx: %s (moved %#lx, output FIFO empty %#lx, FIFOSTAT %08x -> %08x) after %lld us of the %u ms probe (BSP 0189)\n",
++		 ch->id, busy, flags_out ? "the engine was accepting methods during the probe" :
++		 "not accepted, the engine interface may be blocked",
++		 moved, settled, fifo0[i], fifo1[i], took, ms);
++#endif
++	return flags_out;
++}
++
+ static void cdma_timeout_restart_siblings(struct host1x *host, unsigned long stopped)
+ {
+ 	unsigned int i;
+@@ -742,6 +855,7 @@ take_lock:
+ 
+ 	/* BSP 0171: is the engine's register interface blocked? */
+ 	cdma->timeout_flags = cdma_timeout_engine_flags(host1x, ch, stopped);
++	cdma->timeout_flags |= cdma_timeout_busy_probe(host1x, ch, stopped, cdma->timeout_flags);
+ 
+ 	/*
+ 	 * BSP 0170: before the freeze (the command processor is stopped, the
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -258,6 +258,38 @@ module_param(argus_vi_timeout_reset, bool, 0644);
+ MODULE_PARM_DESC(argus_vi_timeout_reset,
+ 		 "Reset the VI on a VI channel timeout like R32 nvhost_module_reset() (BSP 0187, default Y)");
+ 
++/*
++ * BSP 0189: tegra_video.argus_vi_busy_probe (0644, default Y): with policy 1, a
++ * timeout whose IF_BUSY channels were all accepted in the
++ * host1x.timeout_busy_probe_ms probe (HOST1X_TIMEOUT_ENGINE_IF_PROGRESSED) is
++ * deferred like one without IF_BUSY. Otherwise the stopped VI channel of a
++ * healthy camera alone would cause a pulse that ends its session. N: the
++ * previous behaviour (IF_BUSY always pulses).
++ */
++static bool argus_vi_busy_probe = true;
++static struct device *argus_vi_probe_dev;	/* opted in with host1x */
++static DEFINE_MUTEX(argus_vi_probe_lock);	/* the two above with the registration */
++
++static int argus_vi_busy_probe_set(const char *val, const struct kernel_param *kp)
++{
++	int ret;
++
++	mutex_lock(&argus_vi_probe_lock);
++	ret = param_set_bool(val, kp);
++	if (!ret && argus_vi_probe_dev)
++		host1x_timeout_busy_probe_enable(argus_vi_probe_dev, argus_vi_busy_probe);
++	mutex_unlock(&argus_vi_probe_lock);
++	return ret;
++}
++
++static const struct kernel_param_ops argus_vi_busy_probe_ops = {
++	.set = argus_vi_busy_probe_set,
++	.get = param_get_bool,
++};
++module_param_cb(argus_vi_busy_probe, &argus_vi_busy_probe_ops, &argus_vi_busy_probe, 0644);
++MODULE_PARM_DESC(argus_vi_busy_probe,
++		 "Defer a VI timeout with a VI method in flight that host1x.timeout_busy_probe_ms saw accepted (BSP 0189, default Y)");
++
+ static bool argus_vi_syncpt_nostall = true;
+ module_param(argus_vi_syncpt_nostall, bool, 0644);
+ MODULE_PARM_DESC(argus_vi_syncpt_nostall,
+@@ -281,11 +313,11 @@ MODULE_PARM_DESC(argus_vi_reset_policy,
+ 
+ enum { ARGUS_VI_RST_DONE, ARGUS_VI_RST_FAILED, ARGUS_VI_RST_SKIPPED, ARGUS_VI_REGS_REFUSED,
+        ARGUS_VI_RST_RAW_BUSY, ARGUS_VI_RST_DEFERRED, ARGUS_VI_RST_BUSY_PULSE,
+-       ARGUS_VI_CNTRL_WRITES, ARGUS_VI_RST_STATS };
++       ARGUS_VI_CNTRL_WRITES, ARGUS_VI_RST_PROBED, ARGUS_VI_RST_STATS };
+ static unsigned int argus_vi_reset_stats[ARGUS_VI_RST_STATS];
+ module_param_array(argus_vi_reset_stats, uint, NULL, 0444);
+ MODULE_PARM_DESC(argus_vi_reset_stats,
+-		 "VI timeout resets done, failed, skipped; raw register accesses refused; resets with an access running (BSP 0187); timeouts left unreset with a stream live; resets with a stream live (method in flight or no-stall not armed); user writes of INCR_SYNCPT_CNTRL (BSP 0188)");
++		 "VI timeout resets done, failed, skipped; raw register accesses refused; resets with an access running (BSP 0187); timeouts left unreset with a stream live; resets with a stream live (method in flight or no-stall not armed); user writes of INCR_SYNCPT_CNTRL (BSP 0188); deferred after an accepted busy probe (BSP 0189)");
+ 
+ /* bwmgr_bw_to_freq() / bwmgr_freq_to_bw() on T210 (16 bytes per EMC clock). */
+ #define EMC_BYTES_PER_CLK	16
+@@ -622,22 +654,32 @@ static void tegra_argus_vi_engine_reset(void *data, unsigned int flags)
+ 		/* BSP 0188: leave the live streams' VI state alone, when safe */
+ 		if (!nostall || !va->nostall_armed)
+ 			keep = "syncpt no-stall not armed";
+-		else if (flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY)
+-			keep = "a VI method in flight";
++		else if ((flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY) &&
++			 !(READ_ONCE(argus_vi_busy_probe) && (flags & HOST1X_TIMEOUT_ENGINE_IF_PROGRESSED)))
++			keep = flags & HOST1X_TIMEOUT_ENGINE_IF_PROGRESSED ?
++			       "a VI method in flight (accepted in the probe, argus_vi_busy_probe=N)" :
++			       "a VI method in flight";
+ 		else if (va->vi_unsafe)
+ 			keep = "the VI is marked unsafe";
+ 		if (!keep) {
+ 			tegra_argus_vi_count(ARGUS_VI_RST_DEFERRED);
++			if (flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY)
++				tegra_argus_vi_count(ARGUS_VI_RST_PROBED);	/* BSP 0189 */
+ 			mutex_unlock(&va->regs_lock);
+ 			/* read only: user space may read and clear it for its own recovery */
+ 			errbits = 0;
+-			gate = tegra_argus_vi_access_begin(va, false);
++			gate = "a VI method in flight";	/* BSP 0189: no CPU access then */
++			if (!(flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY))
++				gate = tegra_argus_vi_access_begin(va, false);
+ 			if (!gate) {
+ 				errbits = readl(vi->iomem + VI_CFG_VI_INCR_SYNCPT_ERROR);
+ 				tegra_argus_vi_access_end(va);
+ 			}
+-			dev_warn_ratelimited(vi->dev, "argus: VI not reset after a channel timeout: %d camera stream(s) live, policy %u, syncpt no-stall armed, INCR_SYNCPT_ERROR %#x%s (BSP 0188)\n",
+-					     live, policy, errbits, gate ? " (not read)" : "");
++			dev_warn_ratelimited(vi->dev, "argus: VI not reset after a channel timeout: %d camera stream(s) live, policy %u, syncpt no-stall armed%s, INCR_SYNCPT_ERROR %#x%s (BSP 0188)\n",
++					     live, policy,
++					     flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY ?
++					     ", VI method in flight accepted in the probe (BSP 0189)" : "",
++					     errbits, gate ? " (not read)" : "");
+ 			return;
+ 		}
+ 		if (policy == ARGUS_VI_POLICY_NEVER) {
+@@ -753,6 +795,7 @@ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+ 		.regs_end = tegra_argus_vi_regs_end,
+ 	};
+ 	struct nvhost_chan_dev *nv;
++	int err;
+ 
+ 	res = platform_get_resource(to_platform_device(vi->dev), IORESOURCE_MEM, 0);
+ 	if (!res) {
+@@ -793,6 +836,13 @@ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+ 		goto unmap;
+ 	}
+ 	va->nvhost = nv;
++	/* BSP 0189: the VI channels' busy probe in the host1x timeout work */
++	mutex_lock(&argus_vi_probe_lock);
++	argus_vi_probe_dev = vi->dev;
++	err = host1x_timeout_busy_probe_enable(vi->dev, argus_vi_busy_probe);
++	mutex_unlock(&argus_vi_probe_lock);
++	if (err)
++		dev_warn(vi->dev, "argus: host1x busy probe not enabled: %d (BSP 0189)\n", err);
+ 	dev_info(vi->dev, "argus: /dev/nvhost-vi (class 0x%x, module %u, aperture %pa+%#x)\n",
+ 		 R32_VI_CLASS, R32_VI_MODULEID, &res->start, R32_VI_APERTURE_SIZE);
+ 	return;
+@@ -808,6 +858,13 @@ static void tegra_argus_nvhost_exit(struct tegra_vi_argus *va)
+ {
+ 	struct reset_control *rst;
+ 
++	mutex_lock(&argus_vi_probe_lock);	/* BSP 0189 */
++	if (argus_vi_probe_dev == va->vi->dev) {
++		argus_vi_probe_dev = NULL;
++		host1x_timeout_busy_probe_enable(va->vi->dev, false);
++	}
++	mutex_unlock(&argus_vi_probe_lock);
++
+ 	if (va->nvhost)
+ 		tegra_nvhost_channel_unregister(va->nvhost);
+ 	va->nvhost = NULL;
+--- a/include/linux/host1x.h
++++ b/include/linux/host1x.h
+@@ -458,6 +458,21 @@ struct host1x_job {
+  */
+ #define HOST1X_TIMEOUT_ENGINE_SHARED_BUSY	BIT(1)
+ 
++/*
++ * BSP 0189: with HOST1X_TIMEOUT_ENGINE_IF_BUSY, every channel that had the
++ * engine-class method in flight was a sibling this recovery had stopped,
++ * and each moved on (CBSTAT or CBREAD changed, or its FIFO emptied) when
++ * host1x.timeout_busy_probe_ms let it run again, and after it was stopped
++ * again its output FIFO drained: the engine was accepting methods during
++ * the probe. Only for engines that opted in with
++ * host1x_timeout_busy_probe_enable(); IF_BUSY stays set (a stopped sibling
++ * can again sit on a method).
++ */
++#define HOST1X_TIMEOUT_ENGINE_IF_PROGRESSED	BIT(2)
++
++/* BSP 0189: opt an engine device in or out of that probe (host1x.timeout_busy_probe_ms). */
++int host1x_timeout_busy_probe_enable(struct device *engine, bool on);
++
+ /* At most 10 syncpoints per R32 submit (NVHOST_SUBMIT_MAX_NUM_SYNCPT_INCRS). */
+ #define HOST1X_JOB_MAX_EXTRA_SYNCPTS	9
+ 

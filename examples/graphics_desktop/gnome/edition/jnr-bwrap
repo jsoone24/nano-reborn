@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: /usr/bin/bwrap.  bubblewrap's own binary is diverted to /usr/lib/jnr-bwrap/bwrap (local
+# dpkg diversion with --rename; bubblewrap upgrades land there).
+#
+# WebKitGTK starts each web process as "/usr/bin/bwrap --args FD -- /usr/lib/<triplet>/<api>/WebKitWebProcess ...".
+# Its launcher binds /usr, /etc/ld.so.cache and the GPU nodes of desktop drivers (/dev/dri, /dev/nvidia*, /dev/mali,
+# ...), but not what the NVIDIA R36 EGL driver of this image needs: the library directories under /opt that
+# /etc/ld.so.conf.d lists (the cache inside the sandbox points there) and the Tegra GPU nodes: /dev/nvmap and the
+# nvgpu control node (/dev/nvgpu/igpu0/ctrl, a link to /dev/nvhost-ctrl-gpu; channels and address spaces are fds
+# returned by its ioctls).  The debugger/profiler nodes (igpu0/dbg, prof) stay out.  Without them glvnd finds no EGL vendor in the web process and WebKit aborts ("Could not create
+# default EGL display: EGL_BAD_PARAMETER"); webkitgtk-6.0 always sandboxes.  For that command form only, the same
+# directories (read-only) and those GPU nodes are added after WebKit's own options, so WebKit's /dev and mounts are
+# set up first; nothing else in the sandbox changes.  Every other bwrap call is passed through unchanged.
+REAL=/usr/lib/jnr-bwrap/bwrap
+if [ "$#" -ge 4 ] && [ "$1" = --args ] && [ "$3" = -- ]; then
+	case "$4" in
+	/usr/lib/*/webkitgtk-6.0/WebKitWebProcess|/usr/lib/*/webkit2gtk-4.0/WebKitWebProcess|/usr/lib/*/webkit2gtk-4.1/WebKitWebProcess)
+		fd=$2
+		shift 3
+		extra=$(cat /etc/ld.so.conf.d/*.conf 2>/dev/null | while read -r d _; do
+			case "$d" in /opt/*..*) ;; /opt/?*) printf ' --ro-bind-try %s %s' "$d" "$d" ;; esac
+		done)
+		set -f
+		# shellcheck disable=SC2086
+		exec "$REAL" --args "$fd" $extra --dev-bind-try /dev/nvmap /dev/nvmap --dev-bind-try /dev/nvgpu /dev/nvgpu \
+			--dev-bind-try /dev/nvhost-ctrl-gpu /dev/nvhost-ctrl-gpu -- "$@"
+		;;
+	esac
+fi
+exec "$REAL" "$@"

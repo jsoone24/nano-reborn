@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: desktop "L4T-README".  L4T R32 opened the README volume of the USB device-mode gadget
+# (/media/$USER/L4T-README, mounted only while a host PC was connected).  This system opens a local folder with the
+# README files of Nano Reborn.  "nano-reborn-sdk install --component jetson-linux-readme" adds NVIDIA's own R32.7.6 texts.
+exec xdg-open /usr/share/doc/nano-reborn/L4T-README

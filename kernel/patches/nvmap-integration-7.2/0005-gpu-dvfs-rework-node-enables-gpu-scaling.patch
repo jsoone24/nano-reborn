@@ -1,0 +1,17 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -39,3 +39,14 @@
+ &tegra_car {
+ 	phandle = <0x26>;
+ };
++
++/*
++ * nvgpu's T210 platform (WAR for bug 1547668) disables GPU frequency scaling
++ * and with it the GPU EMC floor unless this node is available. The stock
++ * Nano DT has it (L4T tegra210-porg-p3448-common.dtsi).
++ */
++/ {
++	gpu-dvfs-rework {
++		status = "okay";
++	};
++};

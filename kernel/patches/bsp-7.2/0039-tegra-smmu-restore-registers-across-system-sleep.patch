@@ -1,0 +1,174 @@
+--- a/include/soc/tegra/mc.h
++++ b/include/soc/tegra/mc.h
+@@ -103,6 +103,8 @@
+ 				    const struct tegra_smmu_soc *soc,
+ 				    struct tegra_mc *mc);
+ void tegra_smmu_remove(struct tegra_smmu *smmu);
++int tegra_smmu_suspend(struct tegra_smmu *smmu);
++int tegra_smmu_resume(struct tegra_smmu *smmu);
+ #else
+ static inline struct tegra_smmu *
+ tegra_smmu_probe(struct device *dev, const struct tegra_smmu_soc *soc,
+@@ -114,6 +116,16 @@
+ static inline void tegra_smmu_remove(struct tegra_smmu *smmu)
+ {
+ }
++
++static inline int tegra_smmu_suspend(struct tegra_smmu *smmu)
++{
++	return 0;
++}
++
++static inline int tegra_smmu_resume(struct tegra_smmu *smmu)
++{
++	return 0;
++}
+ #endif
+ 
+ struct tegra_mc_reset {
+--- a/drivers/iommu/tegra-smmu.c
++++ b/drivers/iommu/tegra-smmu.c
+@@ -48,6 +48,9 @@
+ 
+ 	struct dentry *debugfs;
+ 
++	/* register image kept across system sleep (SC7 powers off the MC) */
++	u32 *saved;
++
+ 	struct iommu_device iommu;	/* IOMMU Core code handle */
+ };
+ 
+@@ -1027,6 +1030,86 @@
+ 	}
+ }
+ 
++static unsigned int tegra_smmu_saved_words(const struct tegra_smmu_soc *soc)
++{
++	return 3 + soc->num_asids + soc->num_swgroups + soc->num_clients;
++}
++
++/*
++ * System sleep: the SMMU registers live in the memory controller, which is
++ * in the core power domain that Tegra210 SC7 switches off. Upstream keeps
++ * no suspend state (L4T 4.9 reprograms it in tegra_smmu_resume()). Save the
++ * raw image late (noirq, after every SMMU master suspended) and write it
++ * back early, before any master resumes. Restoring an unchanged image (s2idle,
++ * pm_test) is idempotent.
++ */
++int tegra_smmu_suspend(struct tegra_smmu *smmu)
++{
++	const struct tegra_smmu_soc *soc;
++	unsigned int i, n = 0;
++	u32 *s;
++
++	if (!smmu)
++		return 0;
++	if (!smmu->saved)
++		return -ENOMEM;
++
++	soc = smmu->soc;
++	s = smmu->saved;
++
++	mutex_lock(&smmu->lock);
++	s[n++] = smmu_readl(smmu, SMMU_CONFIG);
++	s[n++] = smmu_readl(smmu, SMMU_TLB_CONFIG);
++	s[n++] = smmu_readl(smmu, SMMU_PTC_CONFIG);
++	for (i = 0; i < soc->num_asids; i++) {
++		smmu_writel(smmu, SMMU_PTB_ASID_VALUE(i), SMMU_PTB_ASID);
++		s[n++] = smmu_readl(smmu, SMMU_PTB_DATA);
++	}
++	for (i = 0; i < soc->num_swgroups; i++)
++		s[n++] = smmu_readl(smmu, soc->swgroups[i].reg);
++	for (i = 0; i < soc->num_clients; i++)
++		s[n++] = smmu_readl(smmu, soc->clients[i].regs.smmu.reg);
++	mutex_unlock(&smmu->lock);
++
++	return 0;
++}
++
++int tegra_smmu_resume(struct tegra_smmu *smmu)
++{
++	const struct tegra_smmu_soc *soc;
++	unsigned int i, n = 3;
++	const u32 *s;
++
++	if (!smmu || !smmu->saved)
++		return 0;
++
++	soc = smmu->soc;
++	s = smmu->saved;
++
++	mutex_lock(&smmu->lock);
++	if (smmu_readl(smmu, SMMU_CONFIG) != s[0])
++		dev_info(smmu->dev, "SMMU state lost in sleep, restoring\n");
++	smmu_writel(smmu, s[1], SMMU_TLB_CONFIG);
++	smmu_writel(smmu, s[2], SMMU_PTC_CONFIG);
++	for (i = 0; i < soc->num_asids; i++) {
++		smmu_writel(smmu, SMMU_PTB_ASID_VALUE(i), SMMU_PTB_ASID);
++		smmu_writel(smmu, s[n++], SMMU_PTB_DATA);
++	}
++	for (i = 0; i < soc->num_swgroups; i++)
++		smmu_writel(smmu, s[n++], soc->swgroups[i].reg);
++	for (i = 0; i < soc->num_clients; i++)
++		smmu_writel(smmu, s[n++], soc->clients[i].regs.smmu.reg);
++	smmu_flush_ptc_all(smmu);
++	smmu_flush_tlb(smmu);
++	smmu_writel(smmu, s[0], SMMU_CONFIG);
++	smmu_flush(smmu);
++	mutex_unlock(&smmu->lock);
++
++	tegra_smmu_ahb_enable();
++
++	return 0;
++}
++
+ static int tegra_smmu_swgroups_show(struct seq_file *s, void *data)
+ {
+ 	struct tegra_smmu *smmu = s->private;
+@@ -1128,6 +1211,11 @@
+ 	if (!smmu->asids)
+ 		return ERR_PTR(-ENOMEM);
+ 
++	smmu->saved = devm_kcalloc(dev, tegra_smmu_saved_words(soc),
++				   sizeof(*smmu->saved), GFP_KERNEL);
++	if (!smmu->saved)
++		return ERR_PTR(-ENOMEM);
++
+ 	INIT_LIST_HEAD(&smmu->groups);
+ 	mutex_init(&smmu->lock);
+ 
+--- a/drivers/memory/tegra/mc.c
++++ b/drivers/memory/tegra/mc.c
+@@ -1021,6 +1021,20 @@
+ 		icc_sync_state(dev);
+ }
+ 
++static int tegra_mc_suspend_noirq(struct device *dev)
++{
++	struct tegra_mc *mc = dev_get_drvdata(dev);
++
++	return tegra_smmu_suspend(mc->smmu);
++}
++
++static int tegra_mc_resume_noirq(struct device *dev)
++{
++	struct tegra_mc *mc = dev_get_drvdata(dev);
++
++	return tegra_smmu_resume(mc->smmu);
++}
++
+ static int tegra_mc_resume(struct device *dev)
+ {
+ 	struct tegra_mc *mc = dev_get_drvdata(dev);
+@@ -1033,7 +1047,10 @@
+ 	return 0;
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(tegra_mc_pm_ops, NULL, tegra_mc_resume);
++static const struct dev_pm_ops tegra_mc_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(NULL, tegra_mc_resume)
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(tegra_mc_suspend_noirq, tegra_mc_resume_noirq)
++};
+ 
+ static struct platform_driver tegra_mc_driver = {
+ 	.driver = {

@@ -1,0 +1,24 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVIDIA\-BUG\-REPORT\-TEGRA.SH 8 "2026\-12\-23" "Nano Reborn" "System administration"
+.SH NAME
+nvidia\-bug\-report\-tegra.sh \- collect logs for a problem report
+.SH SYNOPSIS
+.B sudo nvidia\-bug\-report\-tegra.sh [\-o FILE]
+.SH DESCRIPTION
+Writes logs and information about the system into one text file and sends nothing. Without \-o the file is nvidia\-bug\-report\-tegra.log in the current folder.
+.PP
+MAC addresses, serial numbers and Wi\-Fi names are masked. Read the file before you publish it: logs can still hold names and addresses of your network.
+.SH OPTIONS
+.TP
+.B \-o FILE
+Write to this file.
+.SH EXAMPLES
+.nf
+export DISPLAY=:0
+xhost +si:localuser:root       # for the part about the display
+sudo nvidia\-bug\-report\-tegra.sh
+.fi
+.SH SEE ALSO
+.BR jnr\-camera\-report (8),
+.BR nv_get_dram_info (8)

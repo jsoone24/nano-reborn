@@ -1,0 +1,146 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-HWENC 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jnr\-hwenc \- encode H.264 or H.265 video with the hardware encoder
+.SH SYNOPSIS
+.B jnr\-hwenc \-\-codec
+.BR h264 | h265
+.B \-\-width
+.I W
+.B \-\-height
+.I H
+.B \-\-fps
+.IR N [/ D ]
+.RB [ \-\-format
+.BR i420 | nv12 ]
+.RB [ \-\-bitrate
+.IR BPS ]
+.RB [ \-\-iframeinterval
+.IR N ]
+.RI [ "encoder settings" ]
+.RB < \fIframes
+.RB > \fIstream
+.br
+.B jnr\-hwenc \-\-dry\-run
+.I options
+.br
+.B jnr\-hwenc \-\-help
+|
+.B \-\-version
+.SH DESCRIPTION
+The program reads raw video frames from standard input and writes an H.264 or H.265 elementary stream to standard output. The encoder of the Tegra X1 does the work.
+.PP
+The hardware encoder needs the driver files of Jetson Linux R32.7.6, and the rest of the system uses those of R36.4.4. The two must not be in one process. So this program runs on its own, loads only the R32 files, and stops with exit status 65 if it finds others in its process. Start it from a pipeline, a script or a program of yours.
+.SH OPTIONS
+.TP
+.BR "\-\-codec h264" | h265
+Kind of video. Required.
+.TP
+.BI "\-\-width " "W " "\-\-height " H
+Size of a frame: even numbers from 32 to 4096. Required. The encoder itself refuses some of the smallest sizes; in tests H.264 failed at 32x32 and H.265 at 80x80 and below.
+.TP
+.BI "\-\-fps " N\fR[\fB/\fID\fR]
+Frames per second, for example 30 or 30000/1001. Required.
+.TP
+.BR "\-\-format i420" | nv12
+Layout of the frames. The default is i420.
+.TP
+.BI "\-\-bitrate " BPS
+Target in bits per second, from 10000 to 200000000. The default is 4000000.
+.TP
+.BI "\-\-iframeinterval " N
+Frames between two I frames.
+.TP
+.BI "\-\-idrinterval " N
+Frames between two IDR frames. A player can start or seek only at an IDR frame.
+.TP
+.BR "\-\-profile baseline" | main | high
+Profile of the stream. H.265 has only main.
+.TP
+.BR "\-\-control\-rate vbr" | cbr
+Variable or constant bit rate.
+.TP
+.BI "\-\-peak\-bitrate " BPS
+Highest bit rate with
+.BR "\-\-control\-rate vbr" .
+.TP
+.BR "\-\-preset disable" | ultrafast | fast | medium | slow
+Speed against quality. A slower preset gives a better picture at the same bit rate.
+.TP
+.BI "\-\-vbv\-size " N
+Size of the virtual buffer that limits how much the bit rate changes.
+.TP
+.B \-\-twopass\-cbr
+Constant bit rate in two passes.
+.TP
+.B \-\-maxperf
+Run the encoder in its maximum performance mode.
+.TP
+.BR \-h ", " \-\-help
+Show the options.
+.TP
+.B \-\-version
+Show the version.
+.PP
+For a setting that you leave out, the encoder uses its own default.
+.SS For programs that start jnr\-hwenc
+.TP
+.B \-\-framed
+Write one record for each encoded frame in place of a plain stream: four 32\-bit numbers (0x3145484a, size in bytes, flags with bit 0 for a key frame, sequence number), then the data.
+.TP
+.BI "\-\-control\-fd " N
+Read commands from the open file descriptor N while the encoder runs, one in each line:
+.BI "bitrate " BPS
+or
+.BR idr ,
+which makes the next frame an IDR frame.
+.SS For tests
+.TP
+.B \-\-dry\-run
+Open the encoder, print a report about the loaded libraries, and encode nothing.
+.TP
+.B \-\-audit
+Print the same report on standard error after the encode.
+.TP
+.BI "\-\-hold " SECONDS
+Stay alive for up to 600 seconds after the report, to look at the process.
+.TP
+.BR "\-\-egl\-isolation dirs" | filenames | both
+How the program keeps EGL platform files of the system out of its process. For tests. The default is dirs.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 64
+Wrong option.
+.TP
+.B 65
+Refused: driver files of another release are in the process.
+.TP
+.B 66
+The R32 driver files are missing.
+.TP
+.B 70
+Error in the encoder or in the input.
+.SH EXAMPLES
+Make a test video, encode it, and put it into an MP4 file:
+.PP
+.nf
+gst\-launch\-1.0 \-q videotestsrc num\-buffers=300 ! \e
+  video/x\-raw,format=I420,width=1920,height=1080,framerate=30/1 ! \e
+  fdsink fd=1 | \e
+  jnr\-hwenc \-\-codec h264 \-\-width 1920 \-\-height 1080 \-\-fps 30 > test.h264
+ffmpeg\-nvmpi \-framerate 30 \-i test.h264 \-c copy test.mp4
+.fi
+.SH NOTES
+The GStreamer elements
+.B nvv4l2h264enc
+and
+.B nvv4l2h265enc
+of this system start this program. In a GStreamer pipeline, use them. Their settings:
+.B gst\-inspect\-1.0 nvv4l2h264enc
+.SH SEE ALSO
+.BR ffmpeg\-nvmpi (1),
+.BR nvgstplayer\-1.0 (1)

@@ -1,0 +1,455 @@
+--- a/drivers/soc/tegra/Kconfig
++++ b/drivers/soc/tegra/Kconfig
+@@ -187,6 +187,17 @@ config TEGRA210_VPR_PROTECT
+ 	  GPU leaves reset. Consumers (nvmap VPR heap, nvgpu secure buffer) are
+ 	  enabled separately.
+ 
++config TEGRA210_SC7_DIAG
++	bool "Tegra210 SC7 deep-sleep diagnostics (canary, CRC)"
++	depends on ARCH_TEGRA_210_SOC && ARM64 && PM_SLEEP
++	select CRC32
++	help
++	  Runtime-armed diagnostics for Tegra210 SC7: a generation-tagged page
++	  canary and a kernel text/rodata CRC written at syscore suspend and
++	  checked at syscore resume and after device resume, and an MC SMMU /
++	  CAR / PMC register snapshot. Inert until tegra210_sc7_diag.enable is
++	  written. Not for production images.
++
+ config SOC_TEGRA20_VOLTAGE_COUPLER
+ 	bool "Voltage scaling support for Tegra20 SoCs"
+ 	depends on ARCH_TEGRA_2x_SOC || COMPILE_TEST
+--- a/drivers/soc/tegra/Makefile
++++ b/drivers/soc/tegra/Makefile
+@@ -6,6 +6,7 @@ obj-y += common.o
+ obj-$(CONFIG_SOC_TEGRA_FLOWCTRL) += flowctrl.o
+ obj-$(CONFIG_SOC_TEGRA_PMC) += pmc.o
+ obj-$(CONFIG_TEGRA210_VPR_PROTECT) += tegra210-vpr.o
++obj-$(CONFIG_TEGRA210_SC7_DIAG) += tegra210-sc7-diag.o
+ obj-$(CONFIG_SOC_TEGRA20_VOLTAGE_COUPLER) += regulators-tegra20.o
+ obj-$(CONFIG_SOC_TEGRA30_VOLTAGE_COUPLER) += regulators-tegra30.o
+ obj-$(CONFIG_ARCH_TEGRA_186_SOC) += ari-tegra186.o
+--- /dev/null
++++ b/drivers/soc/tegra/tegra210-sc7-diag.c
+@@ -0,0 +1,422 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Tegra210 SC7 (deep sleep) diagnostics.
++ *
++ * Built in but inert: nothing is allocated, registered or touched until 1 is
++ * written to /sys/module/tegra210_sc7_diag/parameters/enable at runtime;
++ * command-line values are refused. Diagnostic only, never an edition default.
++ *
++ * 1. A page-granular, generation-tagged canary of canary_mb MiB, private to
++ *    this driver, checked over three windows of every deep-sleep cycle:
++ *    - "devsuspend": written at PM_SUSPEND_PREPARE, checked in the syscore
++ *      suspend callback (device suspend, DMA during it).
++ *    - "sysresume": rewritten in the syscore suspend callback (the last kernel
++ *      code before PSCI SYSTEM_SUSPEND, one CPU, interrupts off), checked in
++ *      the syscore resume callback (the first kernel code after the warm boot),
++ *      together with a CRC of the kernel .text and .rodata. Anything that
++ *      changes there was changed by firmware, DMA or lost cache lines, never by
++ *      kernel software.
++ *    - "postsuspend": checked again from PM_POST_SUSPEND, after every device
++ *      resumed (device-resume window).
++ *    Every 64-bit canary word encodes (magic, generation, pfn, index); a
++ *    mismatch is classified STALE (the previous generation came back: a lost
++ *    write-back), MOVED (canary data from another location), ZERO or OTHER.
++ *
++ * 2. MC SMMU / CAR / PMC register snapshot at syscore suspend, syscore resume
++ *    (state the firmware left, before BSP 0039 restores the SMMU in the MC
++ *    noirq resume) and PM_POST_SUSPEND (after the restore):
++ *    SMMU_CONFIG/TLB/PTC config, the PPCS/HDA/SE/SE1/GPU swgroup ASID
++ *    registers (GPU is translated with tegra_smmu.translate=gpu), the client
++ *    translation-enable registers, the SE and entropy clock state and
++ *    PMC_SCRATCH43 (SE context buffer address, TF-A t210 security_engine.c).
++ *
++ * Results: "JNR_SC7DIAG" kernel log lines and the read-only "report"
++ * parameter.
++ */
++
++#include <linux/crc32.h>
++#include <linux/io.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/suspend.h>
++#include <linux/sysfs.h>
++#include <linux/syscore_ops.h>
++#include <asm/sections.h>
++
++#define DIAG "JNR_SC7DIAG"
++
++#define DIAG_MC_BASE	0x70019000
++#define DIAG_CAR_BASE	0x60006000
++#define DIAG_PMC_BASE	0x7000e400
++
++enum { DIAG_MC, DIAG_CAR, DIAG_PMC, DIAG_NBASES };
++
++static const struct {
++	phys_addr_t base;
++	size_t size;
++} diag_bases[DIAG_NBASES] = {
++	[DIAG_MC]  = { DIAG_MC_BASE,  0x1000 },
++	[DIAG_CAR] = { DIAG_CAR_BASE, 0x1000 },
++	[DIAG_PMC] = { DIAG_PMC_BASE, 0x400 },
++};
++
++static const struct {
++	const char *name;
++	unsigned int base;
++	unsigned int off;
++} diag_regs[] = {
++	{ "smmu_config",      DIAG_MC,  0x010 },
++	{ "smmu_ppcs_asid",   DIAG_MC,  0x270 },
++	{ "smmu_hda_asid",    DIAG_MC,  0x254 },
++	{ "smmu_se_asid",     DIAG_MC,  0xabc },
++	{ "smmu_se1_asid",    DIAG_MC,  0xac8 },
++	{ "smmu_trans_en0",   DIAG_MC,  0x228 },
++	{ "smmu_trans_en1",   DIAG_MC,  0x22c },
++	{ "smmu_trans_en2",   DIAG_MC,  0x230 },
++	{ "smmu_trans_en3",   DIAG_MC,  0x234 },
++	{ "smmu_trans_en4",   DIAG_MC,  0xb98 },
++	{ "car_clk_enb_v",    DIAG_CAR, 0x360 },
++	{ "car_clk_enb_w",    DIAG_CAR, 0x364 },
++	{ "car_clk_src_se",   DIAG_CAR, 0x42c },
++	{ "car_clk_src_entropy", DIAG_CAR, 0x628 },
++	{ "pmc_scratch43",    DIAG_PMC, 0x22c },
++	/* appended: report indices above are fixed */
++	{ "smmu_gpu_asid",    DIAG_MC,  0xaac },
++	{ "smmu_ptc_config",  DIAG_MC,  0x018 },
++	{ "smmu_tlb_config",  DIAG_MC,  0x014 },
++};
++
++#define DIAG_NREGS	ARRAY_SIZE(diag_regs)
++#define DIAG_MAX_LOG	16
++#define DIAG_MAGIC	0xc7ULL
++#define WORDS_PER_PAGE	(PAGE_SIZE / sizeof(u64))
++
++enum { SNAP_SUSPEND, SNAP_SYSRESUME, SNAP_POST, SNAP_N };
++
++enum { CL_STALE, CL_MOVED, CL_ZERO, CL_OTHER, CL_N };
++static const char * const cl_name[CL_N] = { "STALE", "MOVED", "ZERO", "OTHER" };
++
++struct diag_check {
++	unsigned long words;
++	unsigned long cls[CL_N];
++	unsigned long first_pa;
++	unsigned long last_pa;
++};
++
++static DEFINE_MUTEX(diag_lock);
++
++static bool diag_enable;
++static unsigned int canary_mb = 256;
++
++static void __iomem *diag_io[DIAG_NBASES];
++static struct page **canary_pages;
++static unsigned long canary_npages;
++static u8 canary_gen;
++static bool canary_armed;
++
++static u32 crc_text, crc_rodata;
++static bool crc_text_bad, crc_rodata_bad;
++static u32 snap[SNAP_N][DIAG_NREGS];
++static unsigned long cycles;
++static struct diag_check chk_dev, chk_sys, chk_post;
++static unsigned long tot_dev, tot_sys, tot_post, tot_crc_bad;
++static bool canary_prepared;
++
++module_param(canary_mb, uint, 0644);
++MODULE_PARM_DESC(canary_mb, "Canary size in MiB, read when enable is set (default 256)");
++
++static inline u64 canary_word(unsigned long pfn, unsigned int idx, u8 gen)
++{
++	return (DIAG_MAGIC << 56) | ((u64)gen << 48) | ((u64)pfn << 9) | idx;
++}
++
++static void diag_snap(unsigned int point)
++{
++	unsigned int i;
++
++	for (i = 0; i < DIAG_NREGS; i++) {
++		void __iomem *io = diag_io[diag_regs[i].base];
++
++		snap[point][i] = io ? readl(io + diag_regs[i].off) : 0xdeadbeef;
++	}
++}
++
++static void canary_fill(u8 gen)
++{
++	unsigned long i;
++	unsigned int j;
++
++	for (i = 0; i < canary_npages; i++) {
++		u64 *w = page_address(canary_pages[i]);
++		unsigned long pfn = page_to_pfn(canary_pages[i]);
++
++		for (j = 0; j < WORDS_PER_PAGE; j++)
++			w[j] = canary_word(pfn, j, gen);
++	}
++}
++
++/* Verify; log the first mismatches; repair them so a later check only sees new damage. */
++static void canary_check(const char *where, struct diag_check *c)
++{
++	unsigned long i, logged = 0;
++	unsigned int j;
++	u8 gen = canary_gen;
++
++	memset(c, 0, sizeof(*c));
++	for (i = 0; i < canary_npages; i++) {
++		u64 *w = page_address(canary_pages[i]);
++		unsigned long pfn = page_to_pfn(canary_pages[i]);
++
++		for (j = 0; j < WORDS_PER_PAGE; j++) {
++			u64 want = canary_word(pfn, j, gen);
++			u64 got = w[j];
++			unsigned long pa;
++			int cl;
++
++			if (likely(got == want))
++				continue;
++
++			if (got == canary_word(pfn, j, (u8)(gen - 1)))
++				cl = CL_STALE;
++			else if ((got >> 56) == DIAG_MAGIC)
++				cl = CL_MOVED;
++			else if (!got)
++				cl = CL_ZERO;
++			else
++				cl = CL_OTHER;
++
++			pa = PFN_PHYS(pfn) + j * sizeof(u64);
++			if (!c->words)
++				c->first_pa = pa;
++			c->last_pa = pa;
++			c->words++;
++			c->cls[cl]++;
++			if (logged < DIAG_MAX_LOG) {
++				pr_err(DIAG " %s cycle=%lu pa=%#lx want=%016llx got=%016llx class=%s\n",
++				       where, cycles, pa, want, got, cl_name[cl]);
++				logged++;
++			}
++			w[j] = want;
++		}
++	}
++	pr_info(DIAG " %s cycle=%lu canary_words_bad=%lu stale=%lu moved=%lu zero=%lu other=%lu first_pa=%#lx last_pa=%#lx\n",
++		where, cycles, c->words, c->cls[CL_STALE], c->cls[CL_MOVED],
++		c->cls[CL_ZERO], c->cls[CL_OTHER], c->first_pa, c->last_pa);
++}
++
++static u32 diag_crc(const char *start, const char *end)
++{
++	return crc32_le(~0U, start, end - start);
++}
++
++static int diag_syscore_suspend(void *data)
++{
++	if (!canary_armed)
++		return 0;
++
++	if (canary_prepared) {
++		canary_check("devsuspend", &chk_dev);
++		tot_dev += chk_dev.words;
++		canary_prepared = false;
++	}
++	diag_snap(SNAP_SUSPEND);
++	crc_text = diag_crc(_stext, _etext);
++	crc_rodata = diag_crc(__start_rodata, __end_rodata);
++	canary_gen++;
++	canary_fill(canary_gen);
++	return 0;
++}
++
++static void diag_syscore_resume(void *data)
++{
++	unsigned int i;
++
++	if (!canary_armed)
++		return;
++
++	diag_snap(SNAP_SYSRESUME);
++	crc_text_bad = diag_crc(_stext, _etext) != crc_text;
++	crc_rodata_bad = diag_crc(__start_rodata, __end_rodata) != crc_rodata;
++	if (crc_text_bad || crc_rodata_bad)
++		tot_crc_bad++;
++	pr_info(DIAG " sysresume cycle=%lu text_crc=%s rodata_crc=%s\n", cycles,
++		crc_text_bad ? "CHANGED" : "same",
++		crc_rodata_bad ? "CHANGED" : "same");
++	canary_check("sysresume", &chk_sys);
++	tot_sys += chk_sys.words;
++
++	for (i = 0; i < DIAG_NREGS; i++)
++		pr_info(DIAG " reg %s suspend=%#010x sysresume=%#010x\n",
++			diag_regs[i].name, snap[SNAP_SUSPEND][i],
++			snap[SNAP_SYSRESUME][i]);
++}
++
++static const struct syscore_ops diag_syscore_ops = {
++	.suspend = diag_syscore_suspend,
++	.resume = diag_syscore_resume,
++};
++
++static struct syscore diag_syscore = {
++	.ops = &diag_syscore_ops,
++};
++
++static int diag_pm_notify(struct notifier_block *nb, unsigned long action,
++			  void *unused)
++{
++	if (!canary_armed)
++		return NOTIFY_DONE;
++
++	if (action == PM_SUSPEND_PREPARE) {
++		cycles++;
++		canary_gen++;
++		canary_fill(canary_gen);
++		canary_prepared = true;
++	} else if (action == PM_POST_SUSPEND) {
++		unsigned int i;
++
++		diag_snap(SNAP_POST);
++		for (i = 0; i < DIAG_NREGS; i++)
++			if (snap[SNAP_POST][i] != snap[SNAP_SUSPEND][i])
++				pr_info(DIAG " reg %s suspend=%#010x postsuspend=%#010x CHANGED\n",
++					diag_regs[i].name, snap[SNAP_SUSPEND][i],
++					snap[SNAP_POST][i]);
++		canary_check("postsuspend", &chk_post);
++		tot_post += chk_post.words;
++		canary_prepared = false;
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block diag_pm_nb = {
++	.notifier_call = diag_pm_notify,
++};
++
++static void diag_free(void)
++{
++	unsigned long i;
++	unsigned int b;
++
++	if (canary_pages) {
++		for (i = 0; i < canary_npages; i++)
++			__free_page(canary_pages[i]);
++		kvfree(canary_pages);
++	}
++	canary_pages = NULL;
++	canary_npages = 0;
++	for (b = 0; b < DIAG_NBASES; b++) {
++		if (diag_io[b])
++			iounmap(diag_io[b]);
++		diag_io[b] = NULL;
++	}
++}
++
++static int diag_start(void)
++{
++	unsigned long n = (unsigned long)canary_mb << (20 - PAGE_SHIFT);
++	unsigned long i;
++	unsigned int b;
++
++	if (!of_machine_is_compatible("nvidia,tegra210"))
++		return -ENODEV;
++	if (!n || canary_mb > 2048)
++		return -EINVAL;
++
++	for (b = 0; b < DIAG_NBASES; b++) {
++		diag_io[b] = ioremap(diag_bases[b].base, diag_bases[b].size);
++		if (!diag_io[b])
++			goto nomem;
++	}
++
++	canary_pages = kvcalloc(n, sizeof(*canary_pages), GFP_KERNEL);
++	if (!canary_pages)
++		goto nomem;
++	for (i = 0; i < n; i++) {
++		canary_pages[i] = alloc_page(GFP_KERNEL | __GFP_NOWARN | __GFP_NORETRY);
++		if (!canary_pages[i])
++			goto nomem;
++		canary_npages++;
++	}
++
++	canary_gen = 0;
++	canary_fill(canary_gen);
++	register_syscore(&diag_syscore);
++	register_pm_notifier(&diag_pm_nb);
++	canary_armed = true;
++	pr_info(DIAG " enabled canary=%lu pages (%u MiB)\n", canary_npages, canary_mb);
++	return 0;
++
++nomem:
++	pr_err(DIAG " enable failed after %lu pages\n", canary_npages);
++	diag_free();
++	return -ENOMEM;
++}
++
++static void diag_stop(void)
++{
++	canary_armed = false;
++	unregister_pm_notifier(&diag_pm_nb);
++	unregister_syscore(&diag_syscore);
++	diag_free();
++	pr_info(DIAG " disabled\n");
++}
++
++static int diag_set_enable(const char *val, const struct kernel_param *kp)
++{
++	unsigned int sleep_flags;
++	bool on;
++	int err;
++
++	err = kstrtobool(val, &on);
++	if (err)
++		return err;
++	/* runtime only: a command-line value would run before the allocators */
++	if (system_state != SYSTEM_RUNNING)
++		return -EBUSY;
++
++	mutex_lock(&diag_lock);
++	sleep_flags = lock_system_sleep();
++	if (on && !diag_enable)
++		err = diag_start();
++	else if (!on && diag_enable)
++		diag_stop();
++	if (!err)
++		diag_enable = on;
++	unlock_system_sleep(sleep_flags);
++	mutex_unlock(&diag_lock);
++	return err;
++}
++
++static const struct kernel_param_ops diag_enable_ops = {
++	.set = diag_set_enable,
++	.get = param_get_bool,
++};
++module_param_cb(enable, &diag_enable_ops, &diag_enable, 0644);
++MODULE_PARM_DESC(enable, "Arm the SC7 canary, CRC and register snapshot (default false)");
++
++static int diag_get_report(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf,
++		"enable=%d cycles=%lu canary_pages=%lu gen=%u last_dev_bad=%lu last_sys_bad=%lu last_post_bad=%lu total_dev_bad=%lu total_sys_bad=%lu total_post_bad=%lu crc_bad_cycles=%lu last_text=%s last_rodata=%s scratch43=%#x se_asid=%#x se1_asid=%#x ppcs_asid=%#x smmu_config=%#x gpu_asid_suspend=%#x gpu_asid_sysresume=%#x gpu_asid_post=%#x smmu_config_post=%#x\n",
++		diag_enable, cycles, canary_npages, canary_gen,
++		chk_dev.words, chk_sys.words, chk_post.words,
++		tot_dev, tot_sys, tot_post, tot_crc_bad,
++		crc_text_bad ? "CHANGED" : "same",
++		crc_rodata_bad ? "CHANGED" : "same",
++		snap[SNAP_SYSRESUME][14], snap[SNAP_SYSRESUME][3],
++		snap[SNAP_SYSRESUME][4], snap[SNAP_SYSRESUME][1],
++		snap[SNAP_SYSRESUME][0], snap[SNAP_SUSPEND][15],
++		snap[SNAP_SYSRESUME][15], snap[SNAP_POST][15], snap[SNAP_POST][0]);
++}
++
++static const struct kernel_param_ops diag_report_ops = {
++	.get = diag_get_report,
++};
++module_param_cb(report, &diag_report_ops, NULL, 0444);
++MODULE_PARM_DESC(report, "Summary of the SC7 diagnostics (read only)");
++
++MODULE_DESCRIPTION("Tegra210 SC7 deep-sleep diagnostics");
++MODULE_LICENSE("GPL");

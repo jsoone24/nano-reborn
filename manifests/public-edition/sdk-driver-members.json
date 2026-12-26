@@ -1,0 +1,5 @@
+{
+ "schema": "nano-reborn-sdk-driver-members-v1",
+ "note": "Files of the SDK kit that make_sdk_lock.py may take from one of NVIDIA's driver packages, as exact paths in the image. nano-reborn-sdk does not download other driver files, because they are in the image. The list is empty now.",
+ "paths": {}
+}

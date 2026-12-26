@@ -1,0 +1,159 @@
+--- a/drivers/gpu/nvgpu/os/linux/soc.c
++++ b/drivers/gpu/nvgpu/os/linux/soc.c
+@@ -11,7 +11,8 @@
+  * more details.
+  */
+ 
+-#include <soc/tegra/chip-id.h>
++#include <linux/of.h>
++#include "tegra-hidrev.h"
+ #include <soc/tegra/fuse.h>
+ #include <soc/tegra/tegra_bpmp.h>
+ #ifdef CONFIG_TEGRA_HV_MANAGER
+@@ -22,24 +23,42 @@
+ #include "os_linux.h"
+ #include "platform_gk20a.h"
+ 
++/* Every physical probe must qualify this supplier before platform queries. */
++int nvgpu_linux_soc_identity_ready(void)
++{
++	u32 value;
++	return tegra_read_chipid_checked(&value);
++}
++
++static enum nvgpu_l4t_platform nvgpu_linux_platform(void)
++{
++	u32 value;
++	int ret = tegra_read_chipid_checked(&value);
++
++	/* Unavailable identity must never become a successful silicon claim. */
++	if (WARN_ON_ONCE(ret))
++		return -1;
++	return nvgpu_l4t_hidrev_platform(value);
++}
++
+ bool nvgpu_platform_is_silicon(struct gk20a *g)
+ {
+-	return tegra_platform_is_silicon();
++	return nvgpu_linux_platform() == NVGPU_L4T_SILICON;
+ }
+ 
+ bool nvgpu_platform_is_simulation(struct gk20a *g)
+ {
+-	return tegra_platform_is_vdk();
++	return nvgpu_linux_platform() == NVGPU_L4T_VDK;
+ }
+ 
+ bool nvgpu_platform_is_fpga(struct gk20a *g)
+ {
+-	return tegra_platform_is_fpga();
++	return nvgpu_linux_platform() == NVGPU_L4T_FPGA;
+ }
+ 
+ bool nvgpu_is_hypervisor_mode(struct gk20a *g)
+ {
+-	return is_tegra_hypervisor_mode();
++	return of_property_read_bool(of_chosen, "nvidia,tegra-hypervisor-mode");
+ }
+ 
+ bool nvgpu_is_bpmp_running(struct gk20a *g)
+@@ -49,9 +68,10 @@
+ 
+ bool nvgpu_is_soc_t194_a01(struct gk20a *g)
+ {
+-	return ((tegra_get_chip_id() == TEGRA194 &&
+-			tegra_chip_get_revision() == TEGRA194_REVISION_A01) ?
+-		true : false);
++	u32 value;
++	if (WARN_ON_ONCE(tegra_read_chipid_checked(&value)))
++		return false;
++	return nvgpu_l4t_hidrev_t194_a01(value);
+ }
+ 
+ #ifdef CONFIG_TEGRA_HV_MANAGER
+--- a/drivers/gpu/nvgpu/os/linux/os_linux.h
++++ b/drivers/gpu/nvgpu/os/linux/os_linux.h
+@@ -26,6 +26,8 @@
+ #include "cde.h"
+ #include "sched.h"
+ #include "ecc_linux.h"
++
++int nvgpu_linux_soc_identity_ready(void);
+ 
+ struct nvgpu_os_linux_ops {
+ 	struct {
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -1362,6 +1362,10 @@
+ 	if (gk20a_gpu_is_virtual(&dev->dev))
+ 		return vgpu_probe(dev);
+ 
++	err = nvgpu_linux_soc_identity_ready();
++	if (err)
++		return err;
++
+ 	l = kzalloc(sizeof(*l), GFP_KERNEL);
+ 	if (!l) {
+ 		dev_err(&dev->dev, "couldn't allocate gk20a support");
+--- a/drivers/gpu/nvgpu/os/linux/driver_common.c
++++ b/drivers/gpu/nvgpu/os/linux/driver_common.c
+@@ -245,6 +245,10 @@
+ 	struct device_node *np = dev->of_node;
+ 	bool disable_l3_alloc = false;
+ 
++	err = nvgpu_linux_soc_identity_ready();
++	if (err)
++		return err;
++
+ 	nvgpu_init_vars(g);
+ 	nvgpu_init_gr_vars(g);
+ 	nvgpu_init_timeout(g);
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/tegra-hidrev.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* L4T R32.7.6 HIDREV semantics, deliberately separate from upstream enums. */
++#ifndef NVGPU_L4T_HIDREV_H
++#define NVGPU_L4T_HIDREV_H
++
++enum nvgpu_l4t_platform {
++	NVGPU_L4T_SILICON, NVGPU_L4T_QT, NVGPU_L4T_LINSIM,
++	NVGPU_L4T_FPGA, NVGPU_L4T_UNIT_FPGA, NVGPU_L4T_VDK
++};
++
++static inline enum nvgpu_l4t_platform nvgpu_l4t_hidrev_platform(unsigned int id)
++{
++	unsigned int major = (id >> 4) & 15;
++	unsigned int minor = (id >> 16) & 15;
++	unsigned int pre = (id >> 20) & 15;
++
++	if (!major) {
++		switch (minor) {
++		case 0: case 2: return NVGPU_L4T_QT;
++		case 1: return NVGPU_L4T_FPGA;
++		case 3: case 4: return NVGPU_L4T_LINSIM;
++		case 5: return NVGPU_L4T_UNIT_FPGA;
++		case 6: return NVGPU_L4T_VDK;
++		}
++	} else {
++		switch (pre) {
++		case 1: case 4: return NVGPU_L4T_QT;
++		case 2: return NVGPU_L4T_FPGA;
++		case 3: return NVGPU_L4T_UNIT_FPGA;
++		case 5: case 6: return NVGPU_L4T_LINSIM;
++		case 8: return NVGPU_L4T_VDK;
++		}
++	}
++	/* This is the original legacy default for unrecognized fields. */
++	return NVGPU_L4T_SILICON;
++}
++
++static inline int nvgpu_l4t_hidrev_t194_a01(unsigned int id)
++{
++	/* Legacy revision table: chip0x19, major1, minor1. A01 has no
++	 * distinct subrevision entry; the legacy fallback also selects A01.
++	 */
++	return ((id >> 8) & 255) == 0x19 &&
++	       ((id >> 4) & 15) == 1 && ((id >> 16) & 15) == 1;
++}
++#endif

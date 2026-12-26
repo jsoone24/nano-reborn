@@ -1,0 +1,1172 @@
+--- /dev/null
++++ b/compat/include/soc/tegra/tegra-bpmp-dvfs.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * BPMP DVFS exists only on T186 and later. GM20B uses tegra_clk and never
++ * reaches this query; report "no data" as the L4T fallback does.
++ */
++#ifndef NVGPU_COMPAT_SOC_TEGRA_BPMP_DVFS_H
++#define NVGPU_COMPAT_SOC_TEGRA_BPMP_DVFS_H
++
++static inline unsigned long tegra_bpmp_dvfs_get_fmax_at_vmin(int clk_id)
++{
++	return 0;
++}
++
++#endif
+--- /dev/null
++++ b/compat/include/soc/tegra/tegra-dvfs.h
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * nvgpu-local replacement for the L4T <soc/tegra/tegra-dvfs.h> GPU subset.
++ * Implemented by os/linux/t210/dvfs_t210_gpu.c for the Tegra210 GM20B rail
++ * only; units and error conventions follow L4T R32 tegra-dvfs.c.
++ */
++#ifndef NVGPU_COMPAT_SOC_TEGRA_DVFS_H
++#define NVGPU_COMPAT_SOC_TEGRA_DVFS_H
++
++#include <linux/types.h>
++
++struct clk;
++struct device;
++struct dvfs_rail;
++
++struct dvfs_rail *tegra_dvfs_get_rail_by_name(const char *reg_id);
++bool tegra_dvfs_is_rail_ready(struct dvfs_rail *rail);
++bool tegra_dvfs_is_rail_up(struct dvfs_rail *rail);
++int tegra_dvfs_rail_power_up(struct dvfs_rail *rail);
++int tegra_dvfs_rail_power_down(struct dvfs_rail *rail);
++unsigned long tegra_dvfs_get_fmax_at_vmin_safe_t(struct clk *c);
++int tegra_dvfs_get_freqs(struct clk *c, unsigned long **freqs, int *num_freqs);
++unsigned long tegra_dvfs_get_maxrate(struct clk *c);
++int tegra_dvfs_predict_mv_at_hz_cur_tfloor(struct clk *c, unsigned long rate);
++
++/* nvgpu-local: bind the provider to the GPU device (regulator "vdd",
++ * thermal zone "gpu-thermal") and build the per-part table. */
++int nvgpu_t210_dvfs_init(struct device *dev);
++void nvgpu_t210_dvfs_exit(void);
++/* Replace the L4T gbus rate notifier: raise the rail before a rate increase
++ * and lower it after a decrease. Rates are GPU clock rates in Hz. */
++int nvgpu_t210_dvfs_prechange(unsigned long old_hz, unsigned long new_hz);
++int nvgpu_t210_dvfs_postchange(unsigned long old_hz, unsigned long new_hz);
++
++#endif
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -152,6 +152,11 @@ ifneq ($(CONFIG_NVGPU_GM20B_ONLY),y)
+ nvgpu-$(CONFIG_TEGRA_GK20A) += \
+ 	os/linux/platform_gp10b_tegra.o \
+ 	os/linux/platform_gv11b_tegra.o
++else
++# Upstream Tegra210 has no L4T DVFS core: nvgpu carries the GM20B rail.
++ccflags-y += -DCONFIG_NVGPU_T210_DVFS_PROVIDER -DCONFIG_NVGPU_T210_EMC_FLOOR
++nvgpu-$(CONFIG_TEGRA_GK20A) += os/linux/t210/dvfs_t210_gpu.o \
++	os/linux/t210/platform_t210.o
+ endif
+ 
+ nvgpu-$(CONFIG_SYNC) += \
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -46,6 +46,13 @@ static inline void tegra_edp_notify_gpu_load(unsigned int load,
+ #error "GM20B needs an EMC floor provider (BWMGR or tegra210-emc adapter)"
+ #endif
+ #endif
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++/* Upstream Tegra210: L4T MC/PMC/EMC/chip-id providers are adapted. */
++#include <linux/clk/tegra.h>
++#include <soc/tegra/fuse.h>
++#include <soc/tegra/tegra-dvfs.h>
++#include "t210/platform_t210.h"
++#else
+ #include <linux/platform/tegra/common.h>
+ #include <linux/platform/tegra/mc.h>
+ #include <linux/clk/tegra.h>
+@@ -58,6 +65,7 @@ static inline void tegra_edp_notify_gpu_load(unsigned int load,
+ 
+ #include <linux/platform/tegra/tegra_emc.h>
+ #include <soc/tegra/chip-id.h>
++#endif
+ 
+ #include <nvgpu/kmem.h>
+ #include <nvgpu/bug.h>
+@@ -71,11 +79,14 @@ static inline void tegra_edp_notify_gpu_load(unsigned int load,
+ 
+ #include "scale.h"
+ #include "platform_gk20a.h"
++#include "platform_gk20a_tegra.h"
+ #include "clk.h"
+ #include "os_linux.h"
+ 
++#ifndef CONFIG_NVGPU_T210_DVFS_PROVIDER
+ #include "../../../arch/arm/mach-tegra/iomap.h"
+ #include <soc/tegra/pmc.h>
++#endif
+ 
+ #define TEGRA_GK20A_BW_PER_FREQ 32
+ #define TEGRA_GM20B_BW_PER_FREQ 64
+@@ -189,7 +200,7 @@ static unsigned long gk20a_tegra_get_emc_rate(struct gk20a *g,
+ 
+ 	gpu_freq = clk_get_rate(g->clk.tegra_clk);
+ 	gpu_fmax_at_vmin = tegra_dvfs_get_fmax_at_vmin_safe_t(
+-		clk_get_parent(g->clk.tegra_clk));
++		g->clk.tegra_clk_parent);
+ 
+ 	/* When scaling emc, account for the gpu load when the
+ 	 * gpu frequency is less than or equal to fmax@vmin. */
+@@ -227,7 +238,11 @@ static void gk20a_tegra_prescale(struct device *dev)
+ static void gk20a_tegra_calibrate_emc(struct device *dev,
+ 			       struct gk20a_emc_params *emc_params)
+ {
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	u8 cid = tegra_get_chip_id();
++#else
+ 	enum tegra_chipid cid = tegra_get_chip_id();
++#endif
+ 	long gpu_bw, emc_bw;
+ 
+ 	/* store gpu bw based on soc */
+@@ -297,7 +312,57 @@ static void gm20b_tegra_postscale(struct device *dev, unsigned long freq)
+ 
+ #endif
+ 
+-#if defined(CONFIG_TEGRA_DVFS)
++#ifdef CONFIG_NVGPU_T210_EMC_FLOOR
++/*
++ * EMC floor through the upstream tegra210-emc CCF clock (platform->clk[2],
++ * DT clock "emc"): clk_set_min_rate replaces TEGRA_BWMGR_SET_EMC_FLOOR and
++ * clk_round_rate(ULONG_MAX) replaces tegra_bwmgr_get_max_emc_rate().
++ */
++static void gm20b_emc_floor_set(struct gk20a_platform *platform, unsigned long rate)
++{
++	struct clk *emc = platform->clk[2];
++	long max;
++	int err;
++
++	if (IS_ERR_OR_NULL(emc))
++		return;
++	max = clk_round_rate(emc, ULONG_MAX);
++	if (max > 0 && rate > (unsigned long)max)
++		rate = max;
++	err = clk_set_min_rate(emc, rate);
++	if (err)
++		nvgpu_err(platform->g, "EMC floor %lu Hz failed: %d", rate, err);
++}
++
++static void gm20b_emc_floor_enable(struct gk20a_platform *platform, bool enb)
++{
++	struct gk20a_scale_profile *profile = platform->g->scale_profile;
++	struct gk20a_emc_params *params;
++
++	if (!profile || !profile->private_data)
++		return;
++	params = (struct gk20a_emc_params *)profile->private_data;
++	gm20b_emc_floor_set(platform, enb ? params->freq_last_set : 0);
++}
++
++static void gm20b_tegra_postscale(struct device *dev, unsigned long freq)
++{
++	struct gk20a_platform *platform = dev_get_drvdata(dev);
++	struct gk20a_scale_profile *profile = platform->g->scale_profile;
++	struct gk20a_emc_params *emc_params;
++
++	if (!profile || !profile->private_data)
++		return;
++
++	emc_params = profile->private_data;
++	emc_params->freq_last_set = gk20a_tegra_get_emc_rate(get_gk20a(dev), emc_params);
++	if (platform->is_railgated && platform->is_railgated(dev))
++		return;
++	gm20b_emc_floor_set(platform, emc_params->freq_last_set);
++}
++#endif
++
++#if defined(CONFIG_TEGRA_DVFS) || defined(CONFIG_NVGPU_T210_DVFS_PROVIDER)
+ /*
+  * gk20a_tegra_is_railgated()
+  *
+@@ -337,8 +402,17 @@ static int gm20b_tegra_railgate(struct device *dev)
+ 	udelay(10);
+ 
+ 	/* enable clamp */
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	ret = nvgpu_t210_gpu_clamp(true);
++	if (ret) {
++		/* Never cut the rail with unclamped GPU outputs. */
++		tegra_mc_flush_done(MC_CLIENT_GPU);
++		return ret;
++	}
++#else
+ 	tegra_pmc_writel_relaxed(0x1, PMC_GPU_RG_CNTRL_0);
+ 	tegra_pmc_readl(PMC_GPU_RG_CNTRL_0);
++#endif
+ 
+ 	udelay(10);
+ 
+@@ -369,6 +443,8 @@ static int gm20b_tegra_railgate(struct device *dev)
+ 
+ #ifdef CONFIG_TEGRA_BWMGR
+ 	gm20b_bwmgr_set_rate(platform, false);
++#elif defined(CONFIG_NVGPU_T210_EMC_FLOOR)
++	gm20b_emc_floor_enable(platform, false);
+ #endif
+ 
+ 	return 0;
+@@ -401,12 +477,19 @@ static int gm20b_tegra_unrailgate(struct device *dev)
+ 
+ #ifdef CONFIG_TEGRA_BWMGR
+ 	gm20b_bwmgr_set_rate(platform, true);
++#elif defined(CONFIG_NVGPU_T210_EMC_FLOOR)
++	gm20b_emc_floor_enable(platform, true);
+ #endif
+ 
+ 	tegra_soctherm_gpu_tsens_invalidate(0);
+ 
+ 	if (!platform->clk_reset) {
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		/* Upstream DT: the CAR GPU gate is clock "gpu". */
++		platform->clk_reset = devm_clk_get(dev, "gpu");
++#else
+ 		platform->clk_reset = clk_get(dev, "gpu_gate");
++#endif
+ 		if (IS_ERR(platform->clk_reset)) {
+ 			nvgpu_err(g, "fail to get gpu reset clk");
+ 			goto err_clk_on;
+@@ -446,8 +529,14 @@ static int gm20b_tegra_unrailgate(struct device *dev)
+ 
+ 	udelay(10);
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	ret = nvgpu_t210_gpu_clamp(false);
++	if (ret)
++		goto err_clk_on;
++#else
+ 	tegra_pmc_writel_relaxed(0, PMC_GPU_RG_CNTRL_0);
+ 	tegra_pmc_readl(PMC_GPU_RG_CNTRL_0);
++#endif
+ 
+ 	udelay(10);
+ 
+@@ -477,11 +566,12 @@ err_clk_on:
+ static struct {
+ 	char *name;
+ 	unsigned long default_rate;
++	char *dt_name;	/* upstream Tegra210 GPU node clock-names */
+ } tegra_gk20a_clocks[] = {
+-	{"gpu_ref", UINT_MAX},
+-	{"pll_p_out5", 204000000},
+-	{"emc", UINT_MAX},
+-	{"fuse", UINT_MAX},
++	{"gpu_ref", UINT_MAX, "ref"},
++	{"pll_p_out5", 204000000, "pwr"},
++	{"emc", UINT_MAX, "emc"},
++	{"fuse", UINT_MAX, "fuse"},
+ };
+ 
+ 
+@@ -509,7 +599,11 @@ static int gk20a_tegra_get_clocks(struct device *dev)
+ 		long rate = tegra_gk20a_clocks[i].default_rate;
+ 		struct clk *c;
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		c = devm_clk_get(dev, tegra_gk20a_clocks[i].dt_name);
++#else
+ 		c = clk_get_sys(devname, tegra_gk20a_clocks[i].name);
++#endif
+ 		if (IS_ERR(c)) {
+ 			ret = PTR_ERR(c);
+ 			goto err_get_clock;
+@@ -524,8 +618,10 @@ static int gk20a_tegra_get_clocks(struct device *dev)
+ 
+ err_get_clock:
+ 
++#ifndef CONFIG_NVGPU_T210_DVFS_PROVIDER
+ 	while (i--)
+ 		clk_put(platform->clk[i]);
++#endif
+ 	return ret;
+ }
+ 
+@@ -560,7 +656,7 @@ static void gk20a_tegra_scale_init(struct device *dev)
+ 	struct gk20a_platform *platform = gk20a_get_platform(dev);
+ 	struct gk20a_scale_profile *profile = platform->g->scale_profile;
+ 	struct gk20a_emc_params *emc_params;
+-	struct gk20a *g = platform->g;
++	struct gk20a *g __maybe_unused = platform->g;
+ 
+ 	if (!profile)
+ 		return;
+@@ -668,6 +764,11 @@ int gk20a_tegra_init_secure_alloc(struct gk20a_platform *platform)
+ #ifdef CONFIG_COMMON_CLK
+ static struct clk *gk20a_clk_get(struct gk20a *g)
+ {
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/* No L4T gbus: nvgpu's registered gpcclk is the user clock and the
++	 * DVFS key (set in gm20b_register_gpcclk). */
++	return g->clk.tegra_clk;
++#endif
+ 	if (!g->clk.tegra_clk) {
+ 		struct clk *clk, *clk_parent;
+ 		char clk_dev_id[32];
+@@ -724,23 +825,58 @@ static int gm20b_gpcclk_set_rate_ops(struct clk_hw *hw, unsigned long rate,
+ 				 unsigned long parent_rate)
+ {
+ 	struct clk_gk20a *clk = to_clk_gk20a(hw);
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/* Replaces the L4T gbus DVFS notifier: raise the rail first, lower
++	 * it only after the PLL moved down. On a failed set the higher
++	 * voltage is kept. */
++	unsigned long old = clk_hw_get_rate(hw);
++	int err = nvgpu_t210_dvfs_prechange(old, rate);
++
++	if (err)
++		return err;
++	err = gm20b_gpcclk_set_rate(clk, rate, parent_rate);
++	if (err)
++		return err;
++	return nvgpu_t210_dvfs_postchange(old, rate);
++#else
+ 	return gm20b_gpcclk_set_rate(clk, rate, parent_rate);
++#endif
+ }
+ 
+-static long gm20b_round_rate_ops(struct clk_hw *hw, unsigned long rate,
++static long __maybe_unused gm20b_round_rate_ops(struct clk_hw *hw, unsigned long rate,
+ 			     unsigned long *parent_rate)
+ {
+ 	struct clk_gk20a *clk = to_clk_gk20a(hw);
+ 	return gm20b_round_rate(clk, rate, parent_rate);
+ }
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++/* Linux 7.x clk_ops replaced .round_rate with .determine_rate. */
++static int gm20b_determine_rate_ops(struct clk_hw *hw, struct clk_rate_request *req)
++{
++	struct clk_gk20a *clk = to_clk_gk20a(hw);
++	unsigned long parent_rate = req->best_parent_rate;
++	long rate = gm20b_round_rate(clk, req->rate, &parent_rate);
++
++	if (rate < 0)
++		return rate;
++	req->rate = rate;
++	req->best_parent_rate = parent_rate;
++	return 0;
++}
++#endif
++
+ static const struct clk_ops gm20b_clk_ops = {
+ 	.prepare = gm20b_clk_prepare_ops,
+ 	.unprepare = gm20b_clk_unprepare_ops,
+ 	.is_prepared = gm20b_clk_is_prepared_ops,
+ 	.recalc_rate = gm20b_recalc_rate_ops,
+ 	.set_rate = gm20b_gpcclk_set_rate_ops,
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	.determine_rate = gm20b_determine_rate_ops,
++#else
+ 	.round_rate = gm20b_round_rate_ops,
++#endif
+ };
+ 
+ static int gm20b_register_gpcclk(struct gk20a *g)
+@@ -750,10 +886,15 @@ static int gm20b_register_gpcclk(struct gk20a *g)
+ 	struct clk_init_data init;
+ 	struct clk *c;
+ 	int err = 0;
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/* Upstream names the GPCPLL reference by the DT clock "ref". */
++	const struct clk_parent_data ref = { .fw_name = "ref" };
++#else
+ 
+ 	/* make sure the clock is available */
+ 	if (!gk20a_clk_get(g))
+ 		return -ENOSYS;
++#endif
+ 
+ 	err = gm20b_init_clk_setup_sw(g);
+ 	if (err)
+@@ -761,7 +902,14 @@ static int gm20b_register_gpcclk(struct gk20a *g)
+ 
+ 	init.name = "gpcclk";
+ 	init.ops = &gm20b_clk_ops;
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	(void)parent_name;
++	init.parent_names = NULL;
++	init.parent_hws = NULL;
++	init.parent_data = &ref;
++#else
+ 	init.parent_names = &parent_name;
++#endif
+ 	init.num_parents = 1;
+ 	init.flags = 0;
+ 
+@@ -775,6 +923,10 @@ static int gm20b_register_gpcclk(struct gk20a *g)
+ 
+ 	clk->g = g;
+ 	clk_register_clkdev(c, "gpcclk", "gpcclk");
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	g->clk.tegra_clk = c;
++	g->clk.tegra_clk_parent = c;
++#endif
+ 
+ 	return err;
+ }
+@@ -792,7 +944,17 @@ static int gk20a_tegra_probe(struct device *dev)
+ 	/* DVFS is not guaranteed to be initialized at the time of probe on
+ 	 * kernels with Common Clock Framework enabled.
+ 	 */
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	ret = nvgpu_t210_platform_init(dev);
++	if (ret)
++		return ret;
++#endif
+ 	if (!platform->gpu_rail) {
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		ret = nvgpu_t210_dvfs_init(dev);
++		if (ret)
++			return ret;
++#endif
+ 		platform->gpu_rail = tegra_dvfs_get_rail_by_name(GPU_RAIL_NAME);
+ 		if (!platform->gpu_rail) {
+ 			nvgpu_log_info(g, "deferring probe no gpu_rail");
+@@ -833,7 +995,11 @@ static int gk20a_tegra_probe(struct device *dev)
+ 			dev_warn(dev, "board does not support scaling");
+ 		}
+ 		platform->g->clk.gpc_pll.id = GM20B_GPC_PLL_B1;
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		if (nvgpu_t210_gpcpll_is_c1())
++#else
+ 		if (tegra_chip_get_revision() > TEGRA210_REVISION_A04p)
++#endif
+ 			platform->g->clk.gpc_pll.id = GM20B_GPC_PLL_C1;
+ 	}
+ 
+@@ -864,6 +1030,9 @@ static int gk20a_tegra_remove(struct device *dev)
+ {
+ 	/* deinitialise tegra specific scaling quirks */
+ 	gk20a_tegra_scale_exit(dev);
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	nvgpu_t210_dvfs_exit();
++#endif
+ 
+ #ifdef CONFIG_TEGRA_GK20A_NVHOST
+ 	nvgpu_free_nvhost_dev(get_gk20a(dev));
+@@ -888,7 +1057,7 @@ static long gk20a_round_clk_rate(struct device *dev, unsigned long rate)
+ 	if (!gk20a_clk_get(g))
+ 		return rate;
+ 
+-	return clk_round_rate(clk_get_parent(g->clk.tegra_clk), rate);
++	return clk_round_rate(g->clk.tegra_clk_parent, rate);
+ }
+ 
+ static int gk20a_clk_get_freqs(struct device *dev,
+@@ -901,7 +1070,7 @@ static int gk20a_clk_get_freqs(struct device *dev,
+ 	if (!gk20a_clk_get(g))
+ 		return -ENOSYS;
+ 
+-	return tegra_dvfs_get_freqs(clk_get_parent(g->clk.tegra_clk),
++	return tegra_dvfs_get_freqs(g->clk.tegra_clk_parent,
+ 				freqs, num_freqs);
+ }
+ #endif
+@@ -935,7 +1104,7 @@ struct gk20a_platform gm20b_tegra_platform = {
+ 	/* power management callbacks */
+ 	.suspend = gk20a_tegra_suspend,
+ 
+-#if defined(CONFIG_TEGRA_DVFS)
++#if defined(CONFIG_TEGRA_DVFS) || defined(CONFIG_NVGPU_T210_DVFS_PROVIDER)
+ 	.railgate = gm20b_tegra_railgate,
+ 	.unrailgate = gm20b_tegra_unrailgate,
+ 	.is_railgated = gk20a_tegra_is_railgated,
+@@ -964,7 +1133,7 @@ struct gk20a_platform gm20b_tegra_platform = {
+ 	/* frequency scaling configuration */
+ 	.initscale = gk20a_tegra_scale_init,
+ 	.prescale = gk20a_tegra_prescale,
+-#ifdef CONFIG_TEGRA_BWMGR
++#if defined(CONFIG_TEGRA_BWMGR) || defined(CONFIG_NVGPU_T210_EMC_FLOOR)
+ 	.postscale = gm20b_tegra_postscale,
+ #endif
+ 	.devfreq_governor = "nvhost_podgov",
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/t210/dvfs_t210_gpu.c
+@@ -0,0 +1,549 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Tegra210 GM20B GPU DVFS provider for nvgpu on upstream Linux. Copyright (c)
++ * 2014-2019, NVIDIA CORPORATION. All rights reserved. Ports the L4T R32
++ * tegra210-dvfs.c GPU CVB tables (NA, NA-XA, FIXED), the speedo selector and
++ * the set_gpu_dvfs_data / tegra_round_cvb_voltage / tegra_round_voltage
++ * arithmetic. The stock rail alignment is 708 mV + k * 10 mV.
++ *
++ * Upstream has no gbus shared clock, so the L4T rate notifier is replaced
++ * by explicit pre/post rate-change calls from nvgpu's gpcclk set_rate. The
++ * thermal range comes from the "gpu-thermal" zone; without it the per-rate
++ * maximum over all ranges is used. Not yet ported: L4T thermal capping
++ * (83 C max-voltage cap) and noise-aware PLL refresh on a range change.
++ */
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/kernel.h>
++#include <linux/math.h>
++#include <linux/minmax.h>
++#include <linux/mutex.h>
++#include <linux/regulator/consumer.h>
++#include <linux/string.h>
++#include <linux/thermal.h>
++#include <linux/workqueue.h>
++#include <soc/tegra/fuse.h>
++#include <soc/tegra/tegra-dvfs.h>
++
++#define T210_GPU_MAX_FREQS	13
++#define T210_GPU_RANGES		6
++#define T210_GPU_HYST_C		3
++#define T210_GPU_RECHECK_MS	2000
++/* Nano board GPU cap (L4T DT): 921.6 MHz. */
++#define T210_NANO_GPU_MAX_KHZ	921600UL
++#define T210_GPU_ALIGN_OFFSET_UV 708000
++#define T210_GPU_ALIGN_STEP_UV	10000
++#define T210_SPEEDO_SCALE	100
++#define T210_THERMAL_SCALE	10
++#define T210_VOLTAGE_SCALE	1000
++
++struct t210_cvb_row {
++	unsigned long khz;
++	int c[6];
++};
++
++struct t210_cvb_entry {
++	int speedo_id;
++	int pll_min_mv;
++	int max_mv;
++	unsigned long max_khz;
++	const struct t210_cvb_row *rows;
++};
++
++/* tegra210-dvfs.c NA_FREQ_CVB_TABLE */
++static const struct t210_cvb_row t210_na_rows[] = {
++	{  76800, {  814294, 8144, -940, 808, -21583, 226 } },
++	{ 153600, {  856185, 8144, -940, 808, -21583, 226 } },
++	{ 230400, {  898077, 8144, -940, 808, -21583, 226 } },
++	{ 307200, {  939968, 8144, -940, 808, -21583, 226 } },
++	{ 384000, {  981860, 8144, -940, 808, -21583, 226 } },
++	{ 460800, { 1023751, 8144, -940, 808, -21583, 226 } },
++	{ 537600, { 1065642, 8144, -940, 808, -21583, 226 } },
++	{ 614400, { 1107534, 8144, -940, 808, -21583, 226 } },
++	{ 691200, { 1149425, 8144, -940, 808, -21583, 226 } },
++	{ 768000, { 1191317, 8144, -940, 808, -21583, 226 } },
++	{ 844800, { 1233208, 8144, -940, 808, -21583, 226 } },
++	{ 921600, { 1275100, 8144, -940, 808, -21583, 226 } },
++	{ 998400, { 1316991, 8144, -940, 808, -21583, 226 } },
++	{ 0 },
++};
++
++/* tegra210-dvfs.c NA_FREQ_CVB_TABLE_XA */
++static const struct t210_cvb_row t210_na_xa_rows[] = {
++	{  76800, { 1526811, -59106, 963,  238, -11292, 185 } },
++	{ 153600, { 1543573, -57798, 910,  179,  -9918, 191 } },
++	{ 230400, { 1567838, -56991, 869,   60,  -8545, 203 } },
++	{ 307200, { 1600241, -56742, 841,    0,  -7019, 209 } },
++	{ 384000, { 1635184, -56501, 813,    0,  -5493, 221 } },
++	{ 460800, { 1672308, -56300, 787, -119,  -3662, 226 } },
++	{ 537600, { 1712114, -56093, 759, -179,  -1526, 238 } },
++	{ 614400, { 1756009, -56048, 737, -298,    610, 244 } },
++	{ 691200, { 1790251, -54860, 687, -358,   3204, 238 } },
++	{ 768000, { 1783830, -49449, 532, -477,   6714, 197 } },
++	{ 844800, { 1819706, -45928, 379, -358,   7019,  89 } },
++	{ 0 },
++};
++
++/* tegra210-dvfs.c FIXED_FREQ_CVB_TABLE */
++static const struct t210_cvb_row t210_fixed_rows[] = {
++	{  76800, { 1786666,  -85625, 1632 } },
++	{ 153600, { 1846729,  -87525, 1632 } },
++	{ 230400, { 1910480,  -89425, 1632 } },
++	{ 307200, { 1977920,  -91325, 1632 } },
++	{ 384000, { 2049049,  -93215, 1632 } },
++	{ 460800, { 2122872,  -95095, 1632 } },
++	{ 537600, { 2201331,  -96985, 1632 } },
++	{ 614400, { 2283479,  -98885, 1632 } },
++	{ 691200, { 2369315, -100785, 1632 } },
++	{ 768000, { 2458841, -102685, 1632 } },
++	{ 844800, { 2550821, -104555, 1632 } },
++	{ 921600, { 2647676, -106455, 1632 } },
++	{ 0 },
++};
++
++/*
++ * gpu_cvb_dvfs_table with CONFIG_TEGRA_USE_NA_GPCPLL (the stock Nano runs
++ * the GPCPLL in NA mode); speedo 0 always uses the fixed table and, without
++ * CONFIG_TEGRA_GPU_DVFS, max 1000 mV.
++ */
++static const struct t210_cvb_entry t210_entries[] = {
++	{ 4, 918, 1113, 844800, t210_na_xa_rows },
++	{ 3, 810, 1150, 921600, t210_na_rows },
++	{ 2, 818, 1150, 998400, t210_na_rows },
++	{ 1, 840, 1150, 998400, t210_na_rows },
++	{ 0, 950, 1000, 921600, t210_fixed_rows },
++};
++
++/* vdd_gpu thermal ranges and cold floor from tegra210-dvfs.c. */
++static const int t210_trips_c[T210_GPU_RANGES] = { -25, 15, 30, 50, 70, 105 };
++static const int t210_floors_mv[T210_GPU_RANGES] = { 950, 0, 0, 0, 0, 0 };
++
++struct dvfs_rail {
++	struct mutex lock;
++	struct device *dev;
++	struct regulator *reg;
++	struct thermal_zone_device *tz;
++	struct delayed_work recheck;
++	bool ready;
++	bool enabled;
++	int speedo_id;
++	int speedo_value;
++	int max_mv;
++	int num_freqs;
++	unsigned long freqs_hz[T210_GPU_MAX_FREQS];
++	int mv[T210_GPU_RANGES][T210_GPU_MAX_FREQS];
++	unsigned long fmax_at_vmin_safe_hz;
++	unsigned long last_hz;
++	int cur_mv;
++};
++
++static struct dvfs_rail t210_gpu_rail = {
++	.lock = __MUTEX_INITIALIZER(t210_gpu_rail.lock),
++};
++
++static int t210_cvb(int speedo, const int *c)
++{
++	int mv = DIV_ROUND_CLOSEST(c[2] * speedo, T210_SPEEDO_SCALE);
++
++	return DIV_ROUND_CLOSEST((mv + c[1]) * speedo, T210_SPEEDO_SCALE) + c[0];
++}
++
++static int t210_cvb_t(int speedo, int t, const int *c)
++{
++	int mv = DIV_ROUND_CLOSEST(c[3] * speedo, T210_SPEEDO_SCALE) + c[4] +
++		 DIV_ROUND_CLOSEST(c[5] * t, T210_THERMAL_SCALE);
++
++	return DIV_ROUND_CLOSEST(mv * t, T210_THERMAL_SCALE);
++}
++
++/* tegra_round_cvb_voltage() */
++static int t210_round_cvb(int mv)
++{
++	int step = T210_GPU_ALIGN_STEP_UV * T210_VOLTAGE_SCALE;
++	int offset = T210_GPU_ALIGN_OFFSET_UV * T210_VOLTAGE_SCALE;
++	int uv = max(mv * 1000, offset) - offset;
++
++	uv = DIV_ROUND_UP(uv, step) * T210_GPU_ALIGN_STEP_UV + T210_GPU_ALIGN_OFFSET_UV;
++	return uv / 1000;
++}
++
++/* tegra_round_voltage() */
++static int t210_round_voltage(int mv, bool up)
++{
++	int uv = max(mv * 1000, T210_GPU_ALIGN_OFFSET_UV) - T210_GPU_ALIGN_OFFSET_UV;
++
++	uv = (uv + (up ? T210_GPU_ALIGN_STEP_UV - 1 : 0)) / T210_GPU_ALIGN_STEP_UV;
++	return (uv * T210_GPU_ALIGN_STEP_UV + T210_GPU_ALIGN_OFFSET_UV) / 1000;
++}
++
++/* set_gpu_dvfs_data() for the PLL (non-DFLL) GPU path. */
++static int t210_build(struct dvfs_rail *r, const struct t210_cvb_entry *e, int speedo)
++{
++	unsigned long cap = min(e->max_khz, T210_NANO_GPU_MAX_KHZ);
++	int vmin[T210_GPU_RANGES], peak, min_mv, i, j, k, n = 0;
++	unsigned long fmax = ULONG_MAX;
++
++	r->max_mv = t210_round_voltage(e->max_mv, false);
++	min_mv = max(e->pll_min_mv, t210_round_cvb(0));
++	for (j = 0; j < T210_GPU_RANGES; j++)
++		vmin[j] = t210_round_voltage(max(min_mv, t210_floors_mv[j]), true);
++
++	for (i = 0; e->rows[i].khz && i < T210_GPU_MAX_FREQS; i++) {
++		const struct t210_cvb_row *row = &e->rows[i];
++		bool over = false;
++		int base;
++
++		if (row->khz > cap)
++			break;
++		base = t210_cvb(speedo, row->c);
++		for (j = 0; j < T210_GPU_RANGES; j++) {
++			int mv = t210_round_cvb(base + t210_cvb_t(speedo, t210_trips_c[j], row->c));
++
++			mv = max(mv, vmin[j]);
++			if (mv > r->max_mv) {
++				over = true;
++				break;
++			}
++			r->mv[j][i] = mv;
++			if (j && r->mv[j - 1][i] < mv)
++				r->mv[j - 1][i] = mv;
++		}
++		if (over)
++			break;
++		r->freqs_hz[n++] = row->khz * 1000UL;
++	}
++	if (!n)
++		return -EINVAL;
++	r->num_freqs = n;
++
++	for (j = 0; j < T210_GPU_RANGES; j++) {
++		for (k = 1; k < n && r->mv[j][k] <= r->mv[j][0]; k++)
++			;
++		fmax = min(fmax, r->freqs_hz[k - 1]);
++	}
++	peak = r->mv[0][0];
++	for (j = 1; j < T210_GPU_RANGES; j++)
++		peak = max(peak, r->mv[j][0]);
++	for (k = 1; k < n; k++) {
++		int col = r->mv[0][k];
++
++		for (j = 1; j < T210_GPU_RANGES; j++)
++			col = max(col, r->mv[j][k]);
++		if (col > peak)
++			break;
++	}
++	r->fmax_at_vmin_safe_hz = min(fmax, r->freqs_hz[k - 1]);
++	return 0;
++}
++
++/* Thermal range index, biased colder by the hysteresis; -1 = unknown. */
++static int t210_range_locked(struct dvfs_rail *r)
++{
++	int temp_mc, c, j, idx = 0;
++
++	if (!r->tz || thermal_zone_get_temp(r->tz, &temp_mc))
++		return -1;
++	c = temp_mc / 1000 - T210_GPU_HYST_C;
++	for (j = 1; j < T210_GPU_RANGES; j++)
++		if (c >= t210_trips_c[j])
++			idx = j;
++	return idx;
++}
++
++static int t210_predict_locked(struct dvfs_rail *r, unsigned long rate)
++{
++	int i, j, range, mv;
++
++	for (i = 0; i < r->num_freqs; i++)
++		if (rate <= r->freqs_hz[i])
++			break;
++	if (i == r->num_freqs)
++		return -EINVAL;
++
++	range = t210_range_locked(r);
++	if (range >= 0)
++		return r->mv[range][i];
++	for (mv = 0, j = 0; j < T210_GPU_RANGES; j++)
++		mv = max(mv, r->mv[j][i]);
++	return mv;
++}
++
++static int t210_apply_locked(struct dvfs_rail *r, unsigned long rate)
++{
++	int mv, err;
++
++	if (!r->enabled)
++		return 0;
++	if (rate) {
++		mv = t210_predict_locked(r, rate);
++	} else {
++		int j;
++
++		/* Unknown rate (e.g. PLL programmed outside set_rate): use the
++		 * all-range voltage of the highest rate, never a low guess. */
++		for (mv = 0, j = 0; j < T210_GPU_RANGES; j++)
++			mv = max(mv, r->mv[j][r->num_freqs - 1]);
++	}
++	if (mv < 0)
++		return mv;
++	if (mv == r->cur_mv)
++		return 0;
++	err = regulator_set_voltage(r->reg, mv * 1000, r->max_mv * 1000);
++	if (err) {
++		dev_err(r->dev, "vdd-gpu: %d mV for %lu Hz failed: %d\n", mv, rate, err);
++		return err;
++	}
++	r->cur_mv = mv;
++	return 0;
++}
++
++static void t210_recheck(struct work_struct *work)
++{
++	struct dvfs_rail *r = container_of(to_delayed_work(work), struct dvfs_rail, recheck);
++	int mv;
++
++	mutex_lock(&r->lock);
++	/* Only raise here: a colder range needs more voltage at a fixed rate. */
++	if (r->enabled && r->last_hz) {
++		mv = t210_predict_locked(r, r->last_hz);
++		if (mv > r->cur_mv)
++			t210_apply_locked(r, r->last_hz);
++	}
++	if (r->enabled)
++		schedule_delayed_work(&r->recheck, msecs_to_jiffies(T210_GPU_RECHECK_MS));
++	mutex_unlock(&r->lock);
++}
++
++int nvgpu_t210_dvfs_init(struct device *dev)
++{
++	struct dvfs_rail *r = &t210_gpu_rail;
++	const struct t210_cvb_entry *e = NULL;
++	struct regulator *reg;
++	int i, err;
++
++	if (tegra_get_chip_id() != TEGRA210)
++		return -ENODEV;
++	/* T210B01 parts use different tables (tegra210b01-dvfs.c): not ported. */
++	for (i = 0; i < ARRAY_SIZE(t210_entries); i++)
++		if (t210_entries[i].speedo_id == tegra_sku_info.gpu_speedo_id)
++			e = &t210_entries[i];
++	if (!e) {
++		dev_err(dev, "no T210 GPU DVFS table for speedo %d\n", tegra_sku_info.gpu_speedo_id);
++		return -ENODEV;
++	}
++
++	mutex_lock(&r->lock);
++	if (r->ready) {
++		/* A deferred nvgpu probe retries: keep the bound rail. */
++		err = r->dev == dev ? 0 : -EBUSY;
++		mutex_unlock(&r->lock);
++		return err;
++	}
++	mutex_unlock(&r->lock);
++
++	/* Owned outside devres so a deferred probe cannot free it under us. */
++	reg = regulator_get(dev, "vdd");
++	if (IS_ERR(reg))
++		return dev_err_probe(dev, PTR_ERR(reg), "vdd-gpu regulator\n");
++
++	mutex_lock(&r->lock);
++	memset(r->mv, 0, sizeof(r->mv));
++	err = t210_build(r, e, tegra_sku_info.gpu_speedo_value);
++	if (err) {
++		mutex_unlock(&r->lock);
++		regulator_put(reg);
++		return err;
++	}
++	r->dev = dev;
++	r->reg = reg;
++	r->speedo_id = e->speedo_id;
++	r->speedo_value = tegra_sku_info.gpu_speedo_value;
++	r->tz = thermal_zone_get_zone_by_name("gpu-thermal");
++	if (IS_ERR(r->tz)) {
++		dev_warn(dev, "no gpu-thermal zone: using the all-range maximum voltage\n");
++		r->tz = NULL;
++	}
++	/* No enable reference is owned until tegra_dvfs_rail_power_up(). */
++	r->enabled = false;
++	r->cur_mv = 0;
++	r->last_hz = 0;
++	INIT_DELAYED_WORK(&r->recheck, t210_recheck);
++	r->ready = true;
++	mutex_unlock(&r->lock);
++
++	dev_info(dev, "T210 GPU DVFS: speedo %d/%d, %d rates up to %lu Hz, vmin-safe fmax %lu Hz\n",
++		 r->speedo_id, r->speedo_value, r->num_freqs,
++		 r->freqs_hz[r->num_freqs - 1], r->fmax_at_vmin_safe_hz);
++	return 0;
++}
++
++void nvgpu_t210_dvfs_exit(void)
++{
++	struct dvfs_rail *r = &t210_gpu_rail;
++	struct regulator *reg;
++	bool enabled;
++
++	mutex_lock(&r->lock);
++	if (!r->ready) {
++		mutex_unlock(&r->lock);
++		return;
++	}
++	r->ready = false;
++	enabled = r->enabled;
++	r->enabled = false;
++	reg = r->reg;
++	r->reg = NULL;
++	mutex_unlock(&r->lock);
++	cancel_delayed_work_sync(&r->recheck);
++	/* Return an enable reference still held by an unrailgated GPU. */
++	if (enabled)
++		regulator_disable(reg);
++	regulator_put(reg);
++}
++
++struct dvfs_rail *tegra_dvfs_get_rail_by_name(const char *reg_id)
++{
++	if (!reg_id || strcmp(reg_id, "vdd-gpu") || !READ_ONCE(t210_gpu_rail.ready))
++		return NULL;
++	return &t210_gpu_rail;
++}
++
++bool tegra_dvfs_is_rail_ready(struct dvfs_rail *rail)
++{
++	return rail && READ_ONCE(rail->ready);
++}
++
++bool tegra_dvfs_is_rail_up(struct dvfs_rail *rail)
++{
++	bool up;
++
++	if (!rail)
++		return false;
++	mutex_lock(&rail->lock);
++	up = rail->ready && regulator_is_enabled(rail->reg) > 0;
++	mutex_unlock(&rail->lock);
++	return up;
++}
++
++int tegra_dvfs_rail_power_up(struct dvfs_rail *rail)
++{
++	int err = 0;
++
++	if (!rail)
++		return -EINVAL;
++	mutex_lock(&rail->lock);
++	if (!rail->ready) {
++		err = -ENOENT;
++	} else if (!rail->enabled) {
++		err = regulator_enable(rail->reg);
++		if (!err) {
++			rail->enabled = true;
++			rail->cur_mv = 0;
++			err = t210_apply_locked(rail, rail->last_hz);
++			if (err) {
++				regulator_disable(rail->reg);
++				rail->enabled = false;
++			} else {
++				schedule_delayed_work(&rail->recheck,
++						      msecs_to_jiffies(T210_GPU_RECHECK_MS));
++			}
++		}
++	}
++	mutex_unlock(&rail->lock);
++	return err;
++}
++
++int tegra_dvfs_rail_power_down(struct dvfs_rail *rail)
++{
++	int err = 0;
++
++	if (!rail)
++		return -EINVAL;
++	mutex_lock(&rail->lock);
++	if (!rail->ready) {
++		err = -ENOENT;
++	} else if (rail->enabled) {
++		err = regulator_disable(rail->reg);
++		if (!err)
++			rail->enabled = false;
++	}
++	mutex_unlock(&rail->lock);
++	if (!err)
++		cancel_delayed_work_sync(&rail->recheck);
++	return err;
++}
++
++unsigned long tegra_dvfs_get_fmax_at_vmin_safe_t(struct clk *c)
++{
++	if (!c || !READ_ONCE(t210_gpu_rail.ready))
++		return 0;
++	return t210_gpu_rail.fmax_at_vmin_safe_hz;
++}
++
++int tegra_dvfs_get_freqs(struct clk *c, unsigned long **freqs, int *num_freqs)
++{
++	if (!c || !freqs || !num_freqs)
++		return -EINVAL;
++	if (!READ_ONCE(t210_gpu_rail.ready))
++		return -EINVAL;
++	/* Table lives as long as the module, like the L4T dvfs table. */
++	*freqs = t210_gpu_rail.freqs_hz;
++	*num_freqs = t210_gpu_rail.num_freqs;
++	return 0;
++}
++
++unsigned long tegra_dvfs_get_maxrate(struct clk *c)
++{
++	unsigned long *freqs;
++	int n;
++
++	if (tegra_dvfs_get_freqs(c, &freqs, &n) < 0)
++		return 0;
++	return freqs[n - 1];
++}
++
++int tegra_dvfs_predict_mv_at_hz_cur_tfloor(struct clk *c, unsigned long rate)
++{
++	struct dvfs_rail *r = &t210_gpu_rail;
++	int mv;
++
++	if (!c || !READ_ONCE(r->ready))
++		return -EINVAL;
++	if (!rate)
++		return 0;
++	mutex_lock(&r->lock);
++	mv = t210_predict_locked(r, rate);
++	if (mv >= 0 && t210_range_locked(r) == 0)
++		mv = max(mv, t210_round_voltage(t210_floors_mv[0], true));
++	mutex_unlock(&r->lock);
++	return mv;
++}
++
++int nvgpu_t210_dvfs_prechange(unsigned long old_hz, unsigned long new_hz)
++{
++	struct dvfs_rail *r = &t210_gpu_rail;
++	int err = 0;
++
++	if (!READ_ONCE(r->ready))
++		return -ENODEV;
++	mutex_lock(&r->lock);
++	if (new_hz > old_hz || !r->cur_mv)
++		err = t210_apply_locked(r, new_hz);
++	mutex_unlock(&r->lock);
++	return err;
++}
++
++int nvgpu_t210_dvfs_postchange(unsigned long old_hz, unsigned long new_hz)
++{
++	struct dvfs_rail *r = &t210_gpu_rail;
++	int err = 0;
++
++	if (!READ_ONCE(r->ready))
++		return -ENODEV;
++	mutex_lock(&r->lock);
++	r->last_hz = new_hz;
++	if (new_hz < old_hz)
++		err = t210_apply_locked(r, new_hz);
++	mutex_unlock(&r->lock);
++	return err;
++}
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/t210/platform_t210.c
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * nvgpu GM20B platform glue for upstream Tegra210 (see platform_t210.h).
++ */
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/reset.h>
++#include <soc/tegra/pmc.h>
++
++#include "platform_t210.h"
++
++static struct {
++	struct device *dev;
++	struct reset_control *mc;
++	struct tegra_pmc *pmc;
++} t210;
++
++int nvgpu_t210_platform_init(struct device *dev)
++{
++	struct reset_control *mc;
++	struct tegra_pmc *pmc;
++
++	mc = devm_reset_control_get_exclusive(dev, "mc");
++	if (IS_ERR(mc))
++		return dev_err_probe(dev, PTR_ERR(mc), "MC GPU hot-reset\n");
++	pmc = devm_tegra_pmc_get(dev);
++	if (IS_ERR(pmc))
++		return dev_err_probe(dev, PTR_ERR(pmc), "PMC\n");
++
++	t210.dev = dev;
++	t210.mc = mc;
++	t210.pmc = pmc;
++	return 0;
++}
++
++int tegra_mc_flush(int client)
++{
++	int err;
++
++	if (client != MC_CLIENT_GPU || !t210.mc)
++		return -EINVAL;
++	/* Blocks GPU memory clients and waits for the flush (sleeps). */
++	err = reset_control_assert(t210.mc);
++	if (err)
++		dev_err(t210.dev, "MC GPU flush failed: %d\n", err);
++	return err;
++}
++
++int tegra_mc_flush_done(int client)
++{
++	int err;
++
++	if (client != MC_CLIENT_GPU || !t210.mc)
++		return -EINVAL;
++	err = reset_control_deassert(t210.mc);
++	if (err)
++		dev_err(t210.dev, "MC GPU flush release failed: %d\n", err);
++	return err;
++}
++
++int nvgpu_t210_gpu_clamp(bool enable)
++{
++	int err;
++
++	if (!t210.pmc)
++		return -ENODEV;
++	err = enable ?
++		tegra_pmc_powergate_apply_clamping(t210.pmc, TEGRA_POWERGATE_3D) :
++		tegra_pmc_powergate_remove_clamping(t210.pmc, TEGRA_POWERGATE_3D);
++	if (err)
++		dev_err(t210.dev, "GPU clamp %s failed: %d\n", enable ? "apply" : "release", err);
++	return err;
++}
++
++void tegra_soctherm_gpu_tsens_invalidate(int invalidate)
++{
++	if (t210.dev)
++		dev_warn_once(t210.dev, "soctherm GPU sensor invalidation is not ported (tracked gap)\n");
++}
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/t210/platform_t210.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * nvgpu GM20B platform glue for upstream Tegra210: replacements for the L4T
++ * MC flush, PMC GPU clamp, soctherm and chip-revision providers used by
++ * platform_gk20a_tegra.c.
++ */
++#ifndef NVGPU_T210_PLATFORM_H
++#define NVGPU_T210_PLATFORM_H
++
++#include <linux/clk.h>
++#include <linux/reset.h>
++#include <linux/types.h>
++
++struct device;
++
++/* L4T MC client id of the GPU (MC flush register bit 2 of CTRL_1). */
++#define MC_CLIENT_GPU 34
++
++/* Binds the MC hot-reset ("mc" reset) and the PMC; call on every probe. */
++int nvgpu_t210_platform_init(struct device *dev);
++
++/* L4T tegra_mc_flush()/tegra_mc_flush_done() via the upstream MC
++ * hot-reset of the GPU client (same register and bit). */
++int tegra_mc_flush(int client);
++int tegra_mc_flush_done(int client);
++
++/* GPU rail clamps through PMC GPU_RG_CNTRL. */
++int nvgpu_t210_gpu_clamp(bool enable);
++
++/*
++ * L4T toggles soctherm SENSOR_GPU_VALID around GPU railgating; upstream
++ * soctherm has no such control. Not ported: warns once (tracked gap).
++ */
++void tegra_soctherm_gpu_tsens_invalidate(int invalidate);
++
++/*
++ * GM20B GPCPLL C1 parameters are selected for revision > A04p (T210B01).
++ * Upstream cannot identify T210B01 and the T210 DVFS provider rejects unknown
++ * parts; T210 A02 uses B1.
++ */
++static inline bool nvgpu_t210_gpcpll_is_c1(void)
++{
++	return false;
++}
++
++#endif

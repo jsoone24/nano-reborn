@@ -1,0 +1,156 @@
+--- a/libavcodec/nvmpi_dec.c
++++ b/libavcodec/nvmpi_dec.c
+@@ -120,6 +120,10 @@
+ 	int disable_dpb;       //skip DPB reordering (low-latency, default off)
+ 	int wait_timeout;      //blocking wait timeout in ms (0 = default 500ms)
+ 	int output_format;     //requested output pixel format (AVPixelFormat; NONE = auto)
++	/* Nano Reborn nvmpi-flush-v15: a flush after input re-creates the
++	 * libnvmpi decoder with the parameters of the first create. */
++	nvDecParam param;      //what nvmpi_create_decoder got at init
++	int fed;               //packets put since the libnvmpi decoder was created
+ } nvmpiDecodeContext;
+ 
+ /* ------------------------------------------------------------------ */
+@@ -146,6 +150,30 @@
+ };
+ 
+ 
++//Prime the decoder with Annex-B extradata (SPS/PPS, mpeg2/mpeg4 headers),
++//if any; see the comment at its call in nvmpi_init_decoder. Used by init and
++//by the flush re-create (nvmpi-flush-v15), so a re-created decoder gets
++//exactly what the first one got. Not fatal: in-band parameter sets may follow.
++static void nvmpi_dec_prime(AVCodecContext *avctx, const char *fail_msg)
++{
++	nvmpiDecodeContext *nvmpi_context = avctx->priv_data;
++
++	if(avctx->extradata && avctx->extradata_size >= 4 &&
++	   avctx->extradata_size < (1 << 20) &&
++	   avctx->extradata[0] == 0 && avctx->extradata[1] == 0 &&
++	   (avctx->extradata[2] == 1 ||
++	    (avctx->extradata_size >= 5 && avctx->extradata[2] == 0 && avctx->extradata[3] == 1)))
++	{
++		nvPacket packet = {0};
++		packet.payload_size=avctx->extradata_size;
++		packet.payload=avctx->extradata;
++		packet.pts=0;
++
++		if(nvmpi_decoder_put_packet(nvmpi_context->ctx, &packet) < 0)
++			av_log(avctx, AV_LOG_WARNING, "%s", fail_msg);
++	}
++}
++
+ //AVCodec/FFCodec .init callback: validate options/pix_fmt, build the
+ //nvDecParam from the AVOptions, pre-allocate the first output AVFrame
+ //(bufFrame) and create the libnvmpi decoder (which starts its internal
+@@ -339,6 +367,8 @@
+ 		nvmpi_context->bufFrame = NULL;
+ 	}
+ 
++	nvmpi_context->param = param;   //nvmpi-flush-v15: kept for the flush re-create
++	nvmpi_context->fed = 0;
+ 	nvmpi_context->ctx=nvmpi_create_decoder(&param);
+ 
+ 	if(!nvmpi_context->ctx)
+@@ -368,23 +398,7 @@
+ 	//treats it as the EOS marker. The size cap protects libnvmpi's
+ 	//fixed-size bitstream buffers (4 MB) from hostile extradata — real
+ 	//parameter sets are tens of bytes.
+-	if(avctx->extradata && avctx->extradata_size >= 4 &&
+-	   avctx->extradata_size < (1 << 20) &&
+-	   avctx->extradata[0] == 0 && avctx->extradata[1] == 0 &&
+-	   (avctx->extradata[2] == 1 ||
+-	    (avctx->extradata_size >= 5 && avctx->extradata[2] == 0 && avctx->extradata[3] == 1)))
+-	{
+-		nvPacket packet = {0};
+-		packet.payload_size=avctx->extradata_size;
+-		packet.payload=avctx->extradata;
+-		packet.pts=0;
+-
+-		if(nvmpi_decoder_put_packet(nvmpi_context->ctx, &packet) < 0)
+-		{
+-			//not fatal: the stream may still carry in-band parameter sets
+-			av_log(avctx, AV_LOG_WARNING, "Failed to prime decoder with extradata.\n");
+-		}
+-	}
++	nvmpi_dec_prime(avctx, "Failed to prime decoder with extradata.\n");
+ 
+    return 0;
+ }
+@@ -516,6 +530,7 @@
+ 
+ 	res=nvmpi_decoder_put_packet(nvmpi_context->ctx,&packet);
+ 	av_packet_unref(pkt);   //single release point of the pending packet
++	nvmpi_context->fed = 1;  //nvmpi-flush-v15: also on failure (the put may have reached the decoder)
+ 	if(res < 0)
+ 	{
+ 		//-3 = packet exceeds chunk_size: invalid input data, the packet
+@@ -584,6 +599,10 @@
+ 	int low_delay = !!(avctx->flags & AV_CODEC_FLAG_LOW_DELAY);
+ 	int ret;
+ 
++	/* nvmpi-flush-v15: a failed re-create in flush left no decoder */
++	if (!nvmpi_context->ctx)
++		return AVERROR_EXTERNAL;
++
+ 	for (;;) {
+ 		ret = nvmpi_dec_output_frame(avctx, frame, 0);
+ 		if (ret <= 0)
+@@ -662,7 +681,28 @@
+ {
+ 	nvmpiDecodeContext *nvmpi_context = avctx->priv_data;
+ 
+-	nvmpi_decoder_flush(nvmpi_context->ctx);
++	/* Nano Reborn nvmpi-flush-v15: a decoder that was fed is closed
++	 * and created again (as NVIDIA's 00_video_decode sample restarts for
++	 * its --stress option) instead of nvmpi_decoder_flush. In our tests
++	 * on the Nano (R36.4.4) one decoder instance did not survive the
++	 * STREAMOFF restart: after a drained flush the first picture was
++	 * lost with a decoder error, and the pictures that refer to it
++	 * were corrupt, whether the buffers were re-queued or
++	 * freshly allocated. A flush of a decoder that was not drained
++	 * hung (-stream_loop 2). The close is
++	 * nvmpi_decoder_close, as at the end of
++	 * decoding; frames the caller still holds stay valid
++	 * (software frames are copies, DRM_PRIME borrows keep their pool
++	 * generation). A decoder never fed keeps the cheap flush. */
++	if (nvmpi_context->fed || !nvmpi_context->ctx) {
++		if (nvmpi_context->ctx)
++			nvmpi_decoder_close(nvmpi_context->ctx);
++		nvmpi_context->ctx = nvmpi_create_decoder(&nvmpi_context->param);
++		nvmpi_context->fed = 0;
++		if (!nvmpi_context->ctx)
++			av_log(avctx, AV_LOG_ERROR, "nvmpi: decoder re-create after flush failed\n");
++	} else
++		nvmpi_decoder_flush(nvmpi_context->ctx);
+ 
+ 	/* Seek/restart: input is live again. The packet holder is always
+ 	 * empty between receive_frame calls; unref is a defensive no-op. */
+@@ -677,25 +717,9 @@
+ 	nvmpi_context->dts_rd = nvmpi_context->dts_wr = 0;   //drop stale hints
+ 	av_packet_unref(nvmpi_context->pkt);
+ 
+-	if(avctx->extradata && avctx->extradata_size >= 4 &&
+-	   avctx->extradata_size < (1 << 20) &&
+-	   avctx->extradata[0] == 0 && avctx->extradata[1] == 0 &&
+-	   (avctx->extradata[2] == 1 ||
+-	    (avctx->extradata_size >= 5 && avctx->extradata[2] == 0 && avctx->extradata[3] == 1)))
+-	{
+-		nvPacket packet = {0};
+-		packet.payload_size=avctx->extradata_size;
+-		packet.payload=avctx->extradata;
+-		packet.pts=0;
+-		{
+-			int put_ret = nvmpi_decoder_put_packet(nvmpi_context->ctx, &packet);
+-			if (put_ret < 0)
+-				av_log(avctx, AV_LOG_WARNING,
+-				       "nvmpi: failed to re-prime decoder with extradata "
+-				       "after flush (ret=%d); decode may produce artifacts\n",
+-				       put_ret);
+-		}
+-	}
++	if (nvmpi_context->ctx)
++		nvmpi_dec_prime(avctx, "nvmpi: failed to re-prime decoder with extradata "
++		                "after flush; decode may produce artifacts\n");
+ }
+ 
+ //AVOption table: user-settable private options, resolved into

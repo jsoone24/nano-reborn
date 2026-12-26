@@ -1,0 +1,1327 @@
+--- a/drivers/gpu/host1x/Kconfig
++++ b/drivers/gpu/host1x/Kconfig
+@@ -27,4 +27,12 @@ config TEGRA_HOST1X_FIREWALL
+ 
+ 	  If unsure, choose Y.
+ 
++config TEGRA_NVHOST_COMPAT
++	tristate "L4T R32 nvhost compatibility (Tegra210)"
++	depends on ARCH_TEGRA_210_SOC
++	help
++	  Syncpoint registry, in-kernel nvhost API, /dev/nvhost-ctrl subset
++	  and R32 sync_fence files for the L4T R32 GPU driver and stock
++	  userspace on Jetson Nano, implemented on host1x.
++
+ endif
+--- a/drivers/gpu/host1x/Makefile
++++ b/drivers/gpu/host1x/Makefile
+@@ -24,3 +24,4 @@ host1x-$(CONFIG_IOMMU_API) += \
+ 
+ obj-$(CONFIG_TEGRA_HOST1X) += host1x.o
+ obj-$(CONFIG_TEGRA_HOST1X_CONTEXT_BUS) += context_bus.o
++obj-$(CONFIG_TEGRA_NVHOST_COMPAT) += nvhost-compat.o
+--- /dev/null
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -0,0 +1,1270 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T R32 nvhost compatibility on upstream host1x for Tegra210.
++ *
++ * One syncpoint registry shared by every R32-ABI consumer (nvgpu now, the
++ * engine channel shims later), the L4T in-kernel nvhost syncpoint/notifier
++ * API those consumers call, the R32 /dev/nvhost-ctrl subset used by the
++ * stock userspace, and R32 sync_fence file descriptors (Android staging
++ * sync ABI) backed by host1x syncpoint fences.
++ *
++ * Semantics follow L4T nvhost_syncpt.c, nvhost_intr.c, host1x.c and
++ * nvhost_sync.c plus the 4.9 staging sync.c ioctls:
++ * - expiry uses the L4T cached-value rules for host/client-managed points.
++ * - notifiers keep host1x runtime-active until they fire ("make sure host1x
++ *   stays on") and run their callback from a workqueue.
++ * - ctrl waits: id 0/unknown -EINVAL, expired 0 with the cached value, timeout
++ *   0 or expiry -EAGAIN, ms timeouts, NVHOST_NO_TIMEOUT forever, interruptible,
++ *   host1x runtime-active while waiting.
++ * - GET_CHARACTERISTICS gives the reply R32 builds for Tegra210 (host1x.c,
++ *   t210.c).
++ * - sync_fence: SYNC_IOC_WAIT (ms, <0 forever, -ETIME on timeout, error
++ *   status otherwise), SYNC_IOC_FENCE_INFO (40-byte header, one
++ *   sync_pt_info per point with driver data {id, thresh}, timeline name
++ *   "<id>", driver "nvhost_sync"), poll (POLLIN when signalled, POLLERR on
++ *   error); SYNC_IOC_MERGE is refused.
++ * Differences from L4T: only syncpoints registered through this API are
++ * known (L4T accepted any hardware syncpoint); WAITMEX and fence
++ * timestamps are CLOCK_MONOTONIC when the completion is observed.
++ *
++ * Lifetime: consumers attach with the host1x device; the first attach
++ * publishes /dev/nvhost-ctrl. The last detach withdraws the node, fails new
++ * ioctls with -ENODEV, wakes and drains in-flight ioctls, completes every
++ * live sync_fence point with -ENODEV and drops its host1x fence and
++ * syncpoint references, and cancels pending notifiers, before host1x may
++ * be released. Open fence files stay valid and report the error.
++ */
++#include <linux/anon_inodes.h>
++#include <linux/dma-fence.h>
++#include <linux/err.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/host1x.h>
++#include <linux/jiffies.h>
++#include <linux/kref.h>
++#include <linux/list.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/nvhost-compat.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/poll.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/timekeeping.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++
++/* ---- R32 UAPI subset (include/uapi/linux/nvhost_ioctl.h, staging sync.h) */
++
++#define NVHOST_NO_TIMEOUT		(-1)
++#define NVHOST_IOCTL_MAGIC		'H'
++#define NVHOST_SUBMIT_VERSION_MAX	2
++
++struct nvhost_get_param_args {
++	__u32 value;
++} __packed;
++
++struct nvhost_ctrl_syncpt_read_args {
++	__u32 id;
++	__u32 value;
++};
++
++struct nvhost_ctrl_syncpt_wait_args {
++	__u32 id;
++	__u32 thresh;
++	__s32 timeout;
++};
++
++struct nvhost_ctrl_syncpt_waitex_args {
++	__u32 id;
++	__u32 thresh;
++	__s32 timeout;
++	__u32 value;
++};
++
++struct nvhost_ctrl_syncpt_waitmex_args {
++	__u32 id;
++	__u32 thresh;
++	__s32 timeout;
++	__u32 value;
++	__u32 tv_sec;
++	__u32 tv_nsec;
++	__u32 clock_id;
++	__u32 reserved;
++};
++
++struct nvhost_ctrl_sync_fence_info {
++	__u32 id;
++	__u32 thresh;
++};
++
++struct nvhost_ctrl_sync_fence_create_args {
++	__u32 num_pts;
++	__s32 fence_fd;
++	__u64 pts;
++	__u64 name;
++};
++
++struct nvhost_ctrl_sync_fence_name_args {
++	__u64 name;
++	__s32 fence_fd;
++};
++
++struct nvhost_characteristics {
++	__u64 flags;
++	__u32 num_mlocks;
++	__u32 num_syncpts;
++	__u32 syncpts_base;
++	__u32 syncpts_limit;
++	__u32 num_hw_pts;
++	__u32 padding;
++};
++
++struct nvhost_ctrl_get_characteristics {
++	__u64 nvhost_characteristics_buf_size;
++	__u64 nvhost_characteristics_buf_addr;
++};
++
++struct nvhost_ctrl_poll_fd_create_args {
++	__s32 fd;
++	__u32 padding;
++};
++
++#define NVHOST_IOCTL_CTRL_SYNCPT_READ		_IOWR(NVHOST_IOCTL_MAGIC, 1, struct nvhost_ctrl_syncpt_read_args)
++#define NVHOST_IOCTL_CTRL_SYNCPT_WAIT		_IOW(NVHOST_IOCTL_MAGIC, 3, struct nvhost_ctrl_syncpt_wait_args)
++#define NVHOST_IOCTL_CTRL_SYNCPT_WAITEX		_IOWR(NVHOST_IOCTL_MAGIC, 6, struct nvhost_ctrl_syncpt_waitex_args)
++#define NVHOST_IOCTL_CTRL_GET_VERSION		_IOR(NVHOST_IOCTL_MAGIC, 7, struct nvhost_get_param_args)
++#define NVHOST_IOCTL_CTRL_SYNCPT_READ_MAX	_IOWR(NVHOST_IOCTL_MAGIC, 8, struct nvhost_ctrl_syncpt_read_args)
++#define NVHOST_IOCTL_CTRL_SYNCPT_WAITMEX	_IOWR(NVHOST_IOCTL_MAGIC, 9, struct nvhost_ctrl_syncpt_waitmex_args)
++#define NVHOST_IOCTL_CTRL_SYNC_FENCE_CREATE	_IOWR(NVHOST_IOCTL_MAGIC, 11, struct nvhost_ctrl_sync_fence_create_args)
++#define NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME	_IOWR(NVHOST_IOCTL_MAGIC, 13, struct nvhost_ctrl_sync_fence_name_args)
++#define NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS	_IOWR(NVHOST_IOCTL_MAGIC, 14, struct nvhost_ctrl_get_characteristics)
++#define NVHOST_IOCTL_CTRL_POLL_FD_CREATE	_IOR(NVHOST_IOCTL_MAGIC, 16, struct nvhost_ctrl_poll_fd_create_args)
++#define NVHOST_IOCTL_CTRL_LAST			31
++#define NVHOST_IOCTL_CTRL_MAX_ARG_SIZE		sizeof(struct nvhost_ctrl_syncpt_waitmex_args)
++
++#define NVHOST_CHARACTERISTICS_GFILTER				(1 << 0)
++#define NVHOST_CHARACTERISTICS_RESOURCE_PER_CHANNEL_INSTANCE	(1 << 1)
++#define NVHOST_CHARACTERISTICS_SUPPORT_PREFENCES		(1 << 2)
++
++struct sync_pt_info {
++	__u32 len;
++	char obj_name[32];
++	char driver_name[32];
++	__s32 status;
++	__u64 timestamp_ns;
++	__u8 driver_data[];
++};
++
++struct sync_fence_info_data {
++	__u32 len;
++	char name[32];
++	__s32 status;
++	__u8 pt_info[];
++};
++
++#define SYNC_IOC_MAGIC		'>'
++#define SYNC_IOC_WAIT		_IOW(SYNC_IOC_MAGIC, 0, __s32)
++#define SYNC_IOC_FENCE_INFO	_IOWR(SYNC_IOC_MAGIC, 2, struct sync_fence_info_data)
++
++static_assert(sizeof(struct nvhost_ctrl_sync_fence_create_args) == 24);
++static_assert(sizeof(struct nvhost_ctrl_sync_fence_name_args) == 16);
++static_assert(sizeof(struct nvhost_characteristics) == 32);
++static_assert(sizeof(struct sync_pt_info) == 80);
++static_assert(sizeof(struct sync_fence_info_data) == 40);
++/* ioctl numbers of L4T R32.7.6 include/uapi/linux/nvhost_ioctl.h. */
++static_assert(NVHOST_IOCTL_CTRL_GET_VERSION == 0x80044807);
++static_assert(NVHOST_IOCTL_CTRL_POLL_FD_CREATE == 0x80084810);
++static_assert(NVHOST_IOCTL_CTRL_SYNCPT_WAITEX == 0xc0104806);
++static_assert(NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS == 0xc010480e);
++static_assert(NVHOST_IOCTL_CTRL_SYNCPT_WAITMEX == 0xc0204809);
++
++#define NVHOST_COMPAT_SYNCPTS	192	/* Tegra210 host1x */
++#define NVHOST_COMPAT_MAX_PTS	64	/* fence points per R32 fence fd */
++#define NVHOST_CLOCK_MONOTONIC	1
++
++/* GET_CHARACTERISTICS reply as R32 host1x.c nvhost_probe() fills it from the
++Tegra210 data of t210.c. */
++static const struct nvhost_characteristics nvhost_compat_char = {
++	.flags = NVHOST_CHARACTERISTICS_GFILTER |
++		 NVHOST_CHARACTERISTICS_RESOURCE_PER_CHANNEL_INSTANCE |
++		 NVHOST_CHARACTERISTICS_SUPPORT_PREFENCES,
++	.num_mlocks = 16,
++	.num_syncpts = NVHOST_COMPAT_SYNCPTS,
++	.syncpts_base = 0,
++	.syncpts_limit = NVHOST_COMPAT_SYNCPTS,
++	.num_hw_pts = NVHOST_COMPAT_SYNCPTS,
++};
++
++/*
++ * L4T <linux/nvhost.h> prototypes of the exported in-kernel API, declared
++ * here because consumers compile against the L4T header itself. The L4T
++ * wait prototype takes a 'struct timespec *' (removed in 7.x); the
++ * pointer is ABI-identical and the only consumer passes NULL.
++ */
++u32 nvhost_get_syncpt_host_managed(struct platform_device *pdev, u32 param, const char *syncpt_name);
++u32 nvhost_get_syncpt_client_managed(struct platform_device *pdev, const char *syncpt_name);
++void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id);
++const char *nvhost_syncpt_get_name(struct platform_device *dev, int id);
++bool nvhost_syncpt_is_valid_pt_ext(struct platform_device *dev, u32 id);
++u32 nvhost_syncpt_incr_max_ext(struct platform_device *dev, u32 id, u32 incrs);
++int nvhost_syncpt_read_ext_check(struct platform_device *dev, u32 id, u32 *val);
++u32 nvhost_syncpt_read_minval(struct platform_device *dev, u32 id);
++u32 nvhost_syncpt_read_maxval(struct platform_device *dev, u32 id);
++void nvhost_syncpt_set_minval(struct platform_device *dev, u32 id, u32 val);
++void nvhost_syncpt_set_maxval(struct platform_device *dev, u32 id, u32 val);
++void nvhost_syncpt_set_min_eq_max_ext(struct platform_device *dev, u32 id);
++int nvhost_syncpt_is_expired_ext(struct platform_device *dev, u32 id, u32 thresh);
++int nvhost_module_busy_ext(struct platform_device *dev);
++void nvhost_module_idle_ext(struct platform_device *dev);
++int nvhost_syncpt_wait_timeout_ext(struct platform_device *dev, u32 id, u32 thresh,
++				   u32 timeout, u32 *value, struct timespec64 *ts);
++int nvhost_intr_register_notifier(struct platform_device *pdev, u32 id, u32 thresh,
++				  void (*callback)(void *, int), void *private_data);
++
++/* ---- registry and attachment ------------------------------------------ */
++
++struct nvhost_compat_syncpt {
++	struct host1x_syncpt *sp;
++	bool client_managed;
++	char name[32];
++};
++
++static DEFINE_MUTEX(nvc_lock);		/* registry, attachment, fence list */
++static struct nvhost_compat_syncpt nvc_pts[NVHOST_COMPAT_SYNCPTS];
++static struct platform_device *nvc_host1x;
++static unsigned int nvc_users;
++static bool nvc_dying;
++static unsigned int nvc_inflight;
++static DECLARE_WAIT_QUEUE_HEAD(nvc_drain_wq);
++static DECLARE_WAIT_QUEUE_HEAD(nvc_wait_wq);
++static LIST_HEAD(nvc_fences);
++static LIST_HEAD(nvc_notifiers);
++static struct workqueue_struct *nvc_wq;
++
++static struct host1x *nvc_host(struct platform_device *pdev)
++{
++	return pdev ? platform_get_drvdata(pdev) : NULL;
++}
++
++/* Referenced registered syncpoint. */
++static struct host1x_syncpt *nvc_syncpt_get(u32 id, bool *client_managed)
++{
++	struct host1x_syncpt *sp = NULL;
++
++	if (!id || id >= NVHOST_COMPAT_SYNCPTS)
++		return NULL;
++	mutex_lock(&nvc_lock);
++	if (nvc_pts[id].sp) {
++		sp = host1x_syncpt_get(nvc_pts[id].sp);
++		*client_managed = nvc_pts[id].client_managed;
++	}
++	mutex_unlock(&nvc_lock);
++	return sp;
++}
++
++/* L4T nvhost_syncpt_is_expired() on cached values (see its case table). */
++static bool nvc_expired(struct host1x_syncpt *sp, bool client_managed, u32 thresh)
++{
++	u32 current_val = host1x_syncpt_read_min(sp), future_val;
++
++	if (client_managed)
++		return (s32)(current_val - thresh) >= 0;
++	future_val = host1x_syncpt_read_max(sp);
++	return future_val - thresh >= current_val - thresh;
++}
++
++static u32 nvc_alloc(struct platform_device *pdev, unsigned long flags, const char *name)
++{
++	struct host1x *host = nvc_host(pdev);
++	struct host1x_syncpt *sp;
++	u32 id;
++
++	if (!host)
++		return 0;
++	sp = host1x_syncpt_alloc(host, flags, name);
++	if (!sp)
++		return 0;
++	id = host1x_syncpt_id(sp);
++	if (!id || id >= NVHOST_COMPAT_SYNCPTS) {
++		host1x_syncpt_put(sp);
++		return 0;
++	}
++	mutex_lock(&nvc_lock);
++	nvc_pts[id].sp = sp;
++	nvc_pts[id].client_managed = flags & HOST1X_SYNCPT_CLIENT_MANAGED;
++	strscpy(nvc_pts[id].name, name ? name : "", sizeof(nvc_pts[id].name));
++	mutex_unlock(&nvc_lock);
++	return id;
++}
++
++u32 nvhost_get_syncpt_host_managed(struct platform_device *pdev, u32 param,
++				   const char *syncpt_name)
++{
++	return nvc_alloc(pdev, 0, syncpt_name);
++}
++EXPORT_SYMBOL_GPL(nvhost_get_syncpt_host_managed);
++
++u32 nvhost_get_syncpt_client_managed(struct platform_device *pdev,
++				     const char *syncpt_name)
++{
++	return nvc_alloc(pdev, HOST1X_SYNCPT_CLIENT_MANAGED, syncpt_name);
++}
++EXPORT_SYMBOL_GPL(nvhost_get_syncpt_client_managed);
++
++void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id)
++{
++	struct host1x_syncpt *sp = NULL;
++
++	if (!id || id >= NVHOST_COMPAT_SYNCPTS)
++		return;
++	mutex_lock(&nvc_lock);
++	sp = nvc_pts[id].sp;
++	memset(&nvc_pts[id], 0, sizeof(nvc_pts[id]));
++	mutex_unlock(&nvc_lock);
++	if (sp)
++		host1x_syncpt_put(sp);
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_put_ref_ext);
++
++const char *nvhost_syncpt_get_name(struct platform_device *pdev, int id)
++{
++	const char *name = NULL;
++
++	if (id <= 0 || id >= NVHOST_COMPAT_SYNCPTS)
++		return NULL;
++	mutex_lock(&nvc_lock);
++	if (nvc_pts[id].sp)
++		name = nvc_pts[id].name;
++	mutex_unlock(&nvc_lock);
++	return name;
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_get_name);
++
++bool nvhost_syncpt_is_valid_pt_ext(struct platform_device *pdev, u32 id)
++{
++	bool client_managed;
++	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
++
++	if (sp)
++		host1x_syncpt_put(sp);
++	return sp != NULL;
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_is_valid_pt_ext);
++
++#define NVC_WITH_SP(id, expr, fallback)					\
++	({								\
++		bool __cm;						\
++		struct host1x_syncpt *sp = nvc_syncpt_get(id, &__cm);	\
++		typeof(fallback) __r = (fallback);			\
++		if (sp) {						\
++			__r = (expr);					\
++			host1x_syncpt_put(sp);				\
++		}							\
++		__r;							\
++	})
++
++u32 nvhost_syncpt_incr_max_ext(struct platform_device *pdev, u32 id, u32 incrs)
++{
++	return NVC_WITH_SP(id, host1x_syncpt_incr_max(sp, incrs), 0u);
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_incr_max_ext);
++
++int nvhost_syncpt_read_ext_check(struct platform_device *pdev, u32 id, u32 *val)
++{
++	if (!val)
++		return -EINVAL;
++	return NVC_WITH_SP(id, (*val = host1x_syncpt_read(sp), 0), -EINVAL);
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_read_ext_check);
++
++u32 nvhost_syncpt_read_minval(struct platform_device *pdev, u32 id)
++{
++	return NVC_WITH_SP(id, host1x_syncpt_read_min(sp), 0u);
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_read_minval);
++
++u32 nvhost_syncpt_read_maxval(struct platform_device *pdev, u32 id)
++{
++	return NVC_WITH_SP(id, host1x_syncpt_read_max(sp), 0u);
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_read_maxval);
++
++void nvhost_syncpt_set_minval(struct platform_device *pdev, u32 id, u32 val)
++{
++	WARN_ON(NVC_WITH_SP(id, (host1x_syncpt_set_min(sp, val), 0), -EINVAL));
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_set_minval);
++
++void nvhost_syncpt_set_maxval(struct platform_device *pdev, u32 id, u32 val)
++{
++	WARN_ON(NVC_WITH_SP(id, (host1x_syncpt_set_max(sp, val), 0), -EINVAL));
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_set_maxval);
++
++void nvhost_syncpt_set_min_eq_max_ext(struct platform_device *pdev, u32 id)
++{
++	WARN_ON(NVC_WITH_SP(id, (host1x_syncpt_set_min_eq_max(sp), 0), -EINVAL));
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_set_min_eq_max_ext);
++
++int nvhost_syncpt_is_expired_ext(struct platform_device *pdev, u32 id, u32 thresh)
++{
++	bool client_managed = false;
++	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
++	int expired;
++
++	if (!sp)
++		return 0;
++	expired = nvc_expired(sp, client_managed, thresh);
++	host1x_syncpt_put(sp);
++	return expired;
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_is_expired_ext);
++
++int nvhost_module_busy_ext(struct platform_device *pdev)
++{
++	return pdev ? pm_runtime_resume_and_get(&pdev->dev) : -ENODEV;
++}
++EXPORT_SYMBOL_GPL(nvhost_module_busy_ext);
++
++void nvhost_module_idle_ext(struct platform_device *pdev)
++{
++	if (pdev)
++		pm_runtime_put(&pdev->dev);
++}
++EXPORT_SYMBOL_GPL(nvhost_module_idle_ext);
++
++/* ---- waits ------------------------------------------------------------- */
++
++struct nvc_waiter {
++	struct dma_fence_cb cb;
++	bool done;
++};
++
++static void nvc_wait_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
++{
++	struct nvc_waiter *w = container_of(cb, struct nvc_waiter, cb);
++
++	WRITE_ONCE(w->done, true);
++	wake_up_all(&nvc_wait_wq);
++}
++
++/* L4T nvhost_syncpt_wait_timeout(); timeout in jiffies or MAX_SCHEDULE_TIMEOUT. */
++static int nvc_wait_sp(struct platform_device *host1x_pdev, struct host1x_syncpt *sp,
++		       bool client_managed, u32 thresh, long timeout, u32 *value)
++{
++	struct nvc_waiter w = { .done = false };
++	struct dma_fence *fence;
++	long remain;
++	int err;
++
++	if (value)
++		*value = 0;
++	if (nvc_expired(sp, client_managed, thresh)) {
++		if (value)
++			*value = host1x_syncpt_read_min(sp);
++		return 0;
++	}
++
++	err = pm_runtime_resume_and_get(&host1x_pdev->dev);
++	if (err)
++		return err;
++
++	host1x_syncpt_read(sp);	/* refresh the cached minimum */
++	if (nvc_expired(sp, client_managed, thresh))
++		goto done_ok;
++	if (!timeout) {
++		err = -EAGAIN;
++		goto idle;
++	}
++
++	fence = host1x_fence_create(sp, thresh, false);
++	if (IS_ERR(fence)) {
++		err = PTR_ERR(fence);
++		goto idle;
++	}
++	err = dma_fence_add_callback(fence, &w.cb, nvc_wait_cb);
++	if (err == -ENOENT)
++		WRITE_ONCE(w.done, true);
++	else if (err)
++		goto put;
++
++	remain = wait_event_interruptible_timeout(nvc_wait_wq,
++			READ_ONCE(w.done) || READ_ONCE(nvc_dying), timeout);
++	/* Under the fence lock: afterwards the callback is not running. */
++	dma_fence_remove_callback(fence, &w.cb);
++	if (!dma_fence_is_signaled(fence))
++		host1x_fence_cancel(fence);
++	dma_fence_put(fence);
++
++	host1x_syncpt_read(sp);
++	if (nvc_expired(sp, client_managed, thresh))
++		goto done_ok;
++	if (remain < 0)
++		err = remain;
++	else if (READ_ONCE(nvc_dying))
++		err = -ENODEV;
++	else
++		err = -EAGAIN;
++	if (value)
++		*value = host1x_syncpt_read_min(sp);
++	goto idle;
++put:
++	dma_fence_put(fence);
++	goto idle;
++done_ok:
++	err = 0;
++	if (value)
++		*value = host1x_syncpt_read_min(sp);
++idle:
++	pm_runtime_put(&host1x_pdev->dev);
++	return err;
++}
++
++int nvhost_syncpt_wait_timeout_ext(struct platform_device *pdev, u32 id, u32 thresh,
++				   u32 timeout, u32 *value, struct timespec64 *ts)
++{
++	bool client_managed = false;
++	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
++	int err;
++
++	if (!sp || !pdev)
++		return -EINVAL;
++	/* In-kernel L4T timeouts are jiffies. */
++	err = nvc_wait_sp(pdev, sp, client_managed, thresh,
++			  timeout == (u32)NVHOST_NO_TIMEOUT ? MAX_SCHEDULE_TIMEOUT : (long)timeout,
++			  value);
++	if (!err && ts)
++		ktime_get_ts64(ts);
++	host1x_syncpt_put(sp);
++	return err;
++}
++EXPORT_SYMBOL_GPL(nvhost_syncpt_wait_timeout_ext);
++
++/* ---- notifiers --------------------------------------------------------- */
++
++struct nvc_notifier {
++	struct list_head node;
++	struct dma_fence_cb cb;
++	struct work_struct work;
++	struct dma_fence *fence;
++	struct platform_device *host1x_pdev;
++	void (*callback)(void *data, int nr_completed);
++	void *data;
++	bool cancelled;
++};
++
++static void nvc_notify_work(struct work_struct *work)
++{
++	struct nvc_notifier *n = container_of(work, struct nvc_notifier, work);
++
++	mutex_lock(&nvc_lock);
++	list_del(&n->node);
++	mutex_unlock(&nvc_lock);
++	if (!n->cancelled)
++		n->callback(n->data, 1);
++	dma_fence_put(n->fence);
++	/* L4T idles host1x when the action completes. */
++	pm_runtime_put(&n->host1x_pdev->dev);
++	kfree(n);
++}
++
++static void nvc_notify_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
++{
++	struct nvc_notifier *n = container_of(cb, struct nvc_notifier, cb);
++
++	queue_work(nvc_wq, &n->work);
++}
++
++int nvhost_intr_register_notifier(struct platform_device *pdev, u32 id, u32 thresh,
++				  void (*callback)(void *, int), void *private_data)
++{
++	bool client_managed;
++	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
++	struct nvc_notifier *n;
++	int err;
++
++	if (!sp || !callback || !pdev) {
++		err = -EINVAL;
++		goto out;
++	}
++	n = kzalloc(sizeof(*n), GFP_KERNEL);
++	if (!n) {
++		err = -ENOMEM;
++		goto out;
++	}
++	n->callback = callback;
++	n->data = private_data;
++	n->host1x_pdev = pdev;
++	INIT_WORK(&n->work, nvc_notify_work);
++	/* L4T: make sure host1x stays on until the action completes. */
++	err = pm_runtime_resume_and_get(&pdev->dev);
++	if (err) {
++		kfree(n);
++		goto out;
++	}
++	n->fence = host1x_fence_create(sp, thresh, false);	/* L4T notifiers have no timeout */
++	if (IS_ERR(n->fence)) {
++		err = PTR_ERR(n->fence);
++		pm_runtime_put(&pdev->dev);
++		kfree(n);
++		goto out;
++	}
++	mutex_lock(&nvc_lock);
++	list_add(&n->node, &nvc_notifiers);
++	mutex_unlock(&nvc_lock);
++	err = dma_fence_add_callback(n->fence, &n->cb, nvc_notify_cb);
++	if (err == -ENOENT) {
++		queue_work(nvc_wq, &n->work);	/* already reached */
++		err = 0;
++	} else if (err) {
++		mutex_lock(&nvc_lock);
++		list_del(&n->node);
++		mutex_unlock(&nvc_lock);
++		dma_fence_put(n->fence);
++		pm_runtime_put(&pdev->dev);
++		kfree(n);
++	}
++out:
++	if (sp)
++		host1x_syncpt_put(sp);
++	return err;
++}
++EXPORT_SYMBOL_GPL(nvhost_intr_register_notifier);
++
++/* ---- R32 sync_fence files --------------------------------------------- */
++
++struct nvc_fence;
++
++struct nvc_fence_pt {
++	struct nvc_fence *fence;
++	struct host1x_syncpt *sp;
++	struct dma_fence *hf;
++	struct dma_fence_cb cb;
++	u32 id;
++	u32 thresh;
++	int status;		/* 0 active, 1 signalled, <0 error */
++	u64 timestamp_ns;
++};
++
++struct nvc_fence {
++	struct list_head node;		/* nvc_fences, under nvc_lock */
++	spinlock_t lock;
++	wait_queue_head_t wq;
++	char name[32];
++	int active;			/* points not yet complete */
++	int error;
++	bool pm_held;
++	struct platform_device *host1x_pdev;
++	unsigned int num_pts;
++	struct nvc_fence_pt pts[];
++};
++
++static const struct file_operations nvc_fence_fops;
++
++static void nvc_fence_pt_complete(struct nvc_fence_pt *pt, int error)
++{
++	struct nvc_fence *fence = pt->fence;
++	unsigned long flags;
++	bool idle = false;
++
++	spin_lock_irqsave(&fence->lock, flags);
++	if (!pt->status) {
++		pt->status = error < 0 ? error : 1;
++		pt->timestamp_ns = ktime_get_ns();
++		if (error < 0 && !fence->error)
++			fence->error = error;
++		if (!--fence->active && fence->pm_held) {
++			fence->pm_held = false;
++			idle = true;
++		}
++	}
++	spin_unlock_irqrestore(&fence->lock, flags);
++	wake_up_all(&fence->wq);
++	if (idle)
++		pm_runtime_put(&fence->host1x_pdev->dev);
++}
++
++static void nvc_fence_cb(struct dma_fence *hf, struct dma_fence_cb *cb)
++{
++	struct nvc_fence_pt *pt = container_of(cb, struct nvc_fence_pt, cb);
++
++	nvc_fence_pt_complete(pt, hf->error < 0 ? hf->error : 0);
++}
++
++/* Drop host1x state of every point; caller holds nvc_lock. */
++static void nvc_fence_teardown(struct nvc_fence *fence, int error)
++{
++	unsigned int i;
++
++	for (i = 0; i < fence->num_pts; i++) {
++		struct nvc_fence_pt *pt = &fence->pts[i];
++
++		if (pt->hf) {
++			dma_fence_remove_callback(pt->hf, &pt->cb);
++			if (!dma_fence_is_signaled(pt->hf))
++				host1x_fence_cancel(pt->hf);
++			dma_fence_put(pt->hf);
++			pt->hf = NULL;
++		}
++		nvc_fence_pt_complete(pt, error);
++		if (pt->sp) {
++			host1x_syncpt_put(pt->sp);
++			pt->sp = NULL;
++		}
++	}
++}
++
++static int nvc_fence_release(struct inode *inode, struct file *file)
++{
++	struct nvc_fence *fence = file->private_data;
++
++	mutex_lock(&nvc_lock);
++	if (!list_empty(&fence->node)) {
++		list_del_init(&fence->node);
++		nvc_fence_teardown(fence, -ECANCELED);
++	}
++	mutex_unlock(&nvc_lock);
++	kfree(fence);
++	return 0;
++}
++
++static int nvc_fence_status(struct nvc_fence *fence)
++{
++	unsigned long flags;
++	int status;
++
++	spin_lock_irqsave(&fence->lock, flags);
++	status = fence->error ? fence->error : !fence->active;
++	spin_unlock_irqrestore(&fence->lock, flags);
++	return status;
++}
++
++static __poll_t nvc_fence_poll(struct file *file, poll_table *wait)
++{
++	struct nvc_fence *fence = file->private_data;
++	int status;
++
++	poll_wait(file, &fence->wq, wait);
++	status = nvc_fence_status(fence);
++	if (status == 1)
++		return EPOLLIN;
++	return status < 0 ? EPOLLERR : 0;
++}
++
++static long nvc_fence_ioctl_wait(struct nvc_fence *fence, unsigned long arg)
++{
++	long timeout, ret;
++	__s32 ms;
++
++	if (copy_from_user(&ms, (void __user *)arg, sizeof(ms)))
++		return -EFAULT;
++	timeout = ms < 0 ? MAX_SCHEDULE_TIMEOUT : msecs_to_jiffies(ms);
++	ret = wait_event_interruptible_timeout(fence->wq, nvc_fence_status(fence) != 0, timeout);
++	if (ret < 0)
++		return ret;
++	ret = nvc_fence_status(fence);
++	if (!ret)
++		return -ETIME;
++	return ret < 0 ? ret : 0;
++}
++
++static long nvc_fence_ioctl_info(struct nvc_fence *fence, unsigned long arg)
++{
++	struct sync_fence_info_data *data;
++	unsigned long flags;
++	__u32 size, len;
++	unsigned int i;
++	long ret = 0;
++
++	if (copy_from_user(&size, (void __user *)arg, sizeof(size)))
++		return -EFAULT;
++	if (size < sizeof(*data))
++		return -EINVAL;
++	size = min_t(__u32, size, 4096);
++	data = kzalloc(size, GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++
++	strscpy(data->name, fence->name, sizeof(data->name));
++	data->status = nvc_fence_status(fence);
++	len = sizeof(*data);
++	for (i = 0; i < fence->num_pts; i++) {
++		struct nvc_fence_pt *pt = &fence->pts[i];
++		struct sync_pt_info *info = (void *)((u8 *)data + len);
++		struct nvhost_ctrl_sync_fence_info drv = { pt->id, pt->thresh };
++		__u32 plen = sizeof(*info) + sizeof(drv);
++
++		if (size - len < plen) {
++			ret = -ENOMEM;	/* 4.9 sync_fill_pt_info result */
++			goto out;
++		}
++		info->len = plen;
++		snprintf(info->obj_name, sizeof(info->obj_name), "%u", pt->id);
++		strscpy(info->driver_name, "nvhost_sync", sizeof(info->driver_name));
++		spin_lock_irqsave(&fence->lock, flags);
++		info->status = pt->status;
++		info->timestamp_ns = pt->status ? pt->timestamp_ns : 0;
++		spin_unlock_irqrestore(&fence->lock, flags);
++		memcpy(info->driver_data, &drv, sizeof(drv));
++		len += plen;
++	}
++	data->len = len;
++	if (copy_to_user((void __user *)arg, data, len))
++		ret = -EFAULT;
++out:
++	kfree(data);
++	return ret;
++}
++
++static long nvc_fence_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct nvc_fence *fence = file->private_data;
++
++	switch (cmd) {
++	case SYNC_IOC_WAIT:
++		return nvc_fence_ioctl_wait(fence, arg);
++	case SYNC_IOC_FENCE_INFO:
++		return nvc_fence_ioctl_info(fence, arg);
++	default:
++		pr_warn_ratelimited("nvhost sync_fence: unsupported ioctl 0x%x\n", cmd);
++		return -ENOTTY;
++	}
++}
++
++static const struct file_operations nvc_fence_fops = {
++	.owner = THIS_MODULE,
++	.release = nvc_fence_release,
++	.poll = nvc_fence_poll,
++	.unlocked_ioctl = nvc_fence_ioctl,
++	.compat_ioctl = nvc_fence_ioctl,
++};
++
++/*
++ * L4T nvhost_sync_create_fence_fd(): one fence fd over (id, thresh) points.
++ * Exported for the engine channel shims.
++ */
++int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
++				  u32 num_pts, const char *name, int *fence_fd)
++{
++	struct platform_device *host1x_pdev;
++	struct nvc_fence *fence;
++	struct file *file;
++	unsigned int i;
++	int fd, err;
++
++	if (!num_pts || num_pts > NVHOST_COMPAT_MAX_PTS)
++		return -EINVAL;
++	fence = kzalloc(struct_size(fence, pts, num_pts), GFP_KERNEL);
++	if (!fence)
++		return -ENOMEM;
++	spin_lock_init(&fence->lock);
++	init_waitqueue_head(&fence->wq);
++	INIT_LIST_HEAD(&fence->node);
++	strscpy(fence->name, name ? name : "", sizeof(fence->name));
++	fence->num_pts = num_pts;
++	fence->active = num_pts;
++
++	mutex_lock(&nvc_lock);
++	host1x_pdev = nvc_dying ? NULL : nvc_host1x;
++	if (!host1x_pdev) {
++		mutex_unlock(&nvc_lock);
++		kfree(fence);
++		return -ENODEV;
++	}
++	fence->host1x_pdev = host1x_pdev;
++	for (i = 0; i < num_pts; i++) {
++		u32 id = pts[i].id;
++
++		fence->pts[i].fence = fence;
++		fence->pts[i].id = id;
++		fence->pts[i].thresh = pts[i].thresh;
++		if (!id || id >= NVHOST_COMPAT_SYNCPTS || !nvc_pts[id].sp) {
++			err = -EINVAL;
++			goto unwind;
++		}
++		fence->pts[i].sp = host1x_syncpt_get(nvc_pts[id].sp);
++	}
++	err = pm_runtime_resume_and_get(&host1x_pdev->dev);
++	if (err)
++		goto unwind;
++	fence->pm_held = true;
++	list_add(&fence->node, &nvc_fences);
++	for (i = 0; i < num_pts; i++) {
++		struct nvc_fence_pt *pt = &fence->pts[i];
++		bool cm = nvc_pts[pt->id].client_managed;
++
++		host1x_syncpt_read(pt->sp);
++		if (nvc_expired(pt->sp, cm, pt->thresh)) {
++			nvc_fence_pt_complete(pt, 0);
++			continue;
++		}
++		pt->hf = host1x_fence_create(pt->sp, pt->thresh, false);
++		if (IS_ERR(pt->hf)) {
++			err = PTR_ERR(pt->hf);
++			pt->hf = NULL;
++			goto teardown;
++		}
++		err = dma_fence_add_callback(pt->hf, &pt->cb, nvc_fence_cb);
++		if (err == -ENOENT) {
++			nvc_fence_pt_complete(pt, 0);
++			err = 0;
++		} else if (err) {
++			goto teardown;
++		}
++	}
++	mutex_unlock(&nvc_lock);
++
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0) {
++		err = fd;
++		goto release;
++	}
++	file = anon_inode_getfile("sync_fence", &nvc_fence_fops, fence, O_RDWR);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		err = PTR_ERR(file);
++		goto release;
++	}
++	fd_install(fd, file);
++	*fence_fd = fd;
++	return 0;
++
++teardown:
++	list_del_init(&fence->node);
++	nvc_fence_teardown(fence, err);
++	mutex_unlock(&nvc_lock);
++	kfree(fence);
++	return err;
++release:
++	mutex_lock(&nvc_lock);
++	list_del_init(&fence->node);
++	nvc_fence_teardown(fence, err);
++	mutex_unlock(&nvc_lock);
++	kfree(fence);
++	return err;
++unwind:
++	while (i--)
++		host1x_syncpt_put(fence->pts[i].sp);
++	mutex_unlock(&nvc_lock);
++	kfree(fence);
++	return err;
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_fence_create_fd);
++
++int nvhost_compat_fence_set_name(int fence_fd, const char *name)
++{
++	struct file *file = fget(fence_fd);
++	struct nvc_fence *fence;
++
++	if (!file)
++		return -EINVAL;
++	if (file->f_op != &nvc_fence_fops) {
++		fput(file);
++		return -EINVAL;
++	}
++	fence = file->private_data;
++	spin_lock_irq(&fence->lock);
++	strscpy(fence->name, name, sizeof(fence->name));
++	spin_unlock_irq(&fence->lock);
++	fput(file);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_fence_set_name);
++
++/* ---- /dev/nvhost-ctrl --------------------------------------------------- */
++
++static struct platform_device *nvc_enter(void)
++{
++	struct platform_device *pdev = NULL;
++
++	mutex_lock(&nvc_lock);
++	if (nvc_host1x && !nvc_dying) {
++		pdev = nvc_host1x;
++		nvc_inflight++;
++	}
++	mutex_unlock(&nvc_lock);
++	return pdev;
++}
++
++static void nvc_exit(void)
++{
++	mutex_lock(&nvc_lock);
++	WRITE_ONCE(nvc_inflight, nvc_inflight - 1);
++	if (!nvc_inflight)
++		wake_up_all(&nvc_drain_wq);
++	mutex_unlock(&nvc_lock);
++}
++
++static int nvc_ctrl_wait(struct platform_device *host1x_pdev, u32 id, u32 thresh,
++			 s32 timeout_ms, u32 *value, struct timespec64 *ts)
++{
++	bool client_managed = false;
++	struct host1x_syncpt *sp = nvc_syncpt_get(id, &client_managed);
++	int err;
++
++	*value = 0;
++	if (!sp)
++		return -EINVAL;
++	err = nvc_wait_sp(host1x_pdev, sp, client_managed, thresh,
++			  timeout_ms == NVHOST_NO_TIMEOUT ? MAX_SCHEDULE_TIMEOUT :
++			  (long)msecs_to_jiffies((u32)timeout_ms), value);
++	if (!err && ts)
++		ktime_get_ts64(ts);
++	host1x_syncpt_put(sp);
++	return err;
++}
++
++static int nvc_ctrl_read(u32 id, bool max, u32 *value)
++{
++	if (max)
++		return NVC_WITH_SP(id, (*value = host1x_syncpt_read_max(sp), 0), -EINVAL);
++	return NVC_WITH_SP(id, (*value = host1x_syncpt_read(sp), 0), -EINVAL);
++}
++
++static __poll_t nvc_event_poll(struct file *filp, poll_table *wait)
++{
++	return 0;	/* POLL_FD_TRIGGER_EVENT is refused, so nothing is posted */
++}
++
++static const struct file_operations nvc_event_fops = {
++	.owner = THIS_MODULE,
++	.poll = nvc_event_poll,
++};
++
++static int nvc_ctrl_fence_create(struct nvhost_ctrl_sync_fence_create_args *args)
++{
++	struct nvhost_compat_fence_pt *pts;
++	char name[32] = "";
++	int err;
++
++	if (!args->num_pts || args->num_pts > NVHOST_COMPAT_MAX_PTS)
++		return -EINVAL;
++	if (args->name && strncpy_from_user(name, u64_to_user_ptr(args->name), sizeof(name)) < 0)
++		return -EFAULT;
++	name[sizeof(name) - 1] = '\0';
++	pts = kmalloc_array(args->num_pts, sizeof(*pts), GFP_KERNEL);
++	if (!pts)
++		return -ENOMEM;
++	if (copy_from_user(pts, u64_to_user_ptr(args->pts), sizeof(*pts) * args->num_pts))
++		err = -EFAULT;
++	else
++		err = nvhost_compat_fence_create_fd(pts, args->num_pts, name, &args->fence_fd);
++	kfree(pts);
++	return err;
++}
++
++static long nvc_ctrl_dispatch(struct platform_device *host1x_pdev, unsigned int cmd, void *buf)
++{
++	switch (cmd) {
++	case NVHOST_IOCTL_CTRL_GET_VERSION:
++		((struct nvhost_get_param_args *)buf)->value = NVHOST_SUBMIT_VERSION_MAX;
++		return 0;
++	case NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS: {
++		struct nvhost_ctrl_get_characteristics *args = buf;
++
++		if (args->nvhost_characteristics_buf_size > 0) {
++			size_t size = min_t(u64, sizeof(nvhost_compat_char),
++					    args->nvhost_characteristics_buf_size);
++
++			if (copy_to_user(u64_to_user_ptr(args->nvhost_characteristics_buf_addr),
++					 &nvhost_compat_char, size))
++				return -EFAULT;
++		}
++		args->nvhost_characteristics_buf_size = sizeof(nvhost_compat_char);
++		return 0;
++	}
++	case NVHOST_IOCTL_CTRL_POLL_FD_CREATE: {
++		struct nvhost_ctrl_poll_fd_create_args *args = buf;
++		struct file *file;
++		int fd = get_unused_fd_flags(O_RDWR);
++
++		if (fd < 0)
++			return fd;
++		file = anon_inode_getfile("nvhost-event-poll-fd", &nvc_event_fops, NULL, O_RDWR);
++		if (IS_ERR(file)) {
++			put_unused_fd(fd);
++			return PTR_ERR(file);
++		}
++		fd_install(fd, file);
++		args->fd = fd;
++		return 0;
++	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_READ: {
++		struct nvhost_ctrl_syncpt_read_args *args = buf;
++
++		return nvc_ctrl_read(args->id, false, &args->value);
++	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_READ_MAX: {
++		struct nvhost_ctrl_syncpt_read_args *args = buf;
++
++		return nvc_ctrl_read(args->id, true, &args->value);
++	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_WAIT:
++	case NVHOST_IOCTL_CTRL_SYNCPT_WAITEX: {
++		struct nvhost_ctrl_syncpt_waitex_args *args = buf;
++
++		return nvc_ctrl_wait(host1x_pdev, args->id, args->thresh, args->timeout,
++				     &args->value, NULL);
++	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_WAITMEX: {
++		struct nvhost_ctrl_syncpt_waitmex_args *args = buf;
++		struct timespec64 ts;
++		int err;
++
++		err = nvc_ctrl_wait(host1x_pdev, args->id, args->thresh, args->timeout,
++				    &args->value, &ts);
++		if (!err) {
++			args->tv_sec = ts.tv_sec;
++			args->tv_nsec = ts.tv_nsec;
++			args->clock_id = NVHOST_CLOCK_MONOTONIC;
++		}
++		return err;
++	}
++	case NVHOST_IOCTL_CTRL_SYNC_FENCE_CREATE:
++		return nvc_ctrl_fence_create(buf);
++	case NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME: {
++		struct nvhost_ctrl_sync_fence_name_args *args = buf;
++		char name[32] = "";
++
++		if (args->name &&
++		    strncpy_from_user(name, u64_to_user_ptr(args->name), sizeof(name)) < 0)
++			return -EFAULT;
++		name[sizeof(name) - 1] = '\0';
++		return nvhost_compat_fence_set_name(args->fence_fd, name);
++	}
++	default:
++		pr_warn_ratelimited("nvhost-ctrl: unsupported ioctl 0x%x\n", cmd);
++		return -ENOTTY;
++	}
++}
++
++static long nvc_ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++{
++	u8 buf[NVHOST_IOCTL_CTRL_MAX_ARG_SIZE] __aligned(sizeof(u64)) = {};
++	struct platform_device *host1x_pdev;
++	long err;
++
++	if (_IOC_TYPE(cmd) != NVHOST_IOCTL_MAGIC || _IOC_NR(cmd) == 0 ||
++	    _IOC_NR(cmd) > NVHOST_IOCTL_CTRL_LAST ||
++	    _IOC_SIZE(cmd) > NVHOST_IOCTL_CTRL_MAX_ARG_SIZE)
++		return -ENOTTY;
++	if ((_IOC_DIR(cmd) & _IOC_WRITE) &&
++	    copy_from_user(buf, (void __user *)arg, _IOC_SIZE(cmd)))
++		return -EFAULT;
++
++	host1x_pdev = nvc_enter();
++	if (!host1x_pdev)
++		return -ENODEV;
++	err = nvc_ctrl_dispatch(host1x_pdev, cmd, buf);
++	nvc_exit();
++
++	if (!err && (_IOC_DIR(cmd) & _IOC_READ) &&
++	    copy_to_user((void __user *)arg, buf, _IOC_SIZE(cmd)))
++		err = -EFAULT;
++	return err;
++}
++
++static const struct file_operations nvc_ctrl_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = nvc_ctrl_ioctl,
++	.compat_ioctl = nvc_ctrl_ioctl,
++};
++
++static struct miscdevice nvc_ctrl_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "nvhost-ctrl",
++	.fops = &nvc_ctrl_fops,
++};
++
++/* ---- attachment --------------------------------------------------------- */
++
++int nvhost_compat_attach(struct platform_device *host1x_pdev)
++{
++	int err = 0;
++
++	if (!host1x_pdev || !nvc_host(host1x_pdev))
++		return -EINVAL;
++	mutex_lock(&nvc_lock);
++	if (nvc_dying) {
++		err = -EAGAIN;		/* the last detach is still draining */
++	} else if (nvc_host1x && nvc_host1x != host1x_pdev) {
++		err = -EBUSY;
++	} else if (nvc_users) {
++		nvc_users++;
++	} else {
++		nvc_host1x = host1x_pdev;
++		nvc_dying = false;
++		nvc_users = 1;
++		err = misc_register(&nvc_ctrl_misc);
++		if (err) {
++			nvc_host1x = NULL;
++			nvc_users = 0;
++		}
++	}
++	mutex_unlock(&nvc_lock);
++	return err;
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_attach);
++
++void nvhost_compat_detach(struct platform_device *host1x_pdev)
++{
++	struct nvc_notifier *n;
++	struct nvc_fence *fence;
++
++	mutex_lock(&nvc_lock);
++	if (WARN_ON(!nvc_users || nvc_host1x != host1x_pdev) || --nvc_users) {
++		mutex_unlock(&nvc_lock);
++		return;
++	}
++	WRITE_ONCE(nvc_dying, true);
++	mutex_unlock(&nvc_lock);
++
++	misc_deregister(&nvc_ctrl_misc);
++	wake_up_all(&nvc_wait_wq);
++	wait_event(nvc_drain_wq, !READ_ONCE(nvc_inflight));
++
++	mutex_lock(&nvc_lock);
++	/* Live fence files keep their memory but lose host1x state. */
++	while ((fence = list_first_entry_or_null(&nvc_fences, struct nvc_fence, node))) {
++		list_del_init(&fence->node);
++		nvc_fence_teardown(fence, -ENODEV);
++	}
++	/* Pending notifiers: cancel so their work runs (without callback). */
++	list_for_each_entry(n, &nvc_notifiers, node) {
++		n->cancelled = true;
++		if (!dma_fence_is_signaled(n->fence))
++			host1x_fence_cancel(n->fence);
++	}
++	mutex_unlock(&nvc_lock);
++	flush_workqueue(nvc_wq);
++
++	mutex_lock(&nvc_lock);
++	WARN_ON(!list_empty(&nvc_notifiers));
++	nvc_host1x = NULL;
++	mutex_unlock(&nvc_lock);
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_detach);
++
++static int __init nvc_init(void)
++{
++	nvc_wq = alloc_workqueue("nvhost-compat", WQ_UNBOUND, 0);
++	return nvc_wq ? 0 : -ENOMEM;
++}
++module_init(nvc_init);
++
++static void __exit nvc_exit_module(void)
++{
++	WARN_ON(nvc_users);
++	destroy_workqueue(nvc_wq);
++}
++module_exit(nvc_exit_module);
++
++MODULE_DESCRIPTION("L4T R32 nvhost compatibility on host1x (Tegra210)");
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/include/linux/nvhost-compat.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * L4T R32 nvhost compatibility on host1x (drivers/gpu/host1x/nvhost-compat.c).
++ * The L4T nvhost syncpoint/notifier/runtime-PM functions it also exports
++ * keep their L4T <linux/nvhost.h> prototypes for existing consumers.
++ */
++#ifndef __LINUX_NVHOST_COMPAT_H
++#define __LINUX_NVHOST_COMPAT_H
++
++#include <linux/types.h>
++
++struct platform_device;
++
++/* struct nvhost_ctrl_sync_fence_info layout */
++struct nvhost_compat_fence_pt {
++	u32 id;
++	u32 thresh;
++};
++
++/* First attach publishes /dev/nvhost-ctrl; last detach drains it. */
++int nvhost_compat_attach(struct platform_device *host1x_pdev);
++void nvhost_compat_detach(struct platform_device *host1x_pdev);
++
++/* R32 sync_fence fd over registered syncpoints (L4T nvhost_sync). */
++int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
++				  u32 num_pts, const char *name, int *fence_fd);
++int nvhost_compat_fence_set_name(int fence_fd, const char *name);
++
++#endif

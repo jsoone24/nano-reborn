@@ -1,0 +1,88 @@
+--- a/nvmap_handle.c
++++ b/nvmap_handle.c
+@@ -108,20 +108,24 @@
+ 
+ /* Validates that a handle is in the device master tree and that the
+  * client has permission to access it. */
+-struct nvmap_handle *nvmap_validate_get(struct nvmap_handle *id)
++struct nvmap_handle *nvmap_validate_get(struct nvmap_device *dev,
++                                      struct nvmap_handle *id)
+ {
+ 	struct nvmap_handle *h = NULL;
+ 	struct rb_node *n;
+ 
+-	spin_lock(&nvmap_dev->handle_lock);
+-
+-	n = nvmap_dev->handles.rb_node;
++	/* Stable client ownership pins this registry; id itself is untrusted. */
++	if (!dev)
++		return NULL;
++	spin_lock(&dev->handle_lock);
++
++	n = dev->handles.rb_node;
+ 
+ 	while (n) {
+ 		h = rb_entry(n, struct nvmap_handle, node);
+ 		if (h == id) {
+ 			h = nvmap_handle_get(h);
+-			spin_unlock(&nvmap_dev->handle_lock);
++			spin_unlock(&dev->handle_lock);
+ 			return h;
+ 		}
+ 		if (id > h)
+@@ -129,7 +133,7 @@
+ 		else
+ 			n = n->rb_left;
+ 	}
+-	spin_unlock(&nvmap_dev->handle_lock);
++	spin_unlock(&dev->handle_lock);
+ 	return NULL;
+ }
+ 
+@@ -348,7 +352,7 @@
+ 		/* on success, the reference count for the handle should be
+ 		 * incremented, so the success paths will not call
+ 		 * nvmap_handle_put */
+-		h = nvmap_validate_get(h);
++		h = nvmap_validate_get(client->dev, h);
+ 
+ 	if (!h) {
+ 		pr_debug("%s duplicate handle failed\n",
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -400,7 +400,8 @@
+ struct nvmap_handle_ref *__nvmap_validate_locked(struct nvmap_client *priv,
+ 						 struct nvmap_handle *h);
+ 
+-struct nvmap_handle *nvmap_validate_get(struct nvmap_handle *h);
++struct nvmap_handle *nvmap_validate_get(struct nvmap_device *dev,
++                                      struct nvmap_handle *h);
+ 
+ struct nvmap_handle_ref *nvmap_create_handle(struct nvmap_client *client,
+ 					     size_t size, bool ro_buf);
+@@ -660,18 +661,20 @@
+ 
+ static inline void nvmap_lru_add(struct nvmap_handle *h)
+ {
+-	spin_lock(&nvmap_dev->lru_lock);
++	struct nvmap_device *dev = h->dev;
++	spin_lock(&dev->lru_lock);
+ 	BUG_ON(!list_empty(&h->lru));
+-	list_add_tail(&h->lru, &nvmap_dev->lru_handles);
+-	spin_unlock(&nvmap_dev->lru_lock);
++	list_add_tail(&h->lru, &dev->lru_handles);
++	spin_unlock(&dev->lru_lock);
+ }
+ 
+ static inline void nvmap_lru_del(struct nvmap_handle *h)
+ {
+-	spin_lock(&nvmap_dev->lru_lock);
++	struct nvmap_device *dev = h->dev;
++	spin_lock(&dev->lru_lock);
+ 	list_del(&h->lru);
+ 	INIT_LIST_HEAD(&h->lru);
+-	spin_unlock(&nvmap_dev->lru_lock);
++	spin_unlock(&dev->lru_lock);
+ }
+ 
+ static inline void nvmap_lru_reset(struct nvmap_handle *h)

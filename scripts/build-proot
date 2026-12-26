@@ -1,0 +1,15 @@
+#!/bin/sh
+# No installation outside this repository.
+set -eu
+project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export PKG_CONFIG_LIBDIR="$project_root/.local/toolchain/usr/lib/x86_64-linux-gnu/pkgconfig"
+export PKG_CONFIG_SYSROOT_DIR="$project_root/.local/toolchain"
+source_dir="$project_root/third_party/sources/proot-5.4.1/proot-d4b49e2243dee34e41c13dfeca6a3d07e9cf0f00/src"
+"$project_root/tools/with-env" make -C "$source_dir" -B build.h VERSION=5.4.1-d4b49e22 GIT_VERSION=5.4.1 GIT_COMMIT=d4b49e22
+"$project_root/tools/with-env" make -C "$source_dir" -j2 proot VERSION=5.4.1-d4b49e22 GIT_VERSION=5.4.1 GIT_COMMIT=d4b49e22
+mkdir -p "$project_root/.local/bin"
+if ! cmp -s "$source_dir/proot" "$project_root/.local/bin/proot-5.4.1"; then
+    cp "$source_dir/proot" "$project_root/.local/bin/proot-5.4.1.new"
+    mv "$project_root/.local/bin/proot-5.4.1.new" "$project_root/.local/bin/proot-5.4.1"
+fi
+"$project_root/tools/with-env" "$project_root/.local/bin/proot-5.4.1" --version

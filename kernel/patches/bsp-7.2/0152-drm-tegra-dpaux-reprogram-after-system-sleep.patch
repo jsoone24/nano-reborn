@@ -1,0 +1,94 @@
+drm/tegra: dpaux: reprogram the controller after system sleep
+
+DPAUX sits in the SOR power partition (tegra210.dtsi pd_sor, whose resets
+include DPAUX/DPAUX1). During system sleep genpd counts every device as
+suspended and powers the partition off regardless of DPAUX's permanent
+runtime PM reference, and powering it back on cycles the partition resets.
+All DPAUX registers return to reset values. The driver has only runtime PM
+callbacks, writes DPAUX_INTR_EN_AUX only in probe and the HPD debounce only
+in drm_dp_aux_attach(), and the AUX transfer waits for the AUX_DONE
+interrupt. With INTR_EN_AUX = 0 that interrupt never fires, so every
+transfer returns -ETIMEDOUT. R32 reprograms pad mode, HPD config and
+interrupts on every DPAUX enable/resume.
+
+Add a system-sleep resume callback that, while the device is runtime
+active, restores the last pad function, the HPD debounce (when attached)
+and the interrupt enables, clears stale status and schedules a hotplug
+re-detect for an edge that was not latched during sleep. It logs the
+pre-restore INTR_EN_AUX/HPD_CONFIG once per resume so the reset is visible
+on hardware.
+
+--- a/drivers/gpu/drm/tegra/dpaux.c
++++ b/drivers/gpu/drm/tegra/dpaux.c
+@@ -57,6 +57,9 @@ struct tegra_dpaux {
+ 	struct work_struct work;
+ 	struct list_head list;
+ 
++	/* last pad function programmed, restored after system sleep */
++	unsigned int pad_function;
++
+ #ifdef CONFIG_GENERIC_PINCONF
+ 	struct pinctrl_dev *pinctrl;
+ 	struct pinctrl_desc desc;
+@@ -330,6 +333,8 @@ static int tegra_dpaux_pad_config(struct tegra_dpaux *dpaux, unsigned function)
+ {
+ 	u32 value;
+ 
++	dpaux->pad_function = function;
++
+ 	switch (function) {
+ 	case DPAUX_PADCTL_FUNC_AUX:
+ 		value = DPAUX_HYBRID_PADCTL_AUX_CMH(dpaux->soc->cmh) |
+@@ -657,8 +662,52 @@ disable_clk:
+ 	return err;
+ }
+ 
++/*
++ * DPAUX lives in the SOR power partition. During system sleep (s2idle
++ * included) genpd powers that partition off once all of its devices are
++ * suspended, whatever their runtime PM references, and powering it back on
++ * cycles the partition resets. All DPAUX registers are then back at their
++ * reset values: the AUX/HPD interrupt enables are 0, so every AUX transfer
++ * waits for an AUX_DONE interrupt that never comes (-ETIMEDOUT), and the
++ * HPD debounce and pad configuration are lost. Reprogram them on resume.
++ */
++static int tegra_dpaux_system_resume(struct device *dev)
++{
++	struct tegra_dpaux *dpaux = dev_get_drvdata(dev);
++	u32 value;
++
++	if (!pm_runtime_active(dev))
++		return 0;
++
++	dev_info(dev, "resume: INTR_EN_AUX %08x HPD_CONFIG %08x, reprogramming\n",
++		 tegra_dpaux_readl(dpaux, DPAUX_INTR_EN_AUX),
++		 tegra_dpaux_readl(dpaux, DPAUX_HPD_CONFIG));
++
++	tegra_dpaux_pad_config(dpaux, dpaux->pad_function);
++
++	if (dpaux->output) {
++		tegra_dpaux_writel(dpaux, DPAUX_HPD_CONFIG_UNPLUG_MIN_TIME(2000) |
++					  DPAUX_HPD_CONFIG_PLUG_MIN_TIME(250),
++				   DPAUX_HPD_CONFIG);
++		tegra_dpaux_writel(dpaux, DPAUX_HPD_IRQ_CONFIG_MIN_LOW_TIME(250),
++				   DPAUX_HPD_IRQ_CONFIG);
++	}
++
++	value = DPAUX_INTR_AUX_DONE | DPAUX_INTR_IRQ_EVENT |
++		DPAUX_INTR_UNPLUG_EVENT | DPAUX_INTR_PLUG_EVENT;
++	tegra_dpaux_writel(dpaux, value, DPAUX_INTR_EN_AUX);
++	tegra_dpaux_writel(dpaux, value, DPAUX_INTR_AUX);
++
++	/* a plug or unplug edge during sleep was not latched: re-detect */
++	if (dpaux->output)
++		schedule_work(&dpaux->work);
++
++	return 0;
++}
++
+ static const struct dev_pm_ops tegra_dpaux_pm_ops = {
+ 	RUNTIME_PM_OPS(tegra_dpaux_suspend, tegra_dpaux_resume, NULL)
++	SYSTEM_SLEEP_PM_OPS(NULL, tegra_dpaux_system_resume)
+ };
+ 
+ static const struct tegra_dpaux_soc tegra124_dpaux_soc = {

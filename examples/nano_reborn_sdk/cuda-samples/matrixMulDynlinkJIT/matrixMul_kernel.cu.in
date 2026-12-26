@@ -1,0 +1,11 @@
+// Appended to matrixMul_kernel.cu of the sample matrixMulDrv: the kernel names that matrixMulDynlinkJIT looks up.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Nano Reborn contributors
+extern "C" __global__ void matrixMul_bs16_32bit(float *C, float *A, float *B, unsigned int wA, unsigned int wB)
+{
+    matrixMul<16, unsigned int>(C, A, B, wA, wB);
+}
+extern "C" __global__ void matrixMul_bs32_32bit(float *C, float *A, float *B, unsigned int wA, unsigned int wB)
+{
+    matrixMul<32, unsigned int>(C, A, B, wA, wB);
+}

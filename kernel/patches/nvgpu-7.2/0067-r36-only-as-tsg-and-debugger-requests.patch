@@ -1,0 +1,428 @@
+--- a/drivers/gpu/nvgpu/common/mm/vm.c
++++ b/drivers/gpu/nvgpu/common/mm/vm.c
+@@ -1097,6 +1097,7 @@
+ 	nvgpu_ref_init(&mapped_buffer->ref);
+ 	mapped_buffer->addr         = map_addr;
+ 	mapped_buffer->size         = map_size;
++	mapped_buffer->buffer_offset = phys_offset;
+ 	mapped_buffer->pgsz_idx     = binfo.pgsz_idx;
+ 	mapped_buffer->vm           = vm;
+ 	mapped_buffer->flags        = flags;
+--- a/drivers/gpu/nvgpu/include/nvgpu/vm.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/vm.h
+@@ -123,6 +123,9 @@ struct nvgpu_mapped_buf {
+ 	 * usage of container_of() or the like in OS code.
+ 	 */
+ 	struct nvgpu_mapped_buf_priv os_priv;
++
++	/* nvgpu 0067: where the mapping starts in the buffer, in bytes */
++	u64 buffer_offset;
+ };
+ 
+ static inline struct nvgpu_mapped_buf *
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_as.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_as.c
+@@ -432,6 +432,15 @@ long gk20a_as_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 
+ 	nvgpu_log_fn(g, "start %d", _IOC_NR(cmd));
+ 
++	/*
++	 * nvgpu 0067: MAPPING_MODIFY (13) and REMAP (14) exist only in R36. Its
++	 * handler answers -ENOTTY on a GPU without these features, and this
++	 * driver does not set their characteristics flags.
++	 */
++	if (_IOC_TYPE(cmd) == NVGPU_AS_IOCTL_MAGIC &&
++	    (_IOC_NR(cmd) == 13 || _IOC_NR(cmd) == 14))
++		return -ENOTTY;
++
+ 	if ((_IOC_TYPE(cmd) != NVGPU_AS_IOCTL_MAGIC) ||
+ 		(_IOC_NR(cmd) == 0) ||
+ 		(_IOC_NR(cmd) > NVGPU_AS_IOCTL_LAST) ||
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_dbg.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_dbg.c
+@@ -21,7 +21,11 @@
+ #include <linux/cdev.h>
+ #include <linux/uaccess.h>
+ #include <linux/dma-buf.h>
++#include <linux/iosys-map.h>
++#include <linux/mm.h>
+ #include <linux/poll.h>
++#include <linux/sched/signal.h>
++#include <linux/sizes.h>
+ #include <uapi/linux/nvgpu.h>
+ 
+ #include <nvgpu/kmem.h>
+@@ -2027,6 +2031,309 @@ int gk20a_dbg_gpu_dev_open(struct inode *inode, struct file *filp)
+ 	return gk20a_dbg_gpu_do_dev_open(inode, filp, false /* not profiler */);
+ }
+ 
++/*
++ * nvgpu 0067: the debugger requests that exist only in the R36.4.4 nvgpu.h
++ * (nr 27-33).
++ * 27, 28: this driver has no code that copies the GPU context to the caller
++ *   and does not set that characteristics flag; the R36 handlers
++ *   (os/linux/ioctl_dbg.c) answer -EINVAL when the flag is off.
++ * 33: the answer of the R36 handler for a HAL without the errbar operation.
++ * 29-32: served, following those handlers. Unlike R36, the access to a
++ *   mapping (32) counts its offset in the buffer.
++ */
++struct nvgpu_r36_dbg_get_mappings_entry {
++	__u64 gpu_va;
++	__u64 size;
++};
++
++struct nvgpu_r36_dbg_get_mappings_args {
++	__u64 va_lo;
++	__u64 va_hi;
++	__u64 ops_buffer;
++	__u32 count;
++	__u8 has_more;
++	__u8 reserved[3];
++};
++
++struct nvgpu_r36_dbg_va_access_entry {
++	__u64 gpu_va;
++	__u64 data;
++	__u32 size;
++	__u8 valid;
++	__u8 reserved[3];
++};
++
++struct nvgpu_r36_dbg_va_access_args {
++	__u64 ops_buf;
++	__u32 count;
++	__u8 cmd;
++	__u8 reserved[3];
++};
++
++#define NVGPU_DBG_GPU_IOCTL_R36_TSG_SET_TIMESLICE \
++	_IOW(NVGPU_DBG_GPU_IOCTL_MAGIC, 29, struct nvgpu_timeslice_args)
++#define NVGPU_DBG_GPU_IOCTL_R36_TSG_GET_TIMESLICE \
++	_IOR(NVGPU_DBG_GPU_IOCTL_MAGIC, 30, struct nvgpu_timeslice_args)
++#define NVGPU_DBG_GPU_IOCTL_R36_GET_MAPPINGS \
++	_IOWR(NVGPU_DBG_GPU_IOCTL_MAGIC, 31, struct nvgpu_r36_dbg_get_mappings_args)
++#define NVGPU_DBG_GPU_IOCTL_R36_ACCESS_GPU_VA \
++	_IOWR(NVGPU_DBG_GPU_IOCTL_MAGIC, 32, struct nvgpu_r36_dbg_va_access_args)
++#define NVGPU_R36_DBG_IOCTL_LAST	33
++#define NVGPU_R36_DBG_ACCESS_READ	1
++#define NVGPU_R36_DBG_ACCESS_WRITE	2
++#define NVGPU_R36_DBG_TIMESLICE_MAX_US	4000000	/* NVGPU_TSG_DBG_TIMESLICE_MAX_US_DEFAULT */
++#define NVGPU_R36_DBG_BOUNCE		SZ_64K
++
++static_assert(NVGPU_DBG_GPU_IOCTL_R36_GET_MAPPINGS == 0xc020441f);
++static_assert(NVGPU_DBG_GPU_IOCTL_R36_ACCESS_GPU_VA == 0xc0104420);
++
++static int nvgpu_r36_dbg_timeslice(struct gk20a *g, struct channel_gk20a *ch, bool set,
++				   struct nvgpu_timeslice_args *a)
++{
++	struct nvgpu_sched_ctrl *sched = &g->sched_ctrl;
++	struct tsg_gk20a *tsg = tsg_gk20a_from_ch(ch);
++	int err;
++
++	if (!tsg)
++		return -EINVAL;
++	if (!set) {
++		a->timeslice_us = gk20a_tsg_get_timeslice(tsg);
++		return 0;
++	}
++	if (a->timeslice_us < g->min_timeslice_us ||
++	    a->timeslice_us > NVGPU_R36_DBG_TIMESLICE_MAX_US)
++		return -EINVAL;
++	nvgpu_mutex_acquire(&sched->control_lock);
++	err = sched->control_locked ? -EPERM : gk20a_busy(g);
++	if (!err) {
++		/* gk20a_fifo_tsg_set_timeslice() with the debugger's upper limit */
++		gk20a_channel_get_timescale_from_timeslice(g, a->timeslice_us,
++				&tsg->timeslice_timeout, &tsg->timeslice_scale);
++		tsg->timeslice_us = a->timeslice_us;
++		err = g->ops.fifo.update_runlist(g, tsg->runlist_id, ~0, true, true);
++		gk20a_idle(g);
++	}
++	nvgpu_mutex_release(&sched->control_lock);
++	return err;
++}
++
++/*
++ * The mapped ranges inside [va_lo, va_hi). Ranges that follow each other and
++ * have the same access mode are one entry. Without a buffer (count 0) only
++ * the number of entries is returned. The kernel copy holds at most one entry
++ * per mapped buffer; if more get mapped meanwhile, has_more is set.
++ */
++static int nvgpu_r36_dbg_get_mappings(struct gk20a *g, struct channel_gk20a *ch,
++				      struct nvgpu_r36_dbg_get_mappings_args *a)
++{
++	struct nvgpu_r36_dbg_get_mappings_entry *buf = NULL, last = {};
++	struct nvgpu_rbtree_node *node = NULL;
++	struct vm_gk20a *vm = ch->vm;
++	u32 n = 0, limit = a->count;
++	fmode_t mode = 0;
++	int err = 0;
++
++	if (a->va_lo > a->va_hi || (limit && !a->ops_buffer))
++		return -EINVAL;
++	if (limit) {
++		nvgpu_mutex_acquire(&vm->update_gmmu_lock);
++		limit = min_t(u32, limit, max(vm->num_user_mapped_buffers, 1));
++		nvgpu_mutex_release(&vm->update_gmmu_lock);
++		buf = kvcalloc(limit, sizeof(*buf), GFP_KERNEL_ACCOUNT);
++		if (!buf)
++			return -ENOMEM;
++	}
++	a->has_more = 0;
++	nvgpu_mutex_acquire(&vm->update_gmmu_lock);
++	for (nvgpu_rbtree_enum_start(0, &node, vm->mapped_buffers); node;
++	     nvgpu_rbtree_enum_next(&node, node)) {
++		struct nvgpu_mapped_buf *m = mapped_buffer_from_rbtree_node(node);
++		struct dma_buf *dmabuf = READ_ONCE(m->os_priv.dmabuf);
++		u64 lo = max(a->va_lo, m->addr), hi = min(a->va_hi, m->addr + m->size);
++		fmode_t m_mode;
++
++		/* nvgpu_vm_map_linux() sets the dma-buf after it drops the lock */
++		if (lo >= hi || !dmabuf)
++			continue;
++		m_mode = dmabuf->file->f_mode;
++		if (n && last.gpu_va + last.size == lo && mode == m_mode) {
++			last.size += hi - lo;
++		} else {
++			if (limit && n == limit) {
++				a->has_more = 1;
++				break;
++			}
++			last.gpu_va = lo;
++			last.size = hi - lo;
++			mode = m_mode;
++			n++;
++		}
++		if (buf)
++			buf[n - 1] = last;
++	}
++	nvgpu_mutex_release(&vm->update_gmmu_lock);
++	a->count = n;
++	if (buf && copy_to_user((void __user *)(uintptr_t)a->ops_buffer, buf, n * sizeof(*buf)))
++		err = -EFAULT;
++	kvfree(buf);
++	return err;
++}
++
++/* Copy one piece between @bounce and the buffer mapped at @va; returns its size. */
++static ssize_t nvgpu_r36_dbg_access_piece(struct vm_gk20a *vm, u8 cmd, u64 va, u32 size,
++					  void *bounce)
++{
++	fmode_t need = cmd == NVGPU_R36_DBG_ACCESS_WRITE ?
++		       FMODE_WRITE | FMODE_PWRITE : FMODE_READ | FMODE_PREAD;
++	enum dma_data_direction dir = cmd == NVGPU_R36_DBG_ACCESS_WRITE ?
++				      DMA_BIDIRECTIONAL : DMA_FROM_DEVICE;
++	struct nvgpu_mapped_buf *m;
++	struct dma_buf *dmabuf;
++	struct iosys_map map;
++	u64 off;
++	int err;
++
++	nvgpu_mutex_acquire(&vm->update_gmmu_lock);
++	m = __nvgpu_vm_find_mapped_buf_range(vm, va);
++	dmabuf = m ? READ_ONCE(m->os_priv.dmabuf) : NULL;
++	if (!dmabuf || !(dmabuf->file->f_mode & need)) {
++		nvgpu_mutex_release(&vm->update_gmmu_lock);
++		return -EINVAL;
++	}
++	off = va - m->addr;
++	size = min_t(u64, size, m->size - off);
++	off += m->buffer_offset;
++	get_dma_buf(dmabuf);
++	nvgpu_mutex_release(&vm->update_gmmu_lock);
++
++	if (off >= dmabuf->size || size > dmabuf->size - off) {
++		err = -EINVAL;
++		goto put;
++	}
++	iosys_map_clear(&map);
++	err = dma_buf_vmap_unlocked(dmabuf, &map);
++	if (err)
++		goto put;
++	err = dma_buf_begin_cpu_access(dmabuf, dir);
++	if (err)
++		goto unmap;
++	if (cmd == NVGPU_R36_DBG_ACCESS_WRITE)
++		iosys_map_memcpy_to(&map, off, bounce, size);
++	else
++		iosys_map_memcpy_from(bounce, &map, off, size);
++	err = dma_buf_end_cpu_access(dmabuf, dir);
++unmap:
++	dma_buf_vunmap_unlocked(dmabuf, &map);
++put:
++	dma_buf_put(dmabuf);
++	return err ? err : size;
++}
++
++static int nvgpu_r36_dbg_access_va(struct channel_gk20a *ch,
++				   const struct nvgpu_r36_dbg_va_access_args *a)
++{
++	struct nvgpu_r36_dbg_va_access_entry __user *ops = (void __user *)(uintptr_t)a->ops_buf;
++	struct nvgpu_r36_dbg_va_access_entry op;
++	void *bounce;
++	int err = 0;
++	u32 i;
++
++	if (!a->count || (a->cmd != NVGPU_R36_DBG_ACCESS_READ &&
++			  a->cmd != NVGPU_R36_DBG_ACCESS_WRITE))
++		return -EINVAL;
++	bounce = kvmalloc(NVGPU_R36_DBG_BOUNCE, GFP_KERNEL);
++	if (!bounce)
++		return -ENOMEM;
++	for (i = 0; i < a->count && !err; i++) {
++		u32 done = 0;
++
++		if (copy_from_user(&op, &ops[i], sizeof(op))) {
++			err = -EFAULT;
++			break;
++		}
++		if (!op.size || op.size % 4 || op.gpu_va % 4) {
++			err = -EINVAL;
++			break;
++		}
++		while (done < op.size) {
++			void __user *data = (void __user *)(uintptr_t)(op.data + done);
++			u32 part = min_t(u32, op.size - done, NVGPU_R36_DBG_BOUNCE);
++			ssize_t n;
++
++			if (fatal_signal_pending(current)) {
++				err = -EINTR;
++				break;
++			}
++			if (a->cmd == NVGPU_R36_DBG_ACCESS_WRITE &&
++			    copy_from_user(bounce, data, part)) {
++				err = -EFAULT;
++				break;
++			}
++			n = nvgpu_r36_dbg_access_piece(ch->vm, a->cmd, op.gpu_va + done, part, bounce);
++			if (n < 0) {
++				err = n;
++				break;
++			}
++			if (a->cmd == NVGPU_R36_DBG_ACCESS_READ && copy_to_user(data, bounce, n)) {
++				err = -EFAULT;
++				break;
++			}
++			done += n;
++		}
++		if (!err && put_user((__u8)1, &ops[i].valid))
++			err = -EFAULT;
++	}
++	kvfree(bounce);
++	return err;
++}
++
++static long nvgpu_r36_dbg_ioctl(struct dbg_session_gk20a *dbg_s, unsigned int cmd,
++				unsigned long arg)
++{
++	union {
++		struct nvgpu_timeslice_args timeslice;
++		struct nvgpu_r36_dbg_get_mappings_args mappings;
++		struct nvgpu_r36_dbg_va_access_args access;
++	} a = {};
++	struct gk20a *g = dbg_s->g;
++	struct channel_gk20a *ch;
++	int err;
++
++	switch (_IOC_NR(cmd)) {
++	case 27:	/* GET_GR_CONTEXT_SIZE */
++	case 28:	/* GET_GR_CONTEXT */
++		return -EINVAL;
++	case 33:	/* SET_SCHED_EXIT_WAIT_FOR_ERRBAR */
++		return -ENOSYS;
++	}
++	if (cmd != NVGPU_DBG_GPU_IOCTL_R36_TSG_SET_TIMESLICE &&
++	    cmd != NVGPU_DBG_GPU_IOCTL_R36_TSG_GET_TIMESLICE &&
++	    cmd != NVGPU_DBG_GPU_IOCTL_R36_GET_MAPPINGS &&
++	    cmd != NVGPU_DBG_GPU_IOCTL_R36_ACCESS_GPU_VA)
++		return -ENOTTY;
++	if ((_IOC_DIR(cmd) & _IOC_WRITE) &&
++	    copy_from_user(&a, (void __user *)arg, _IOC_SIZE(cmd)))
++		return -EFAULT;
++
++	nvgpu_mutex_acquire(&dbg_s->ioctl_lock);
++	ch = nvgpu_dbg_gpu_get_session_channel(dbg_s);
++	if (!ch || !ch->vm)
++		err = -EINVAL;
++	else if (cmd == NVGPU_DBG_GPU_IOCTL_R36_GET_MAPPINGS)
++		err = nvgpu_r36_dbg_get_mappings(g, ch, &a.mappings);
++	else if (cmd == NVGPU_DBG_GPU_IOCTL_R36_ACCESS_GPU_VA)
++		err = nvgpu_r36_dbg_access_va(ch, &a.access);
++	else
++		err = nvgpu_r36_dbg_timeslice(g, ch,
++				cmd == NVGPU_DBG_GPU_IOCTL_R36_TSG_SET_TIMESLICE, &a.timeslice);
++	nvgpu_mutex_release(&dbg_s->ioctl_lock);
++
++	if (!err && (_IOC_DIR(cmd) & _IOC_READ) &&
++	    copy_to_user((void __user *)arg, &a, _IOC_SIZE(cmd)))
++		return -EFAULT;
++	return err;
++}
++
+ long gk20a_dbg_gpu_dev_ioctl(struct file *filp, unsigned int cmd,
+ 			     unsigned long arg)
+ {
+@@ -2038,6 +2345,11 @@ long gk20a_dbg_gpu_dev_ioctl(struct file *filp, unsigned int cmd,
+ 
+ 	nvgpu_log(g, gpu_dbg_fn | gpu_dbg_gpu_dbg, " ");
+ 
++	if (_IOC_TYPE(cmd) == NVGPU_DBG_GPU_IOCTL_MAGIC &&
++	    _IOC_NR(cmd) > NVGPU_DBG_GPU_IOCTL_LAST &&
++	    _IOC_NR(cmd) <= NVGPU_R36_DBG_IOCTL_LAST)
++		return nvgpu_r36_dbg_ioctl(dbg_s, cmd, arg);
++
+ 	if ((_IOC_TYPE(cmd) != NVGPU_DBG_GPU_IOCTL_MAGIC) ||
+ 	    (_IOC_NR(cmd) == 0) ||
+ 	    (_IOC_NR(cmd) > NVGPU_DBG_GPU_IOCTL_LAST) ||
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_tsg.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_tsg.c
+@@ -644,6 +644,39 @@ static int gk20a_tsg_ioctl_read_single_sm_error_state(struct gk20a *g,
+ 	return 0;
+ }
+ 
++/*
++ * nvgpu 0067: the TSG requests that exist only in the R36.4.4 nvgpu.h, with
++ * the answer of the R36 handlers (os/linux/ioctl_tsg.c) in the same state.
++ * 13, 14, 15, 17: the GM20B HAL has none of these operations.
++ * 16: this driver has no domain scheduler and none of its device nodes; R36
++ *   answers -ENOSYS without a scheduler.
++ * 20, 21: R36 refuses device instance id 0, the only id that this driver
++ *   reports (0041).
++ * Subcontexts are handled in 0046.
++ */
++static long nvgpu_r36_tsg_absent(unsigned int cmd, unsigned long arg)
++{
++	__u32 a[8];	/* struct nvgpu_tsg_bind_scheduling_domain_args */
++
++	switch (_IOC_NR(cmd)) {
++	case 13:	/* SET_L2_MAX_WAYS_EVICT_LAST */
++	case 14:	/* GET_L2_MAX_WAYS_EVICT_LAST */
++		return -ENOSYS;
++	case 15:	/* SET_L2_SECTOR_PROMOTION: a hint, ignored without support */
++		return 0;
++	case 16:	/* BIND_SCHEDULING_DOMAIN {domain_fd, reserved...} */
++		if (_IOC_SIZE(cmd) != sizeof(a))
++			return -EINVAL;
++		if (copy_from_user(a, (void __user *)arg, sizeof(a)))
++			return -EFAULT;
++		return memchr_inv(&a[1], 0, sizeof(a) - sizeof(a[0])) ? -EINVAL : -ENOSYS;
++	case 17:	/* READ_ALL_SM_ERROR_STATES */
++		return -ENOTTY;
++	default:	/* 20, 21: GET/REVOKE_SHARE_TOKEN */
++		return -EINVAL;
++	}
++}
++
+ long nvgpu_ioctl_tsg_dev_ioctl(struct file *filp, unsigned int cmd,
+ 			     unsigned long arg)
+ {
+@@ -658,6 +691,9 @@ long nvgpu_ioctl_tsg_dev_ioctl(struct file *filp, unsigned int cmd,
+ 	if (cmd == NVGPU_TSG_IOCTL_R36_CREATE_SUBCONTEXT ||
+ 	    cmd == NVGPU_TSG_IOCTL_R36_DELETE_SUBCONTEXT)
+ 		return nvgpu_r36_tsg_subcontext(g, cmd, arg);
++	if (_IOC_TYPE(cmd) == NVGPU_TSG_IOCTL_MAGIC &&
++	    _IOC_NR(cmd) > NVGPU_TSG_IOCTL_LAST && _IOC_NR(cmd) <= 21)
++		return nvgpu_r36_tsg_absent(cmd, arg);
+ 
+ 	if ((_IOC_TYPE(cmd) != NVGPU_TSG_IOCTL_MAGIC) ||
+ 	    (_IOC_NR(cmd) == 0) ||

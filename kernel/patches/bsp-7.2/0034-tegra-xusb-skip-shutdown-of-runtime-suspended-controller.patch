@@ -1,0 +1,19 @@
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -2018,7 +2018,15 @@ static void tegra_xusb_shutdown(struct platform_device *pdev)
+ {
+ 	struct tegra_xusb *tegra = platform_get_drvdata(pdev);
+ 
+-	pm_runtime_get_sync(&pdev->dev);
++	/*
++	 * A runtime-suspended controller is in ELPG: power-gated, its falcon
++	 * stopped, no DMA in flight, so there is nothing to quiesce. Resuming
++	 * it here reloads the falcon firmware during restart, which hangs on
++	 * Tegra210. Only an active controller is shut down.
++	 */
++	if (pm_runtime_get_if_active(&pdev->dev) <= 0)
++		return;
++
+ 	disable_irq(tegra->xhci_irq);
+ 	xhci_shutdown(tegra->hcd);
+ 	tegra_xusb_disable(tegra);

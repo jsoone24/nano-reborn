@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2026 Nano Reborn contributors -->
+<!-- Nano Reborn default wallpaper, 3840x2160. Project-made; no text, so no font dependency. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="2160" viewBox="0 0 3840 2160">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1120"/>
+      <stop offset="0.55" stop-color="#111a3a"/>
+      <stop offset="1" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="3840" height="2160" fill="url(#bg)"/>
+  <circle cx="1920" cy="1080" r="900" fill="url(#glow)"/>
+  <!-- faint concentric rings -->
+  <g fill="none" stroke="#38bdf8" stroke-opacity="0.06" stroke-width="3">
+    <circle cx="1920" cy="1080" r="520"/>
+    <circle cx="1920" cy="1080" r="700"/>
+    <circle cx="1920" cy="1080" r="900"/>
+    <circle cx="1920" cy="1080" r="1120"/>
+  </g>
+  <!-- the logo mark, centred, at 2.2x -->
+  <g transform="translate(1638.4 798.4) scale(2.2)" opacity="0.92">
+    <path d="M 66.4 58.9 A 94 94 0 1 1 46.6 175" fill="none" stroke="url(#ring)" stroke-width="12" stroke-linecap="round"/>
+    <path d="M 70.5 184.3 L 46.6 175 L 42.7 200.3" fill="none" stroke="url(#ring)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 88 176 L 88 80 L 168 176 L 168 80" fill="none" stroke="#e2e8f0" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -1,0 +1,14 @@
+--- a/drivers/watchdog/tegra_wdt.c
++++ b/drivers/watchdog/tegra_wdt.c
+@@ -252,6 +252,11 @@
+ 
+ static const struct of_device_id tegra_wdt_of_match[] = {
+ 	{ .compatible = "nvidia,tegra30-timer", },
++	/*
++	 * Same WDT0 + TMR5 layout on T210 (L4T lists "nvidia,tegra30-timer"
++	 * for its T210 timer node); the T210 clockevents use TMR10-13.
++	 */
++	{ .compatible = "nvidia,tegra210-timer", },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, tegra_wdt_of_match);

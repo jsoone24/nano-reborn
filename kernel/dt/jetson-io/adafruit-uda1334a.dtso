@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Jetson-IO add-on: Adafruit I2S stereo decoder breakout (UDA1334A).
+ *
+ * The decoder has no control bus: only the I2S pins are needed. The sound card
+ * always has the I2S4 port, with or without a codec node.
+ *
+ * Copyright (c) 2019-2021 NVIDIA CORPORATION. All rights reserved.
+ * Copyright (c) 2026 Nano Reborn contributors
+ */
+/dts-v1/;
+/plugin/;
+
+#define HDR40_I2S_DOUT
+#include "jetson-nano-hdr40-i2s.dtsi"
+
+/ {
+	overlay-name = "Adafruit UDA1334A";
+	jetson-header-name = "Jetson 40pin Header";
+	compatible = "nvidia,p3450-0000";
+};

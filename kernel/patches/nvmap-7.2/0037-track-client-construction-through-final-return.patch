@@ -1,0 +1,198 @@
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -265,6 +265,8 @@
+ #define NVMAP_IVM_INVALID_PEER		(-1)
+ 
+ struct nvmap_client {
++	/* Stable owner until construction and full destructor return. */
++	struct nvmap_device *dev;
+ 	const char			*name;
+ 	struct rb_root			handle_refs;
+ 	struct mutex			ref_lock;
+@@ -297,6 +299,9 @@
+ 	struct list_head clients;
+ 	struct rb_root pids;
+ 	struct mutex	clients_lock;
++	wait_queue_head_t clients_wait;
++	unsigned int clients_live;
++	bool clients_closing;
+ 	struct list_head lru_handles;
+ 	spinlock_t	lru_lock;
+ 	struct dentry *handles_by_pid;
+@@ -495,6 +500,9 @@
+ 					   const char *name);
+ int __nvmap_dmabuf_fd(struct nvmap_client *client,
+ 		      struct dma_buf *dmabuf, int flags);
++
++/* Caller retains dev and has withdrawn external client publication. */
++void nvmap_clients_close_and_drain(struct nvmap_device *dev);
+ 
+ int nvmap_dmabuf_stash_init(void);
+ 
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -181,6 +181,41 @@
+ 		kref_put(&p->refcount, nvmap_pid_release_locked);
+ }
+ 
++/* A zero count is not observable completion until the final lock handoff. */
++static void nvmap_client_returned(struct nvmap_device *dev)
++{
++	mutex_lock(&dev->clients_lock);
++	if (WARN_ON(!dev->clients_live)) {
++		mutex_unlock(&dev->clients_lock);
++		return;
++	}
++	dev->clients_live--;
++	if (!dev->clients_live)
++		wake_up_all(&dev->clients_wait);
++	mutex_unlock(&dev->clients_lock);
++}
++
++/*
++ * This closes/drains clients and constructors only. Exporters, handles,
++ * maps, heaps, providers and debugfs require separate retirement.
++ * Caller owns dev and must withdraw external publication first (misc
++ * deregistration synchronizes its open callback). Never call from a
++ * client that cannot independently return.
++ */
++void nvmap_clients_close_and_drain(struct nvmap_device *dev)
++{
++	mutex_lock(&dev->clients_lock);
++	dev->clients_closing = true;
++	mutex_unlock(&dev->clients_lock);
++
++	wait_event(dev->clients_wait, !READ_ONCE(dev->clients_live));
++
++	/* Join the last decrement/wakeup/unlock before any caller can free dev. */
++	mutex_lock(&dev->clients_lock);
++	WARN_ON(dev->clients_live);
++	mutex_unlock(&dev->clients_lock);
++}
++
+ struct nvmap_client *__nvmap_create_client(struct nvmap_device *dev,
+ 					   const char *name)
+ {
+@@ -188,11 +223,28 @@
+ 	struct task_struct *task;
+ 
+ 	if (WARN_ON(!dev))
+-		return NULL;
++		return ERR_PTR(-ENODEV);
++
++	/* Count constructors before allocating or dropping the admission lock. */
++	mutex_lock(&dev->clients_lock);
++	if (dev->clients_closing) {
++		mutex_unlock(&dev->clients_lock);
++		return ERR_PTR(-ESHUTDOWN);
++	}
++	if (dev->clients_live == UINT_MAX) {
++		mutex_unlock(&dev->clients_lock);
++		return ERR_PTR(-EOVERFLOW);
++	}
++	dev->clients_live++;
++	mutex_unlock(&dev->clients_lock);
+ 
+ 	client = kzalloc(sizeof(*client), GFP_KERNEL);
+-	if (!client)
+-		return NULL;
++	if (!client) {
++		nvmap_client_returned(dev);
++		return ERR_PTR(-ENOMEM);
++	}
++
++	client->dev = dev;
+ 
+ 	client->name = name;
+ 	client->kernel_client = true;
+@@ -215,6 +267,14 @@
+ 	atomic_set(&client->count, 1);
+ 
+ 	mutex_lock(&dev->clients_lock);
++	if (dev->clients_closing) {
++		mutex_unlock(&dev->clients_lock);
++		if (client->task)
++			put_task_struct(client->task);
++		kfree(client);
++		nvmap_client_returned(dev);
++		return ERR_PTR(-ESHUTDOWN);
++	}
+ 	list_add(&client->list, &dev->clients);
+ 	if (!IS_ERR_OR_NULL(dev->handles_by_pid)) {
+ 		pid_t pid = nvmap_client_pid(client);
+@@ -227,17 +287,19 @@
+ static void destroy_client(struct nvmap_client *client)
+ {
+ 	struct rb_node *n;
++	struct nvmap_device *dev;
+ 
+ 	if (!client)
+ 		return;
+-
+-	mutex_lock(&nvmap_dev->clients_lock);
+-	if (!IS_ERR_OR_NULL(nvmap_dev->handles_by_pid)) {
++	dev = client->dev;
++
++	mutex_lock(&dev->clients_lock);
++	if (!IS_ERR_OR_NULL(dev->handles_by_pid)) {
+ 		pid_t pid = nvmap_client_pid(client);
+-		nvmap_pid_put_locked(nvmap_dev, pid);
++		nvmap_pid_put_locked(dev, pid);
+ 	}
+ 	list_del(&client->list);
+-	mutex_unlock(&nvmap_dev->clients_lock);
++	mutex_unlock(&dev->clients_lock);
+ 
+ 	while ((n = rb_first(&client->handle_refs))) {
+ 		struct nvmap_handle_ref *ref;
+@@ -263,12 +325,15 @@
+ 		put_task_struct(client->task);
+ 
+ 	kfree(client);
++	nvmap_client_returned(dev);
+ }
+ 
+ static int nvmap_open(struct inode *inode, struct file *filp)
+ {
+ 	struct miscdevice *miscdev = filp->private_data;
+-	struct nvmap_device *dev = dev_get_drvdata(miscdev->parent);
++	/* misc core holds its publication mutex through this open callback. */
++	struct nvmap_device *dev = container_of(miscdev, struct nvmap_device,
++					       dev_user);
+ 	struct nvmap_client *priv;
+ 	int ret;
+ 	__attribute__((unused)) struct rlimit old_rlim, new_rlim;
+@@ -277,10 +342,9 @@
+ 	if (unlikely(ret))
+ 		return ret;
+ 
+-	BUG_ON(dev != nvmap_dev);
+ 	priv = __nvmap_create_client(dev, "user");
+-	if (!priv)
+-		return -ENOMEM;
++	if (IS_ERR(priv))
++		return PTR_ERR(priv);
+ 	trace_nvmap_open(priv, priv->name);
+ 
+ 	priv->kernel_client = false;
+@@ -1279,6 +1343,9 @@
+ 	INIT_LIST_HEAD(&dev->clients);
+ 	dev->pids = RB_ROOT;
+ 	mutex_init(&dev->clients_lock);
++	init_waitqueue_head(&dev->clients_wait);
++	/* Probe has not completed heap/stash/provider publication yet. */
++	dev->clients_closing = true;
+ 	INIT_LIST_HEAD(&dev->lru_handles);
+ 	spin_lock_init(&dev->lru_lock);
+ 	dev->tags = RB_ROOT;
+@@ -1342,6 +1409,10 @@
+ 		nvmap_page_pool_fini(dev);
+ #endif
+ 
++	/* Open client admission only after the full successful probe. */
++	mutex_lock(&dev->clients_lock);
++	dev->clients_closing = false;
++	mutex_unlock(&dev->clients_lock);
+ 	goto finish;
+ fail_heaps:
+ 	for (i = 0; i < dev->nr_carveouts; i++) {

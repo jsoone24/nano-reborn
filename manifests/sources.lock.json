@@ -1,0 +1,41 @@
+[
+  {
+    "filename": "ubuntu-base-24.04.5-base-arm64.tar.gz",
+    "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+    "sha256": "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2",
+    "size": 29936675,
+    "publisher_sha256_verified": true
+  },
+  {
+    "filename": "linux-7.2.8.tar.xz",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.8.tar.xz",
+    "sha256": "12e8d5a973d1ad7c5a5c69882e4022b131ed715db7003fdcd760ddf8c3e51941",
+    "size": 160371176,
+    "publisher_sha256_verified": true,
+    "checksum_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc"
+  },
+  {
+    "filename": "nvidia-r32.7.6-public_sources.tbz2",
+    "url": "https://developer.nvidia.com/downloads/embedded/l4t/r32_release_v7.6/sources/t210/public_sources.tbz2",
+    "sha256": "8e2d10fb5a582ab9802d4014740a54140bc204fcdcc29794bfa020a856d807c7",
+    "size": 162171868,
+    "publisher_sha256_verified": false
+  },
+  {
+    "filename": "proot-5.4.1.tar.gz",
+    "url": "https://codeload.github.com/proot-me/proot/tar.gz/d4b49e2243dee34e41c13dfeca6a3d07e9cf0f00",
+    "sha256": "25ffd8f31f32a0edd644da770008d8b8ee99197da03dc80cd20226b3012b7d26",
+    "size": 234642,
+    "version": "5.4.1",
+    "commit": "d4b49e2243dee34e41c13dfeca6a3d07e9cf0f00",
+    "publisher_sha256_verified": false
+  },
+  {
+    "filename": "jetson-210_linux_r32.7.6_aarch64.tbz2",
+    "url": "https://developer.nvidia.com/downloads/embedded/l4t/r32_release_v7.6/t210/jetson-210_linux_r32.7.6_aarch64.tbz2",
+    "sha256": "865717eed7076babd3c193fc39bc7df41cc457b554059d374c624c42bcde0212",
+    "size": 279353831,
+    "publisher_sha256_verified": false,
+    "purpose": "driver package with the R32.7.6 driver libraries and firmware; its flash scripts are not used"
+  }
+]

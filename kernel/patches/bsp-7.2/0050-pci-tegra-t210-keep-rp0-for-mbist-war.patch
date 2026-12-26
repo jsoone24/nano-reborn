@@ -1,0 +1,92 @@
+--- a/drivers/pci/controller/pci-tegra.c
++++ b/drivers/pci/controller/pci-tegra.c
+@@ -351,6 +351,12 @@ struct tegra_pcie {
+ 	struct tegra_msi msi;
+ 
+ 	struct list_head ports;
++	/*
++	 * Tegra210: root ports whose link stayed down at probe. They are not
++	 * enumerated, but RP0 must still be enabled with PCA during every link
++	 * bring-up (L4T mbist_war), so their windows are kept, not freed.
++	 */
++	struct list_head absent_ports;
+ 	u32 xbar_config;
+ 
+ 	struct regulator_bulk_data *supplies;
+@@ -1092,6 +1098,20 @@ static int tegra_pcie_phy_power_off(struct tegra_pcie *pcie)
+ 	return 0;
+ }
+ 
++/*
++ * Tegra210 MBIST erratum (L4T R32 pci-tegra.c mbist_war): root port 0 must have
++ * PCA enabled during link bring-up even when nothing is attached to it.
++ * Upstream frees a link-down port at probe, so after the controller is power
++ * cycled (system sleep, runtime PM) only the remaining ports are brought up and
++ * RP0 keeps its reset value. On the p3450 Nano port 0 is the M.2 slot, often
++ * empty, and port 1 the RTL8168h. With this parameter the link-down ports are
++ * kept and re-enabled for every bring-up.
++ */
++static bool t210_rp0_war = true;
++module_param(t210_rp0_war, bool, 0644);
++MODULE_PARM_DESC(t210_rp0_war,
++		 "Tegra210: keep link-down root ports for the RP0 MBIST workaround (default true)");
++
+ static void tegra_pcie_enable_controller(struct tegra_pcie *pcie)
+ {
+ 	const struct tegra_pcie_soc *soc = pcie->soc;
+@@ -1121,6 +1141,14 @@ static void tegra_pcie_enable_controller(struct tegra_pcie *pcie)
+ 		value &= ~AFI_PCIE_CONFIG_PCIE_CLKREQ_GPIO(port->index);
+ 	}
+ 
++	/* Bring absent ports up as at probe; they are disabled after training. */
++	list_for_each_entry(port, &pcie->absent_ports, list) {
++		if (!READ_ONCE(t210_rp0_war))
++			break;
++		value &= ~AFI_PCIE_CONFIG_PCIE_DISABLE(port->index);
++		value &= ~AFI_PCIE_CONFIG_PCIE_CLKREQ_GPIO(port->index);
++	}
++
+ 	afi_writel(pcie, value, AFI_PCIE_CONFIG);
+ 
+ 	if (soc->has_gen2) {
+@@ -2314,6 +2342,15 @@ static void tegra_pcie_enable_ports(struct tegra_pcie *pcie)
+ 		tegra_pcie_port_enable(port);
+ 	}
+ 
++	/* Same conditions as at probe for ports kept only for the erratum. */
++	list_for_each_entry(port, &pcie->absent_ports, list) {
++		if (!READ_ONCE(t210_rp0_war))
++			break;
++		dev_info(dev, "enabling absent port %u for link bring-up\n",
++			 port->index);
++		tegra_pcie_port_enable(port);
++	}
++
+ 	/* Start LTSSM from Tegra side */
+ 	reset_control_deassert(pcie->pcie_xrst);
+ 
+@@ -2324,9 +2361,15 @@ static void tegra_pcie_enable_ports(struct tegra_pcie *pcie)
+ 		dev_info(dev, "link %u down, ignoring\n", port->index);
+ 
+ 		tegra_pcie_port_disable(port);
+-		tegra_pcie_port_free(port);
++		if (pcie->soc->force_pca_enable && READ_ONCE(t210_rp0_war))
++			list_move_tail(&port->list, &pcie->absent_ports);
++		else
++			tegra_pcie_port_free(port);
+ 	}
+ 
++	list_for_each_entry(port, &pcie->absent_ports, list)
++		tegra_pcie_port_disable(port);
++
+ 	if (pcie->soc->has_gen2)
+ 		tegra_pcie_change_link_speed(pcie);
+ }
+@@ -2582,6 +2625,7 @@ static int tegra_pcie_probe(struct platform_device *pdev)
+ 
+ 	pcie->soc = of_device_get_match_data(dev);
+ 	INIT_LIST_HEAD(&pcie->ports);
++	INIT_LIST_HEAD(&pcie->absent_ports);
+ 	pcie->dev = dev;
+ 
+ 	err = tegra_pcie_parse_dt(pcie);

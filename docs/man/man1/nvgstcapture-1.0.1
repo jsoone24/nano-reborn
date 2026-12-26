@@ -1,0 +1,86 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVGSTCAPTURE\-1.0 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+nvgstcapture\-1.0 \- show a camera, take photos and record video
+.SH SYNOPSIS
+.B nvgstcapture\-1.0
+.RB [ \-\-camsrc=1 ]
+.RB [ \-\-sensor\-id=\fIN ]
+.RI [ option ...]
+.br
+.B nvgstcapture\-1.0 \-\-camsrc=0
+.RB [ \-\-cap\-dev\-node=\fIN ]
+.RI [ option ...]
+.SH DESCRIPTION
+This is the camera application of NVIDIA Jetson Linux R32.7.6. While it runs, type a command and press Enter in its terminal:
+.B j
+takes a photo,
+.B 1
+starts and
+.B 0
+stops a recording in video mode,
+.B q
+ends the program,
+.B h
+lists all commands.
+.PP
+Files go to the current folder. The name begins with nvcamtest unless you give
+.BR \-\-file\-name .
+.PP
+All options and commands are in the text of NVIDIA:
+.IR /opt/nvidia/jetson\-desktop/nvgst/doc/nvgstcapture\-1.0_README.txt .
+.SH OPTIONS
+.TP
+.B \-\-camsrc=1
+Camera on the CSI connector. This is the default.
+.TP
+.B \-\-camsrc=0
+USB camera.
+.TP
+.BI \-\-cap\-dev\-node= N
+USB camera
+.IR /dev/video \fIN .
+.TP
+.BI \-\-sensor\-id= N
+CSI camera 0 or 1.
+.TP
+.B \-\-mode=2
+Record video. The default,
+.BR \-\-mode=1 ,
+is for photos.
+.TP
+.BI "\-v " N
+Kind of video: 0 for H.264 (default), 2 for H.265.
+.TP
+.B \-A \-\-capture\-auto
+Take a photo without a command. Add
+.B \-C
+.I N
+for
+.I N
+photos.
+.TP
+.B \-\-help
+Show all options.
+.SH LIMITS
+Start one camera program after the other, not two at the same moment.
+.SH EXIT STATUS
+.TP
+.B 69
+Files for the CSI camera or for the video encoder are missing.
+.PP
+Other values come from the application.
+.SH EXAMPLES
+.nf
+nvgstcapture\-1.0
+nvgstcapture\-1.0 \-\-sensor\-id=1
+nvgstcapture\-1.0 \-\-mode=2
+nvgstcapture\-1.0 \-\-camsrc=0 \-\-cap\-dev\-node=0
+.fi
+.SH SEE ALSO
+.BR argus_camera (1),
+.BR jnr\-hwenc (1),
+.BR nvargus\-daemon (8),
+.BR nvgstplayer\-1.0 (1),
+.BR jnr\-camera\-report (8)

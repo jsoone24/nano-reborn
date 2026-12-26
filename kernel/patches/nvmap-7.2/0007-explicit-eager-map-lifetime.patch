@@ -1,0 +1,26 @@
+--- a/nvmap_dmabuf.c
++++ b/nvmap_dmabuf.c
+@@ -268,6 +268,9 @@
+ 	list_for_each_entry(nvmap_sgt, &info->maps, maps_entry) {
+ 		if (!nvmap_attach_handle_same_asid(attach, nvmap_sgt))
+ 			continue;
++		/* Modern core calls every map; direction remains part of the DMA mapping. */
++		if (nvmap_sgt->dir != dir)
++			continue;
+ 
+ 		/* We have a hit. */
+ 		pr_debug("Stash hit (%s)!\n", dev_name(attach->dev));
+@@ -568,8 +571,11 @@
+ 		exp_info.flags = O_RDWR;
+ 	}
+ 
+-	exp_info.exp_flags = DMABUF_CAN_DEFER_UNMAP |
+-				DMABUF_SKIP_CACHE_SYNC;
++	/* Use eager unmap, as allowed by the legacy per-device opt-out.
++	 * Modern DMA-BUF calls every map/unmap; the exporter retains its
++	 * own active-map references and explicit CPU cache maintenance.
++	 * No legacy flag bits are passed to modern export or DMA APIs.
++	 */
+ 
+ 	return dma_buf_export(&exp_info);
+ }

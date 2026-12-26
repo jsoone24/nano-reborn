@@ -1,0 +1,119 @@
+Nano Reborn, Full edition: about this image
+
+This image is a community project for the original Jetson Nano developer kit (T210).
+It is not made, endorsed or supported by NVIDIA.
+Nano Reborn is not affiliated with, endorsed or sponsored by NVIDIA or Canonical. NVIDIA, Jetson,
+JetPack, CUDA, Tegra, TensorRT and Ubuntu are trademarks of their owners.
+nvpmodel, jetson_clocks and tegrastats on this image are programs of this project with the names of NVIDIA's
+tools; some options and the output differ. jetson-io is NVIDIA's MIT-licensed program with changes by this
+project. None of them is an NVIDIA product.
+
+Software stack
+  Ubuntu 24.04 LTS with a maintained Linux 7.2.8 kernel and Tegra support patches
+  Jetson Linux R36.4.4 GPU driver user libraries
+  CUDA 11.8, cuDNN 8.6.0, TensorRT 8.5.2 and PyTorch 2.7.1
+The NVIDIA GPU software listed above is NOT part of the image. Install it after the first-boot
+setup, on a card of 32 GB or more, with a network:
+  sudo nano-reborn-sdk install        (status, verify and remove are the other commands)
+It downloads each part from NVIDIA and shows NVIDIA's license for it; press Enter or y to
+accept. Once installed, these are the system defaults.
+The project also builds a separate Modern edition image (CUDA 12.9, cuDNN 9.10.2 and
+PyTorch 2.14.1, without TensorRT); the two images do not depend on each other.
+
+ROS 2
+ROS 2 Jazzy is not part of the image. It can be installed from the official ROS apt
+repository for Ubuntu 24.04 (the ros2-apt-source route, tested without the official
+page's apt upgrade step). ros-base, the demo nodes, cv_bridge and image_transport were
+installed on the Full edition; the C++ and Python talker and listener, an rclpy node
+running PyTorch on the GPU and a cv_bridge camera publisher were tested, and the
+edition's CUDA, PyTorch and OpenCV stay the defaults after the install. The ros2
+command-line tool and a reboot after the install were not tested.
+  - The install adds Ubuntu's OpenCV 4.6 (without CUDA). After it, a bare -lopencv_*
+    links OpenCV 4.6; for the edition's OpenCV 5.1 use pkg-config opencv5 or CMake
+    find_package(OpenCV).
+  - cv_bridge 4.1.0 in Python: with OpenCV 5, cv2_to_imgmsg fails for multi-channel
+    encodings such as bgr8 (KeyError). Once after creating the bridge, run
+      bridge.cvtype_to_name = {getCvType(n): n for n in bridge.cvtype_to_name.values()}
+    with getCvType from cv_bridge.boost.cv_bridge_boost.
+  - cv_bridge in C++: build against Ubuntu's OpenCV 4.6 with
+    -DOpenCV_DIR=/usr/lib/aarch64-linux-gnu/cmake/opencv4 (tested with a plain CMake
+    project; such code uses OpenCV 4.6 without CUDA).
+  - Camera into OpenCV: give the GStreamer appsink sync=false; with the default clock
+    sync a 30 fps camera pipeline delivered about 24 fps.
+  - PyTorch: the first CUDA pass of a model takes several seconds; run one untimed
+    warm-up pass and torch.cuda.synchronize() before a timed loop.
+
+Known limitations
+These are the main limitations; the list is not exhaustive.
+  - Cameras: after the NVIDIA Argus camera daemon (nvargus-daemon) restarts, a running
+    camera application (for example nvgstcapture) can crash in NVIDIA's R32 socket
+    client library (libnvargus_socketclient). Restart the application.
+  - Cameras: when two camera programs start at the same moment, nvargus-daemon (an NVIDIA
+    binary) can crash. It is restarted; then start the programs again.
+  - Protected video memory (VPR) is not supported.
+  - Hardware JPEG: the R36 NVJPG GStreamer elements are disabled (not
+    validated on this chip); hardware JPEG uses the R32 path (nvjpegenc/nvjpegdec, the
+    Multimedia API samples).
+  - VPI 2.4.8 runs on the CPU and CUDA backends in C, C++ and Python (modules vpi and vpi2).
+    The Nano has no PVA engine. VPI 1.2.3 is there for C and C++ (start programs with
+    jsdk-vpi1-run). VPI 3 is not available.
+  - VisionWorks 1.6 comes with the SDK. jsdk-visionworks-samples copies NVIDIA's samples and
+    builds them; jsdk-visionworks-run starts a VisionWorks program. It has not been tested
+    on the GPU of a board.
+  - TensorRT 8.5.2 on this GPU runs convolution, pooling and GEMM layers through cuDNN; a
+    model for which cuDNN is not eligible can fail to build.
+  - The edition's cuda-gdb cannot debug GPU kernels of CUDA 11.8 or PyTorch programs
+    (the CUDA 10.2 cuda-gdb debugs CUDA 10.2 programs only), and NVIDIA's
+    Nsight tools are not supported.
+  - Run jetson_clocks --store before you use jetson_clocks, and jetson_clocks --restore before
+    you change the power mode; a mode change alone does not turn the deeper CPU idle states
+    on again.
+  - The boot logo appears on HDMI only (the bootloader draws it).
+  - Hibernate is not available.
+  - 6 GHz Wi-Fi has not been tested.
+  - /etc/papersize stays a4 whatever locale is chosen during the first-boot setup (stock
+    JetPack's installer set it from the locale).
+  - Storage speed has not been compared with stock JetPack.
+  - High-bandwidth display modes: at modes such as 3840x2160 at 60 Hz the memory clock
+    (EMC) stays at its maximum (1600 MHz) while the display is on. The Nano has only two
+    memory clock steps (204 and 1600 MHz) and such a mode needs more bandwidth than
+    204 MHz gives; this follows NVIDIA's stock bandwidth model and costs about 0.6 W while
+    the display is lit. At 1920x1080 at 60 Hz and 3840x2160 at 30 Hz the memory clock
+    drops to 204 MHz when idle.
+  - First login: for about 3 minutes after the first login, Ubuntu Software
+    (gnome-software) refreshes package information in the background (PackageKit uses
+    noticeable CPU), then goes idle.
+  - Software Updater: after the first daily refresh of the package lists, Ubuntu's
+    Software Updater (update-manager) may open by itself at the next login and use
+    noticeable CPU for a few minutes. This is Ubuntu's own update-notifier behaviour.
+  - Package upgrades: while an upgrade replaces Ubuntu's openssh-server package, new SSH
+    connections can be refused for several minutes (about 9 minutes were seen during a
+    347-package upgrade); open SSH sessions stay connected. This is Ubuntu's own package
+    behaviour.
+  - Wired Ethernet (open issue): the on-board RTL8168h Ethernet stopped receiving once
+    during a large download (link up, no packets received), and only a link reset brought
+    it back. The kernel carries an upstream receive-overflow fix, and the service
+    jnr-rtl8168-rxwatch@eth0 watches for this state: when receiving stays stuck for about
+    30 seconds and the network is unreachable, it resets the link and asks NetworkManager
+    to reconnect, at most 3 times per hour, and logs each event to the journal
+    (journalctl -u jnr-rtl8168-rxwatch@eth0). It never reboots the system. To only log
+    without resetting, create /etc/nano-reborn/rtl8168-rxwatch.monitor-only.
+
+Documents
+"man nano-reborn" lists the manual pages of the Jetson programs. The README icon on the desktop opens
+/usr/share/doc/nano-reborn/L4T-README, with texts about the desktop tools, USB, Wi-Fi, remote desktop and where to
+find more. NVIDIA's original README files and the CUDA 10.2 documentation are not in the image;
+README-documents.txt there tells how to get them.
+
+Mail
+Thunderbird is not preinstalled. "Mail (Thunderbird)" in the app list and the dock installs it
+from the Mozilla Team PPA when you first open it.
+
+License texts
+The project's license notice is /usr/share/doc/nano-reborn/licenses/Nano-Reborn-notice.txt;
+every license text of the image is under /usr/share/doc/nano-reborn/licenses, listed in
+/usr/share/doc/nano-reborn/THIRD-PARTY.txt. The Jetson Linux license of the NVIDIA driver
+libraries is in /opt/nvidia-gfx-r36/LICENSE and /opt/nvidia-gfx-r32/LICENSE.
+NVIDIA's GPU software comes with NVIDIA's license texts when nano-reborn-sdk installs it;
+the installer shows each one before it installs that part.
+Source code of the GPL and LGPL parts: /usr/share/doc/nano-reborn/SOURCE.

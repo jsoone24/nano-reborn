@@ -1,0 +1,57 @@
+usb: xhci-tegra: optional state restore (CRS) after s2idle instead of the 0110 reset
+
+With the 0110 reset the USB core reset-resumes every device (port reset,
+descriptor check, hub power-on delays), which makes the resume slow.
+
+0110 is meant for deep SC7. Runtime ELPG exit reloads the firmware too and
+restores the saved state (CRS) without a reset.
+
+New parameter xhci_tegra.s2idle_crs (bool, 0644, default N, read at each
+resume): when Y and the system is resuming from suspend-to-idle
+(pm_suspend_target_state == PM_SUSPEND_TO_IDLE), keep power_lost false so
+xhci_resume() restores the state as after runtime ELPG. Deep SC7 keeps
+the reset. xhci_resume() still reinitialises the controller when the
+restore fails (SRE/HCE). A dev_info line names the path. Default N leaves
+the 0110 behaviour unchanged.
+
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -79,6 +79,21 @@ static bool sc7_pmc_wake = true;
+ module_param(sc7_pmc_wake, bool, 0644);
+ MODULE_PARM_DESC(sc7_pmc_wake, "Arm the PMC USB wake events at system suspend (default: Y)");
+ 
++/*
++ * BSP 0149. s2idle also power-gates the XUSB partitions (enter_elpg), so the
++ * falcon firmware is reloaded on every s2idle resume and the 0110 sc7_reset
++ * path resets the xHCI: the USB core then reset-resumes every device (port
++ * reset, descriptor check, hub power-on delays) and a device that does not come
++ * back in time is disconnected. Runtime ELPG exit reloads the firmware too and
++ * restores the saved state (CRS) instead. The reset of 0110 is for deep SC7.
++ * s2idle_crs=Y restores the state after an s2idle resume as runtime ELPG
++ * does; deep SC7 keeps the reset. xhci_resume() still falls back to a reset
++ * when the restore fails (SRE/HCE). Read at each resume; default N keeps 0110.
++ */
++static bool s2idle_crs;
++module_param(s2idle_crs, bool, 0644);
++MODULE_PARM_DESC(s2idle_crs, "After s2idle, restore the xHCI state (CRS) as runtime ELPG does instead of resetting it (default: N)");
++
+ #define TEGRA_XHCI_SS_HIGH_SPEED 120000000
+ #define TEGRA_XHCI_SS_LOW_SPEED   12000000
+ 
+@@ -2454,8 +2469,15 @@ static int tegra_xusb_exit_elpg(struct tegra_xusb *tegra, bool is_auto_resume)
+ 	/* Same test as tegra_xusb_load_firmware_rom(): no ILOAD base = reload. */
+ 	if (tegra->soc->firmware)
+ 		fw_lost = csb_readl(tegra, XUSB_CSB_MP_ILOAD_BASE_LO) == 0;
+-	if (!is_auto_resume && tegra->suspended)
++	if (!is_auto_resume && tegra->suspended) {
+ 		power_lost = fw_lost && sc7_reset;
++		/* BSP 0149: s2idle keeps CRS when asked; deep SC7 resets */
++		if (power_lost && s2idle_crs &&
++		    pm_suspend_target_state == PM_SUSPEND_TO_IDLE) {
++			power_lost = false;
++			dev_info(dev, "system resume: s2idle_crs, firmware reloaded, keeping the xHCI state\n");
++		}
++	}
+ 
+ 	tegra_xusb_restore_context(tegra, power_lost && sc7_skip_aru);
+ 

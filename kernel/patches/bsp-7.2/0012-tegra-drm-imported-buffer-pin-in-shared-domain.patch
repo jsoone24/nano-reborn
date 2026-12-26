@@ -1,0 +1,36 @@
+--- a/drivers/gpu/drm/tegra/gem.c
++++ b/drivers/gpu/drm/tegra/gem.c
+@@ -74,6 +74,24 @@
+ 	map->dev = dev;
+ 
+ 	/*
++	 * An imported buffer already mapped into the shared tegra-drm domain
++	 * (tegra_bo_import) is addressed by that IOVA from a client in the
++	 * domain. Re-attaching it for such a device asks the exporter for a
++	 * DMA-API mapping in an unmanaged domain, which exporters such as
++	 * nvmap cannot provide (-EOPNOTSUPP).
++	 */
++	if (obj->dma_buf && obj->mm) {
++		struct tegra_drm *tegra = gem->dev->dev_private;
++
++		if (tegra->domain && iommu_get_domain_for_dev(dev) == tegra->domain) {
++			map->phys = obj->iova;
++			map->chunks = 1;
++			map->size = gem->size;
++			return map;
++		}
++	}
++
++	/*
+ 	 * Imported buffers need special treatment to satisfy the semantics of DMA-BUF.
+ 	 */
+ 	if (obj->dma_buf) {
+@@ -164,7 +182,7 @@
+ 		dma_buf_unmap_attachment_unlocked(map->attach, map->sgt,
+ 						  map->direction);
+ 		dma_buf_detach(map->attach->dmabuf, map->attach);
+-	} else {
++	} else if (map->sgt) {
+ 		dma_unmap_sgtable(map->dev, map->sgt, map->direction, 0);
+ 		sg_free_table(map->sgt);
+ 		kfree(map->sgt);

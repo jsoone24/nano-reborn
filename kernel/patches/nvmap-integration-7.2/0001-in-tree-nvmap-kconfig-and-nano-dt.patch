@@ -1,0 +1,66 @@
+--- a/arch/arm64/boot/dts/nvidia/Makefile
++++ b/arch/arm64/boot/dts/nvidia/Makefile
+@@ -3,6 +3,7 @@
+ # Enables support for device-tree overlays
+ DTC_FLAGS_tegra210-p2371-2180 := -@
+ DTC_FLAGS_tegra210-p3450-0000 := -@
++DTC_FLAGS_tegra210-p3450-0000-nvmap := -@
+ DTC_FLAGS_tegra210-p3541-0000 := -@
+ DTC_FLAGS_tegra186-p2771-0000 := -@
+ DTC_FLAGS_tegra186-p3509-0000+p3636-0001 := -@
+@@ -21,6 +22,7 @@
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2371-2180.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2571.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000.dtb
++dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvmap.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3541-0000.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-smaug.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2894-0050-a08.dtb
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvmap.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvmap.dts
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Jetson Nano (p3450) with the R32 nvmap carveouts node for the modern
++ * kernel. Mirrors L4T tegra210-soc-base.dtsi: IRAM fixed carveout and the
++ * HC stream ID. The protected VPR carveout is deliberately absent until a
++ * qualified VPR supplier exists (Full/Modern gate, not dropped).
++ */
++#include "tegra210-p3450-0000.dts"
++
++/ {
++	reserved-memory {
++		iram: iram-carveout@40001000 {
++			compatible = "nvidia,iram-carveout";
++			reg = <0x0 0x40001000 0x0 0x3f000>;
++			no-map;
++		};
++	};
++
++	tegra-carveouts {
++		compatible = "nvidia,carveouts";
++		iommus = <&mc TEGRA_SWGROUP_HC>;
++		memory-region = <&iram>;
++		status = "okay";
++	};
++};
+--- a/drivers/video/Kconfig
++++ b/drivers/video/Kconfig
+@@ -39,6 +39,7 @@
+ 
+ source "drivers/gpu/Kconfig"
+ source "drivers/gpu/host1x/Kconfig"
++source "drivers/video/tegra/nvmap/Kconfig"
+ source "drivers/gpu/ipu-v3/Kconfig"
+ source "drivers/gpu/nova-core/Kconfig"
+ 
+--- a/drivers/video/Makefile
++++ b/drivers/video/Makefile
+@@ -16,6 +16,7 @@
+ obj-y				  += backlight/
+ 
+ obj-y				  += fbdev/
++obj-$(CONFIG_TEGRA_NVMAP)	  += tegra/nvmap/
+ 
+ obj-$(CONFIG_VIDEOMODE_HELPERS) += display_timing.o videomode.o
+ ifeq ($(CONFIG_OF),y)

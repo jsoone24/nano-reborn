@@ -1,0 +1,132 @@
+drm/tegra, media: tegra-video: release defaults for VIC end-of-job serialization, the VIC fast timeout and the sensor wedge repair
+
+BSP 0191. Defaults only; every parameter keeps its range, mode and runtime
+setter.
+
+- tegra_drm.nvhost_vic_tail_wait 0 -> 5: R32 ends every VIC job this way (BSP
+  0169), and bit 2 gives DRM jobs on the same engine the same order (BSP
+  0180). Mode 1 alone leaves DRM jobs without it.
+- tegra_drm.vic_fast_timeout_ms 0 -> 300: a stalled VIC is recovered before
+  the 10 s job timeout.
+- tegra_video.argus_wedge_repair 0 -> 1: with 0 a wedged sensor stays off.
+
+Unchanged: vic_fast_owed 0, vic_fast_timeout_drm N, host1x camera_ctx_cleanup
+0, CONFIG_BOOTPARAM_HUNG_TASK_PANIC=0. Modules only (tegra-drm, tegra-video).
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -378,18 +378,18 @@ MODULE_PARM_DESC(nvhost_submit_ring,
+  * its own syncpoint, so a second client's VIC job can follow a running one
+  * into the engine. For shim submits to
+  * nvhost-vic:
+- * 0: upstream (default); 1: R32 - end wait and work-done increment (the
+- * fence is the work-done value, as R32); 2: end wait only (fence values as
+- * upstream). Writable at runtime, read once per submit; a submit keeps the
+- * mode it was built with.
+- * BSP 0180: bit 2 (value 4, with any mode: 4, 5, 6): DRM UAPI v2 VIC jobs
+- * (vic.c job_timeout_hooks) also end with the wait, as mode 2 (end wait
+- * only; their fence values stay as upstream). Bits 1:0 are the nvhost mode.
++ * 0: upstream; 1: R32 - end wait and work-done increment (the fence is the
++ * work-done value, as R32); 2: end wait only (fence values as upstream).
++ * Writable at runtime, read once per submit; a submit keeps the mode it was
++ * built with. BSP 0180: bit 2 (value 4, with any mode: 4, 5, 6): DRM UAPI v2
++ * VIC jobs (vic.c job_timeout_hooks) also end with the wait, as mode 2 (end
++ * wait only; their fence values stay as upstream). Bits 1:0 are the nvhost
++ * mode. BSP 0191: default 5 (R32 mode for nvhost-vic, end wait for DRM v2).
+  */
+ #define NVHOST_VIC_TAIL_WAIT_MODE	0x3
+ #define NVHOST_VIC_TAIL_WAIT_DRM	0x4
+ 
+-static unsigned int nvhost_vic_tail_wait;
++static unsigned int nvhost_vic_tail_wait = NVHOST_VIC_TAIL_WAIT_DRM | 1;	/* BSP 0191 */
+ 
+ static int nvhost_vic_tail_wait_set(const char *val, const struct kernel_param *kp)
+ {
+@@ -416,7 +416,7 @@ static const struct kernel_param_ops nvhost_vic_tail_wait_ops = {
+ };
+ module_param_cb(nvhost_vic_tail_wait, &nvhost_vic_tail_wait_ops, &nvhost_vic_tail_wait, 0644);
+ MODULE_PARM_DESC(nvhost_vic_tail_wait,
+-		 "nvhost-vic end-of-job serialization: 0 upstream (default), 1 R32 end wait + work-done increment, 2 end wait only (BSP 0169); +4 also DRM UAPI v2 VIC jobs, end wait only (BSP 0180)");
++		 "nvhost-vic end-of-job serialization: 0 upstream, 1 R32 end wait + work-done increment, 2 end wait only (BSP 0169); +4 also DRM UAPI v2 VIC jobs, end wait only (BSP 0180); default 5 (BSP 0191)");
+ 
+ struct nvhost_submit_rec {
+ 	u64 t_ns;			/* CLOCK_BOOTTIME after host1x_job_submit() */
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -138,23 +138,22 @@ MODULE_PARM_DESC(vic_timeout_reset_delay_ms,
+ 		 "Delay before the VIC timeout engine reset, 0..1000 ms (BSP 0170, default 0)");
+ 
+ /*
+- * BSP 0174: tegra_drm.vic_fast_timeout_ms (default 0: off, every VIC job
+- * keeps its own timeout, 10000 ms on all paths here). Not 0, and only with
+- * vic_single_channel in effect: a VIC job with the engine reset (nvhost-vic
+- * jobs; DRM UAPI v2 jobs only with vic_fast_timeout_drm) whose timeout is
+- * longer first has its channel checked after this many ms; host1x
+- * recovers it then only when the channel is
+- * blocked on a VIC method and nothing moves across a 40 ms confirm window
+- * (host1x cdma_hw.c cdma_timeout_fast_check()); a host1x wait (e.g. VIC
+- * waiting for an ISP/VI frame) keeps the full timeout. The check lets a
+- * blocked VIC recover long before its 10 s job timeout.
+- * Clamped to 100..2000; read at submit. Needs vic_timeout_reset_delay_ms=0
+- * and a quiet console (loglevel 4, or host1x.timeout_dump=0 and
+- * vic_timeout_diag=0) for the recovery to fit.
++ * BSP 0174: tegra_drm.vic_fast_timeout_ms (0: off, every VIC job keeps its own
++ * timeout, 10000 ms on all paths here; BSP 0191: default 300). Not 0, and only
++ * with vic_single_channel in effect: a VIC job with the engine reset
++ * (nvhost-vic jobs; DRM UAPI v2 jobs only with vic_fast_timeout_drm) whose
++ * timeout is longer first has its channel checked after this many ms; host1x
++ * recovers it then only when the channel is blocked on a VIC method and nothing
++ * moves across a 40 ms confirm window (host1x cdma_hw.c
++ * cdma_timeout_fast_check()); a host1x wait (e.g. VIC waiting for an ISP/VI
++ * frame) keeps the full timeout. The check lets a blocked VIC recover long
++ * before its 10 s job timeout. Clamped to 100..2000; read at
++ * submit. Needs vic_timeout_reset_delay_ms=0 and a quiet console (loglevel 4,
++ * or host1x.timeout_dump=0 and vic_timeout_diag=0) for the recovery to fit.
+  */
+ #define VIC_FAST_TIMEOUT_MIN_MS		100
+ #define VIC_FAST_TIMEOUT_MAX_MS		2000
+-static unsigned int vic_fast_timeout_ms;
++static unsigned int vic_fast_timeout_ms = 300;	/* BSP 0191 */
+ 
+ static int vic_fast_timeout_set(const char *val, const struct kernel_param *kp)
+ {
+@@ -180,7 +179,7 @@ static const struct kernel_param_ops vic_fast_timeout_ops = {
+ };
+ module_param_cb(vic_fast_timeout_ms, &vic_fast_timeout_ops, &vic_fast_timeout_ms, 0644);
+ MODULE_PARM_DESC(vic_fast_timeout_ms,
+-		 "VIC jobs: check for an engine method stall after this many ms, 0 (default, off) or 100..2000 (BSP 0174)");
++		 "VIC jobs: check for an engine method stall after this many ms, 0 off or 100..2000 (BSP 0174); default 300 (BSP 0191)");
+ 
+ /*
+  * BSP 0174: DRM UAPI v2 jobs (the R36 island:src stream) only with this
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -103,8 +103,8 @@ MODULE_PARM_DESC(argus_rename_exposure,
+  * argus_sensor_wedged[port] (0444): stream-offs after which the sensor on
+  * that CSI port was still streaming; argus_sensor_already[port] (0444):
+  * stream-ons that found it so. Counted and logged (KERN_ERR) always.
+- * argus_wedge_repair (0644): 0 (default) detect and log only; 1 also
+- * forget the stale stream state (v4l2_subdev_clear_enabled_streams_locked())
++ * argus_wedge_repair (0644): 0 detect and log only; 1 (BSP 0191: default)
++ * also forget the stale stream state (v4l2_subdev_clear_enabled_streams_locked())
+  * after the stream-off, and at a stream-on clear once and retry once. The
+  * sensor's runtime PM is never touched here: its .disable_streams() has
+  * already dropped its reference, an extra put would underflow and
+@@ -125,7 +125,7 @@ MODULE_PARM_DESC(argus_rename_exposure,
+  */
+ #define TEGRA_ARGUS_PORTS	6
+ 
+-static unsigned int argus_wedge_repair;
++static unsigned int argus_wedge_repair = 1;	/* BSP 0191 */
+ 
+ static int argus_wedge_repair_set(const char *val, const struct kernel_param *kp)
+ {
+@@ -138,7 +138,7 @@ static const struct kernel_param_ops argus_wedge_repair_ops = {
+ };
+ module_param_cb(argus_wedge_repair, &argus_wedge_repair_ops, &argus_wedge_repair, 0644);
+ MODULE_PARM_DESC(argus_wedge_repair,
+-		 "Sensor left streaming by a failed stream-off: 0 detect and log (default), 1 also clear the stale stream state and retry a stream-on once (BSP 0177)");
++		 "Sensor left streaming by a failed stream-off: 0 detect and log, 1 also clear the stale stream state and retry a stream-on once (BSP 0177); default 1 (BSP 0191)");
+ 
+ static unsigned int argus_sensor_wedged[TEGRA_ARGUS_PORTS];
+ module_param_array(argus_sensor_wedged, uint, NULL, 0444);

@@ -1,0 +1,58 @@
+iommu/iova: optional cap on size-aligned IOVA alignment (iova.align_cap_order)
+
+iommu-dma allocates every IOVA range aligned to its size rounded up to a power
+of two, without limit. With the T210 SMMU's 32-bit aperture this fragments the
+GPU's IOVA space as soon as buffers reach hundreds of MiB (a 1.5 GiB buffer
+needs a 2 GiB-aligned slot; two 1.1 GiB buffers cannot coexist). Stock L4T
+aligned T210 GPU IOVAs to 128 KiB (tegra210-soc-base.dtsi gpu_as
+alignment = <0x20000>), which is what GMMU big pages need.
+
+iova.align_cap_order=N (boot parameter; 0 = default = upstream behaviour)
+caps the alignment at 2^N granules. N=5 with 4 KiB granules gives 128 KiB:
+buffers >= 128 KiB stay big-page aligned, smaller ones keep their power-of-two
+alignment (nvgpu 0059 refuses or demotes big pages for those). Affects every
+iova_domain (GPU DMA domain, host1x and tegra-drm carveout allocators), none of
+which need more than page alignment for correctness.
+
+--- a/drivers/iommu/iova.c
++++ b/drivers/iommu/iova.c
+@@ -161,6 +161,30 @@ iova_insert_rbtree(struct rb_root *root, struct iova *iova,
+ 	rb_insert_color(&iova->node, root);
+ }
+ 
++/*
++ * Optional cap on the alignment of size-aligned allocations, in granule orders
++ * (iova.align_cap_order=5 gives at most 128 KiB with 4 KiB granules). 0
++ * (default) keeps the upstream rule: align to the size rounded up to a power of
++ * two. Uncapped, a 32-bit aperture fits only a few buffers above 512 MiB (a 1.5
++ * GiB buffer needs a 2 GiB-aligned slot); stock L4T aligned T210 GPU IOVAs to
++ * 128 KiB, enough for GMMU big pages. Sizes below the rcache limit (32
++ * granules) are unaffected for caps >= 5, so cached ranges keep their
++ * alignment. Boot time only.
++ */
++static unsigned int iova_align_cap_order;
++module_param_named(align_cap_order, iova_align_cap_order, uint, 0444);
++MODULE_PARM_DESC(align_cap_order, "Cap size-aligned IOVA alignment at 2^N granules (0 = no cap, upstream)");
++
++static unsigned int iova_align_shift(unsigned long size)
++{
++	unsigned int shift = fls_long(size - 1);
++
++	if (iova_align_cap_order && shift > iova_align_cap_order)
++		shift = iova_align_cap_order;
++
++	return shift;
++}
++
+ static int __alloc_and_insert_iova_range(struct iova_domain *iovad,
+ 		unsigned long size, unsigned long limit_pfn,
+ 			struct iova *new, bool size_aligned)
+@@ -173,7 +197,7 @@ static int __alloc_and_insert_iova_range(struct iova_domain *iovad,
+ 	unsigned long high_pfn = limit_pfn, low_pfn = iovad->start_pfn;
+ 
+ 	if (size_aligned)
+-		align_mask <<= fls_long(size - 1);
++		align_mask <<= iova_align_shift(size);
+ 
+ 	/* Walk the tree backwards */
+ 	spin_lock_irqsave(&iovad->iova_rbtree_lock, flags);

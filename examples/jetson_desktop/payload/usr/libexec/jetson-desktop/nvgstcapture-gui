@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: desktop launcher for nvgstcapture-1.0.
+#  - CSI camera (IMX219-class sensor on the Argus boot entry): nvgstcapture-1.0 --camsrc=1.  /usr/bin/nvgstcapture-1.0
+#    runs it in the SDK kit's R32.7.6 Argus island (jnr-argus-run), which talks to nvargus-daemon.
+#  - USB (UVC) camera: nvgstcapture-1.0 --camsrc=0 on that node.
+#  - Otherwise, or when the Argus stack/daemon is missing, a notice says why instead of failing silently.
+#  nvgstcapture-gui --probe   print the detection result (one line, used by jd-batch.sh) and exit
+set -u
+SYSFS=/sys
+ARUN=/opt/nano-reborn/sdk-kit/argus-r32/libexec/jnr-argus-run
+# What counts as a camera.  /dev/video* alone does not: on 7.2.8 the plain DTB's Tegra VI exposes video0..5
+# ("54080000.vi-output-N", tegra-video) with no sensor behind them.
+#  1. CSI sensor, Argus DTB: no v4l-subdev nodes; the VI node is named "vi-output, <sensor>
+#     <i2c-dev>" (e.g. "vi-output, imx219 7-0010") and that I2C device has a bound driver.  An unbound sensor node
+#     (the empty CAM1 slot 8-0010 shows name imx219 without a driver) never gets a vi-output node and is not counted.
+#  2. CSI sensor as a V4L2 sub-device on an I2C bus (media-controller kernels).
+#  3. A uvcvideo node.
+csi="" uvc=""
+for v in "$SYSFS"/class/video4linux/video*; do
+  [ -e "$v" ] || continue
+  n=$(cat "$v/name" 2>/dev/null) || continue
+  case "$n" in
+    "vi-output, "*" "*)
+      s=${n#vi-output, }; sensor=${s%% *}; dev=${s##* }
+      case "$dev" in *[!0-9a-f-]* | "" | -*) continue ;; esac
+      [ -n "$sensor" ] && [ -e "$SYSFS/bus/i2c/devices/$dev/driver" ] && [ -z "$csi" ] && csi="$sensor $dev" ;;
+  esac
+done
+if [ -z "$csi" ]; then
+  for s in "$SYSFS"/class/video4linux/v4l-subdev*; do
+    [ -e "$s" ] || continue
+    case "$(readlink -f "$s/device")" in
+      */i2c-*) csi="$(cat "$s/name" 2>/dev/null || echo sensor)"; break ;;
+    esac
+  done
+fi
+for v in "$SYSFS"/class/video4linux/video*; do
+  [ -e "$v" ] || continue
+  if [ "$(basename "$(readlink -f "$v/device/driver" 2>/dev/null)")" = uvcvideo ]; then uvc=${v##*video}; break; fi
+done
+argus=absent
+if [ -x "$ARUN" ]; then
+  if systemctl is-active --quiet nvargus-daemon 2>/dev/null; then argus=active; else argus=inactive; fi
+fi
+if [ "${1:-}" = --probe ]; then
+  echo "csi=$(echo "${csi:-none}" | tr ' ' '@') uvc=${uvc:-none} argus=$argus"
+  exit 0
+fi
+notice() { zenity --warning --title="NVIDIA Camera" --width=460 --text="$1" 2>/dev/null; exit 1; }
+if [ -n "$csi" ]; then
+  if [ "$argus" = active ]; then
+    exec gnome-terminal --title="nvgstcapture-1.0" -- /usr/bin/nvgstcapture-1.0 --camsrc=1
+  fi
+  if [ -z "$uvc" ]; then
+    if [ "$argus" = absent ]; then
+      notice "CSI camera found ($csi), but the Argus camera stack is not installed.\n\nnvgstcapture-1.0 --camsrc=1 needs the Nano Reborn SDK kit (Argus R32.7.6, /opt/nano-reborn/sdk-kit/argus-r32)."
+    fi
+    notice "CSI camera found ($csi), but the Argus camera service nvargus-daemon is not running.\n\nIt starts at boot on the Argus boot entry.  Start it now with:\n    sudo systemctl start nvargus-daemon\nand check it with: systemctl status nvargus-daemon"
+  fi
+fi
+if [ -n "$uvc" ]; then
+  exec gnome-terminal --title="nvgstcapture-1.0" -- /usr/bin/nvgstcapture-1.0 --camsrc=0 --cap-dev-node="$uvc"
+fi
+notice "No camera found.\n\nnvgstcapture-1.0 needs a CSI camera supported by the Jetson Nano (for example IMX219 /\nRaspberry Pi Camera v2) on the Argus boot entry, or a USB camera."

@@ -1,0 +1,11 @@
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -4,6 +4,8 @@
+ ccflags-y += -I$(srctree.nvgpu)/drivers/gpu/nvgpu
+ ccflags-y += -I$(srctree.nvgpu)/include
+ ccflags-y += -I$(srctree.nvgpu)/include/uapi
++# Downstream platform declarations; implementations still require a real port.
++ccflags-y += -I$(srctree.nvidia)/include
+ ccflags-y += -I$(srctree.nvgpu-next)/drivers/gpu/nvgpu
+ 
+ ccflags-y += -I$(srctree)/drivers/devfreq

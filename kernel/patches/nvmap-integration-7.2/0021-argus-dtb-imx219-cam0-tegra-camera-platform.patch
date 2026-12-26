@@ -1,0 +1,317 @@
+arm64: dts: tegra210-p3450: Argus DTB for the IMX219 on CAM0
+
+Alternative DTB tegra210-p3450-0000-nvgpu-argus.dtb on top of DT 0020
+(IMX219 / RPi Camera v2 on CAM0) with what L4T R32 has for its camera stack
+in the device tree, modelled on tegra210-porg-camera-rbpcv2-dual-
+imx219.dtsi and tegra210-soc-base.dtsi:
+
+- /tegra-camera-platform with module0 (badge porg_front_RBPCV2, devname
+  "imx219 7-0010", proc-device-tree of the upstream camera@10 node) and the
+  lens node; its presence enables tegra-video Argus support (BSP 0087).
+- R32 sensor mode nodes mode0..3 and module strings on the upstream imx219
+  node. The modes follow the upstream imx219 list (3280x2464 15 fps, 1920x1080
+  30 fps, 1640x1232 and 640x480 60 fps with the binned pixel rate), not the
+  R32 nv_imx219 list, with the stock gain, exposure and minimum frame rate
+  limits.
+- I2C aliases i2c0..i2c4 keeping the 7.2.8 numbering and i2c7 =
+  /cam_i2cmux/i2c@0, so the sensor subdev is "imx219 7-0010".
+- ISP A and B enabled (BSP 0086) with the R32 partitions: pd_venc gets the R32
+  venc clocks/resets (ISPA, VI, CSI, VI I2C, CIL; MC ISP2/VI), and a VE2
+  powergate (ISPB, MC ISP2B) is added for ISPB.
+
+The default DTBs are not changed.
+
+--- a/arch/arm64/boot/dts/nvidia/Makefile
++++ b/arch/arm64/boot/dts/nvidia/Makefile
+@@ -5,6 +5,7 @@ DTC_FLAGS_tegra210-p2371-2180 := -@
+ DTC_FLAGS_tegra210-p3450-0000 := -@
+ DTC_FLAGS_tegra210-p3450-0000-nvmap := -@
+ DTC_FLAGS_tegra210-p3450-0000-nvgpu := -@
++DTC_FLAGS_tegra210-p3450-0000-nvgpu-argus := -@
+ DTC_FLAGS_tegra210-p3541-0000 := -@
+ DTC_FLAGS_tegra186-p2771-0000 := -@
+ DTC_FLAGS_tegra186-p3509-0000+p3636-0001 := -@
+@@ -25,6 +26,7 @@ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2571.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvmap.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvgpu.dtb
++dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3450-0000-nvgpu-argus.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p3541-0000.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-smaug.dtb
+ dtb-$(CONFIG_ARCH_TEGRA_210_SOC) += tegra210-p2894-0050-a08.dtb
+--- /dev/null
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
+@@ -0,0 +1,273 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Jetson Nano (p3450) Argus DTB: tegra210-p3450-0000-nvgpu.dts with the
++ * RPi Camera v2 (IMX219) on CAM0 (nvmap-integration DT 0020) plus what
++ * L4T R32 has for its camera stack (nvargus-daemon) in the device
++ * tree, modelled on tegra210-porg-camera-rbpcv2-dual-imx219.dtsi and
++ * tegra210-soc-base.dtsi (nvmap-integration DT 0021):
++ * - /tegra-camera-platform with module0 (badge porg_front_RBPCV2): its presence
++ *   also enables tegra-video's Argus support (BSP 0087, tegra_video.argus=-1).
++ * - the R32 sensor mode nodes (mode0..3) and module strings on the upstream
++ *   imx219 node; the modes follow the upstream imx219 mode list (3280x2464,
++ *   1920x1080, 1640x1232, 640x480) instead of the R32 nv_imx219 list
++ *   (3264x2464, 3264x1848, 1920x1080, 1640x1232, 1280x720), with the stock
++ *   gain/exposure limits.
++ * - the lens node (lens_imx219@RBPCV2).
++ * - I2C aliases that keep the 7.2.8 bus numbers and number the CAM0 mux channel
++ *   7, so the sensor subdev is "imx219 7-0010" as the stock devname expects.
++ * - both ISP units (BSP 0086 /dev/nvhost-isp, /dev/nvhost-isp.1) with the R32
++ *   partitions: ISPA in VENC (R32 pd_venc clocks/resets), ISPB in VE2.
++ *   Alternative DTB; the default DTB and the raw /dev/video0 path are not
++ *   changed.
++ */
++#include "tegra210-p3450-0000-nvgpu.dts"
++
++/ {
++	aliases {
++		i2c0 = "/i2c@7000c500";
++		i2c1 = "/i2c@7000d000";
++		i2c2 = "/host1x@50000000/i2c@546c0000";
++		i2c3 = "/i2c@7000c700";
++		i2c4 = "/host1x@50000000/dpaux@545c0000/i2c-bus";
++		i2c7 = "/cam_i2cmux/i2c@0";
++	};
++
++	lens_imx219@RBPCV2 {
++		min_focus_distance = "0.0";
++		hyper_focal = "0.0";
++		focal_length = "3.04";
++		f_number = "2.0";
++		aperture = "0.0";
++	};
++
++	tegra-camera-platform {
++		compatible = "nvidia, tegra-camera-platform";
++		num_csi_lanes = <2>;
++		max_lane_speed = <1500000>;
++		min_bits_per_pixel = <10>;
++		vi_peak_byte_per_pixel = <2>;
++		vi_bw_margin_pct = <25>;
++		max_pixel_rate = <240000>;
++		isp_peak_byte_per_pixel = <5>;
++		isp_bw_margin_pct = <25>;
++
++		modules {
++			module0 {
++				badge = "porg_front_RBPCV2";
++				position = "front";
++				orientation = "1";
++				drivernode0 {
++					pcl_id = "v4l2_sensor";
++					devname = "imx219 7-0010";
++					proc-device-tree = "/proc/device-tree/cam_i2cmux/i2c@0/camera@10";
++				};
++				drivernode1 {
++					pcl_id = "v4l2_lens";
++					proc-device-tree = "/proc/device-tree/lens_imx219@RBPCV2/";
++				};
++			};
++		};
++	};
++};
++
++&{/cam_i2cmux/i2c@0/camera@10} {
++	devnode = "video0";
++	physical_w = "3.680";
++	physical_h = "2.760";
++	sensor_model = "imx219";
++	use_sensor_mode_id = "true";
++
++	mode0 { /* upstream imx219 3280x2464, up to 15 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_a";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "3280";
++		active_h = "2464";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3448";
++		inherent_gain = "1";
++		mclk_multiplier = "7.60";
++		pix_clk_hz = "182400000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "15000000"; /* 15.0 fps */
++		step_framerate = "1";
++		default_framerate = "15000000"; /* 15.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++
++	mode1 { /* upstream imx219 1920x1080, up to 30 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_a";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "1920";
++		active_h = "1080";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3448";
++		inherent_gain = "1";
++		mclk_multiplier = "7.60";
++		pix_clk_hz = "182400000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "30000000"; /* 30.0 fps */
++		step_framerate = "1";
++		default_framerate = "30000000"; /* 30.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++
++	mode2 { /* upstream imx219 1640x1232, up to 60 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_a";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "1640";
++		active_h = "1232";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3560";
++		inherent_gain = "1";
++		mclk_multiplier = "15.20";
++		pix_clk_hz = "364800000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "60000000"; /* 60.0 fps */
++		step_framerate = "1";
++		default_framerate = "60000000"; /* 60.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++
++	mode3 { /* upstream imx219 640x480, up to 60 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_a";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "640";
++		active_h = "480";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3560";
++		inherent_gain = "1";
++		mclk_multiplier = "15.20";
++		pix_clk_hz = "364800000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "60000000"; /* 60.0 fps */
++		step_framerate = "1";
++		default_framerate = "60000000"; /* 60.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++};
++
++&tegra_pmc {
++	powergates {
++		pd_ve2: ve2 {
++			clocks = <&tegra_car TEGRA210_CLK_ISPB>;
++			resets = <&mc TEGRA210_MC_RESET_ISP2B>,
++				 <&tegra_car 3>;
++			#power-domain-cells = <0>;
++		};
++	};
++};
++
++&pd_venc {
++	/* R32 tegra210-soc-power-domain.dtsi venc: VI, CSI/CIL, VI I2C and ISPA */
++	clocks = <&tegra_car TEGRA210_CLK_ISPA>,
++		 <&tegra_car TEGRA210_CLK_VI>,
++		 <&tegra_car TEGRA210_CLK_CSI>,
++		 <&tegra_car TEGRA210_CLK_VI_I2C>,
++		 <&tegra_car TEGRA210_CLK_CILAB>,
++		 <&tegra_car TEGRA210_CLK_CILCD>,
++		 <&tegra_car TEGRA210_CLK_CILE>;
++	resets = <&mc TEGRA210_MC_RESET_ISP2>,
++		 <&mc TEGRA210_MC_RESET_VI>,
++		 <&tegra_car 23>,
++		 <&tegra_car 20>,
++		 <&tegra_car 52>,
++		 <&tegra_car 208>;
++};
++
++&{/host1x@50000000/isp@54600000} {
++	power-domains = <&pd_venc>;
++	status = "okay";
++};
++
++&{/host1x@50000000/isp@54680000} {
++	power-domains = <&pd_ve2>;
++	status = "okay";
++};

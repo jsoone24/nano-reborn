@@ -1,0 +1,8 @@
+# Suspend bring-up. CONFIG_SUSPEND,
+# CONFIG_PM_SLEEP and CONFIG_ARM_PSCI_CPUIDLE are already =y.
+# PM_DEBUG adds /sys/power/pm_test (freezer/devices/platform/processors/core)
+# and pm_print_times/pm_debug_messages, so every layer of deep suspend can be
+# exercised without entering firmware SC7. It does not change suspend
+# behaviour unless pm_test is written. PM_SLEEP_DEBUG follows automatically.
+CONFIG_PM_DEBUG=y
+CONFIG_PM_ADVANCED_DEBUG=y

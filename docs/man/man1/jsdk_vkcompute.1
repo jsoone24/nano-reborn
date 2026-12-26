@@ -1,0 +1,13 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JSDK_VKCOMPUTE 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jsdk_vkcompute \- test Vulkan compute on the GPU
+.SH SYNOPSIS
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk_vkcompute
+.SH DESCRIPTION
+The program lets the NVIDIA GPU fill a buffer with a compute shader, copies the buffer, and checks each number. It accepts only the NVIDIA driver and no software driver. It has no options. It prints one line in JSON format, JSDK_VKCOMPUTE=..., and VKCOMPUTE=PASS or VKCOMPUTE=FAIL.
+.SH EXIT STATUS
+0 only when all numbers are right.
+.SH SEE ALSO
+.BR jnr\-vkclear (1)

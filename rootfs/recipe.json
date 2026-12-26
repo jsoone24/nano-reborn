@@ -1,0 +1,10 @@
+{
+  "distribution": "ubuntu",
+  "release": "noble",
+  "architecture": "arm64",
+  "base_archive": "ubuntu-base-24.04.5-base-arm64.tar.gz",
+  "packages": ["systemd-sysv", "openssh-server", "netplan.io", "iproute2", "iputils-ping", "ca-certificates", "curl", "kmod", "udev", "procps", "pciutils", "usbutils", "ethtool", "tzdata", "sudo", "python3", "strace", "gdb", "build-essential", "cmake", "ninja-build", "pkg-config"],
+  "target_userspace": "Ubuntu 24.04 LTS ARM64",
+  "kernel_included": false,
+  "bsp_included": false
+}

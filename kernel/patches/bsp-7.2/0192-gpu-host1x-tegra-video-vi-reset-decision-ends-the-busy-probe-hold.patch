@@ -1,0 +1,182 @@
+gpu: host1x, media: tegra-video: the VI reset decision ends the busy probe's access hold; refusals of a declined probe not in entry 9; CIL in-flight gate
+
+BSP 0192.
+
+- tegra_argus_vi_engine_reset() clears probe_pending under regs_lock at the
+  start of the decision, when the recovery passed
+  HOST1X_TIMEOUT_ENGINE_IF_BUSY (the only case in which it probed). A
+  deferral therefore allows raw VI access again at its return, and a pulse
+  refuses it from in_reset on, as any reset does. The -EBUSY tail between
+  the decision and the host1x end() hook (after
+  host1x_cdma_update_sync_queue()) is gone. end() stays: it is idempotent
+  and lifts the hold only where the recovery reached no engine reset
+  (BSP 0184 paths with no job to reset).
+- Raw accesses refused while a probe is pending are held in
+  va->probe_refused and booked in argus_vi_reset_stats[9] only for a probe
+  that ran (begin() returned NULL). A begin() declined after its 20 ms wait
+  books none there; those refusals stay in [3] as before.
+- The "no new access from here" comment is corrected: new accesses are
+  refused from there; ones already running are waited for, and the probe
+  is declined if they do not end.
+- tegra_argus_cil() counts its bypass CSI CIL enable/disable calls in
+  va->cil_active (atomic, no lock, no new MMIO); begin() declines with "a
+  bypass CSI CIL stream-on or stream-off runs" while one runs. A CIL call
+  that starts after begin()'s check is not held off.
+- cdma_hw.c: comments only.
+
+Unchanged: the stats layout (10 entries), every parameter and default, the
+probe itself, the decision rules, the crumbs.
+
+Modules only (host1x comments, tegra-video).
+
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -392,7 +392,9 @@ static unsigned long cdma_timeout_stop_siblings(struct host1x *host, struct host
+  * engine) to drain within HOST1X_PROBE_SETTLE_US. Both: IF_PROGRESSED.
+  * Before the siblings run, the engine's begin() must agree (it can use the
+  * result, and it keeps its own register access off); its end() is due, on
+- * *@held, after the recovery's engine stage. 0185 breadcrumbs prb1 (before
++ * *@held, after the recovery's engine stage. BSP 0192: the R32 VI lifts that
++ * hold itself at its reset decision; end() is then a no-op, and lifts it
++ * only where the recovery reached no engine reset (BSP 0184). 0185 breadcrumbs prb1 (before
+  * the unstop: busy mask) and prb2 (after the re-stop and the settle: moved
+  * mask | output-FIFO-empty mask << 16) tell a wedge in the probe from one in
+  * the dump or the freeze.
+@@ -929,7 +931,7 @@ take_lock:
+ 	host1x_tstage_enter(cdma, "sync_queue");
+ 
+ 	host1x_cdma_update_sync_queue(cdma, ch->dev);
+-	/* BSP 0189: the engine stage is over (reset, deferred, or no job to reset) */
++	/* BSP 0189: the engine stage is over (reset, deferred, or no job to reset); BSP 0192: idempotent */
+ 	if (probe_held) {
+ 		host1x_timeout_probe_end(probe_held);
+ 		host1x_timeout_probe_put(probe_held);
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -343,7 +343,7 @@ enum { ARGUS_VI_RST_DONE, ARGUS_VI_RST_FAILED, ARGUS_VI_RST_SKIPPED, ARGUS_VI_RE
+ static unsigned int argus_vi_reset_stats[ARGUS_VI_RST_STATS];
+ module_param_array(argus_vi_reset_stats, uint, NULL, 0444);
+ MODULE_PARM_DESC(argus_vi_reset_stats,
+-		 "VI timeout resets done, failed, skipped; raw register accesses refused; resets with an access running (BSP 0187); timeouts left unreset with a stream live; resets with a stream live (method in flight or no-stall not armed); user writes of INCR_SYNCPT_CNTRL (BSP 0188); deferred after an accepted busy probe; raw accesses refused during a probe, also in the refused count (BSP 0189)");
++		 "VI timeout resets done, failed, skipped; raw register accesses refused; resets with an access running (BSP 0187); timeouts left unreset with a stream live; resets with a stream live (method in flight or no-stall not armed); user writes of INCR_SYNCPT_CNTRL (BSP 0188); deferred after an accepted busy probe; raw accesses refused during a probe that ran, also in the refused count (BSP 0189; BSP 0192: not for a declined probe)");
+ 
+ /* bwmgr_bw_to_freq() / bwmgr_freq_to_bw() on T210 (16 bytes per EMC clock). */
+ #define EMC_BYTES_PER_CLK	16
+@@ -371,6 +371,9 @@ struct tegra_vi_argus {
+ 	atomic_t live_bypass;		/* BSP 0188: Argus streams on or starting */
+ 	bool nostall_armed;		/* BSP 0188: 0x100 written since the last VI reset; regs_lock */
+ 	bool probe_pending;		/* BSP 0189: host1x probe begin to end; regs_lock */
++	/* BSP 0192: raw refusals while probe_pending, booked in [9] only for a probe that ran; regs_lock */
++	unsigned int probe_refused;
++	atomic_t cil_active;		/* BSP 0192: bypass CSI CIL enables/disables running */
+ };
+ 
+ /* BSP 0187: the VI timeout reset waits this long for running accesses. */
+@@ -447,7 +450,7 @@ static const char *tegra_argus_vi_access_begin(struct tegra_vi_argus *va, bool r
+ 	} else if (raw) {
+ 		tegra_argus_vi_count(ARGUS_VI_REGS_REFUSED);
+ 		if (!va->in_reset && va->probe_pending)
+-			tegra_argus_vi_count(ARGUS_VI_REGS_PROBE_REFUSED);
++			va->probe_refused++;	/* BSP 0192: [9] once the probe ran */
+ 	}
+ 	mutex_unlock(&va->regs_lock);
+ 	return why;
+@@ -459,6 +462,22 @@ static void tegra_argus_vi_access_end(struct tegra_vi_argus *va)
+ 		wake_up(&va->raw_wq);
+ }
+ 
++/*
++ * BSP 0192: under regs_lock. End the probe's hold on raw VI access. @ran:
++ * the probe went ahead (begin() returned NULL), so the refusals while it was
++ * pending join argus_vi_reset_stats[9]; a declined begin() books none there
++ * (they stay in [3]). Idempotent: the VI reset decision calls it first, the
++ * host1x end() hook again (or alone on the BSP 0184 paths with no reset).
++ */
++static void tegra_argus_vi_probe_clear(struct tegra_vi_argus *va, bool ran)
++{
++	if (va->probe_pending && ran)
++		WRITE_ONCE(argus_vi_reset_stats[ARGUS_VI_REGS_PROBE_REFUSED],
++			   argus_vi_reset_stats[ARGUS_VI_REGS_PROBE_REFUSED] + va->probe_refused);
++	va->probe_refused = 0;
++	va->probe_pending = false;
++}
++
+ /* BSP 0188: the no-stall mode, inside an access (raw_active held). */
+ static void tegra_argus_vi_arm_nostall(struct tegra_vi_argus *va)
+ {
+@@ -669,6 +688,16 @@ static void tegra_argus_vi_engine_reset(void *data, unsigned int flags)
+ 
+ 	mutex_lock(&va->regs_lock);
+ 	rst = va->rst;
++	/*
++	 * BSP 0192: the decision is made here, under this lock, and the probe's
++	 * hold on raw access ends with it on every path: deferred or skipped,
++	 * access is allowed again at once; a pulse, in_reset refuses it from
++	 * here. Only this recovery probed when IF_BUSY is set (the probe runs
++	 * only then; host1x.timeout_serialize keeps one recovery at a time), so
++	 * another recovery's decision does not lift a probe's hold.
++	 */
++	if (flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY)
++		tegra_argus_vi_probe_clear(va, true);
+ 	if (!READ_ONCE(argus_vi_timeout_reset)) {
+ 		tegra_argus_vi_count(ARGUS_VI_RST_SKIPPED);	/* as before BSP 0187, silent */
+ 		mutex_unlock(&va->regs_lock);
+@@ -822,8 +851,20 @@ static const char *tegra_argus_vi_probe_begin(void *data)
+ 	else if (policy == ARGUS_VI_POLICY_IDLE &&
+ 		 !(atomic_read(&va->live_bypass) + atomic_read(&va->vi->raw_streams)))
+ 		why = "no camera stream live";
+-	if (!why)
+-		va->probe_pending = true;	/* no new access from here */
++	else if (atomic_read(&va->cil_active))
++		why = "a bypass CSI CIL stream-on or stream-off runs";	/* BSP 0192 */
++	/*
++	 * BSP 0190/0192: from here tegra_argus_vi_access_begin() refuses a new
++	 * access (raw ones counted); the driver's own CG/no-stall writes are
++	 * skipped. Accesses that already began are not stopped: they are waited
++	 * for below, and the probe is declined if they do not end. A bypass
++	 * CIL call that starts after this check is not held off (this gate adds
++	 * no MMIO; the CSI CIL registers sit in the VI aperture on T210).
++	 */
++	if (!why) {
++		va->probe_pending = true;
++		va->probe_refused = 0;
++	}
+ 	mutex_unlock(&va->regs_lock);
+ 	if (why)
+ 		return why;
+@@ -831,7 +872,7 @@ static const char *tegra_argus_vi_probe_begin(void *data)
+ 	if (!wait_event_timeout(va->raw_wq, !atomic_read(&va->raw_active),
+ 				msecs_to_jiffies(ARGUS_VI_RAW_WAIT_MS))) {
+ 		mutex_lock(&va->regs_lock);
+-		va->probe_pending = false;
++		tegra_argus_vi_probe_clear(va, false);	/* BSP 0192: none in [9] */
+ 		mutex_unlock(&va->regs_lock);
+ 		return "a VI register access still runs";
+ 	}
+@@ -842,8 +883,9 @@ static void tegra_argus_vi_probe_end(void *data)
+ {
+ 	struct tegra_vi_argus *va = data;
+ 
++	/* BSP 0192: a fallback; normally the VI reset decision has cleared it */
+ 	mutex_lock(&va->regs_lock);
+-	va->probe_pending = false;
++	tegra_argus_vi_probe_clear(va, true);
+ 	mutex_unlock(&va->regs_lock);
+ }
+ 
+@@ -1731,9 +1773,15 @@ static void tegra_argus_cil(struct tegra_argus_chan *ac, bool enable)
+ {
+ 	struct tegra_csi_channel *csi_chan = ac->csi_chan;
+ 
++	struct tegra_vi_argus *va = ac->chan ? ac->chan->vi->argus : NULL;
++
+ 	if (enable == ac->cil_on || !csi_chan || !csi_chan->csi->ops->csi_bypass_cil)
+ 		return;
++	if (va)
++		atomic_inc(&va->cil_active);	/* BSP 0192: a VI busy probe declines meanwhile */
+ 	csi_chan->csi->ops->csi_bypass_cil(csi_chan, enable);
++	if (va)
++		atomic_dec(&va->cil_active);
+ 	ac->cil_on = enable;
+ }
+ 

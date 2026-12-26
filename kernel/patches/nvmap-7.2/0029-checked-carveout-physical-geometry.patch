@@ -1,0 +1,76 @@
+--- a/nvmap_carveout.c
++++ b/nvmap_carveout.c
+@@ -18,6 +18,7 @@
+ #include <linux/debugfs.h>
+ 
+ #include "nvmap_priv.h"
++#include "nvmap-carveout-geometry.h"
+ 
+ extern struct nvmap_device *nvmap_dev;
+ 
+@@ -31,6 +32,17 @@
+ {
+ 	int i, err = 0;
+ 	struct nvmap_carveout_node *node;
++	phys_addr_t base;
++	size_t size;
++
++	if (!co)
++		return -EINVAL;
++	/* Preserve an absent carveout as a successful no-op. */
++	if (!co->size)
++		return 0;
++	err = nvmap_carveout_geometry(co->base, co->size, &base, &size);
++	if (err)
++		return err;
+ 
+ 	if (!nvmap_dev->heaps) {
+ 		nvmap_dev->nr_carveouts = 0;
+@@ -64,11 +76,8 @@
+ 
+ 	node = &nvmap_dev->heaps[nvmap_dev->nr_carveouts];
+ 
+-	node->base = round_up(co->base, PAGE_SIZE);
+-	node->size = round_down(co->size -
+-				(node->base - co->base), PAGE_SIZE);
+-	if (!co->size)
+-		goto out;
++	node->base = base;
++	node->size = size;
+ 
+ 	node->carveout = nvmap_heap_create(
+ 			nvmap_dev->dev_user.this_device, co,
+--- /dev/null
++++ b/nvmap-carveout-geometry.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_CARVEOUT_GEOMETRY_H
++#define NVMAP_CARVEOUT_GEOMETRY_H
++#include <linux/errno.h>
++#include <linux/mm.h>
++/* Select only complete pages inside the supplied exclusive-end extent.
++ * Failure leaves both outputs unchanged. This validates arithmetic only;
++ * a real provider must still prove ownership/security of the physical extent. */
++static inline int nvmap_carveout_geometry(phys_addr_t base, size_t bytes,
++                                         phys_addr_t *out_base, size_t *out_bytes)
++{
++    phys_addr_t end, first;
++    size_t length;
++    const phys_addr_t maximum = (phys_addr_t)~0ULL;
++
++    if (!out_base || !out_bytes || !bytes)
++        return -EINVAL;
++    if (bytes > maximum - base || base > maximum - (PAGE_SIZE - 1))
++        return -EOVERFLOW;
++    end = base + bytes;
++    first = ALIGN(base, PAGE_SIZE);
++    if (first >= end)
++        return -EINVAL;
++    length = (end - first) & ~((size_t)PAGE_SIZE - 1);
++    if (!length)
++        return -EINVAL;
++    *out_base = first;
++    *out_bytes = length;
++    return 0;
++}
++#endif

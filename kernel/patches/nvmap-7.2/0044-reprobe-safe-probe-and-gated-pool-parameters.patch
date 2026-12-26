@@ -1,0 +1,106 @@
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -1389,7 +1389,7 @@
+ 	}
+ }
+ 
+-int __init nvmap_probe(struct platform_device *pdev)
++int nvmap_probe(struct platform_device *pdev)
+ {
+ 	struct nvmap_platform_data *plat;
+ 	struct nvmap_device *dev;
+--- a/nvmap_init.c
++++ b/nvmap_init.c
+@@ -550,7 +550,7 @@
+  * Fills in the platform data either from the device tree or with the
+  * legacy path.
+  */
+-int __init nvmap_init(struct platform_device *pdev)
++int nvmap_init(struct platform_device *pdev)
+ {
+ 	int err;
+ 	struct reserved_mem rmem = {0};
+@@ -593,7 +593,7 @@
+ 	return err;
+ }
+ 
+-static struct platform_driver __refdata nvmap_driver = {
++static struct platform_driver nvmap_driver = {
+ 	.probe		= nvmap_probe,
+ 	.remove		= nvmap_remove,
+ 
+--- a/nvmap_pp.c
++++ b/nvmap_pp.c
+@@ -547,6 +547,17 @@
+ 	*available_pages = nvmap_page_pool_count_objects(NULL, &sc);
+ }
+ 
++/*
++ * Parameters can be written before probe publishes the device and after
++ * remove retires it. Act on the pool only while it is published and not
++ * retiring; the stored value still takes effect for later allocations.
++ */
++static bool nvmap_pp_param_device_live(void)
++{
++	lockdep_assert_held(&nvmap_carveout_publication);
++	return nvmap_dev && !nvmap_dev->carveouts_closed;
++}
++
+ #if NVMAP_TEST_PAGE_POOL_SHRINKER
+ static int shrink_pp;
+ static int shrink_set(const char *arg, const struct kernel_param *kp)
+@@ -557,7 +568,8 @@
+ 
+ 	param_set_int(arg, kp);
+ 
+-	if (shrink_pp) {
++	mutex_lock(&nvmap_carveout_publication);
++	if (shrink_pp && nvmap_pp_param_device_live()) {
+ 		total_pages = shrink_pp;
+ 		t1 = cpu_clock(cpu);
+ 		shrink_page_pools(&total_pages, &available_pages);
+@@ -566,6 +578,7 @@
+ 			"total_pages_released=%d, free_pages_available=%d",
+ 			t2-t1, total_pages, available_pages);
+ 	}
++	mutex_unlock(&nvmap_carveout_publication);
+ 	return 0;
+ }
+ 
+@@ -590,8 +603,10 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	if (!enable_pp)
++	mutex_lock(&nvmap_carveout_publication);
++	if (!enable_pp && nvmap_pp_param_device_live())
+ 		nvmap_page_pool_clear();
++	mutex_unlock(&nvmap_carveout_publication);
+ 
+ 	return 0;
+ }
+@@ -612,8 +627,11 @@
+ {
+ 	int ret = param_set_uint(arg, kp);
+ 
+-	if (!ret && (pool_size != nvmap_dev->pool.max))
++	mutex_lock(&nvmap_carveout_publication);
++	if (!ret && nvmap_pp_param_device_live() &&
++	    (pool_size != nvmap_dev->pool.max))
+ 		nvmap_page_pool_resize(&nvmap_dev->pool, pool_size);
++	mutex_unlock(&nvmap_carveout_publication);
+ 
+ 	return ret;
+ }
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -323,7 +323,8 @@
+ 
+ extern struct nvmap_device *nvmap_dev;
+ extern ulong nvmap_init_time;
+-/* Serializes heap array growth against device publication and remove. */
++/* Serializes heap array growth and page-pool parameter writers against
++ * device publication and remove. */
+ extern struct mutex nvmap_carveout_publication;
+ 
+ static inline void nvmap_ref_lock(struct nvmap_client *priv)

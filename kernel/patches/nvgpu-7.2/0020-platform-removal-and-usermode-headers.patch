@@ -1,0 +1,60 @@
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/platform_device.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/of_platform.h>
+@@ -1526,14 +1527,18 @@
+ 	return err;
+ }
+ 
+-static int __exit gk20a_remove(struct platform_device *pdev)
++static void __exit gk20a_remove(struct platform_device *pdev)
+ {
+ 	int err;
+ 	struct device *dev = &pdev->dev;
+ 	struct gk20a *g = get_gk20a(dev);
+ 
+-	if (gk20a_gpu_is_virtual(dev))
+-		return vgpu_remove(pdev);
++	if (gk20a_gpu_is_virtual(dev)) {
++		err = vgpu_remove(pdev);
++		if (err)
++			dev_err(dev, "virtual GPU removal returned %d\n", err);
++		return;
++	}
+ 
+ 	err = nvgpu_remove(dev, &nvgpu_class);
+ 
+@@ -1545,7 +1550,8 @@
+ 
+ 	gk20a_pm_deinit(dev);
+ 
+-	return err;
++	if (err)
++		dev_err(dev, "GPU removal returned %d\n", err);
+ }
+ 
+ static struct platform_driver gk20a_driver = {
+@@ -1567,7 +1573,6 @@
+ };
+ 
+ struct class nvgpu_class = {
+-	.owner = THIS_MODULE,
+ 	.name = CLASS_NAME,
+ };
+ 
+--- a/drivers/gpu/nvgpu/os/linux/module_usermode.c
++++ b/drivers/gpu/nvgpu/os/linux/module_usermode.c
+@@ -19,6 +19,7 @@
+ #include <nvgpu/hw/gv11b/hw_usermode_gv11b.h>
+ 
+ #include "os_linux.h"
++#include "module_usermode.h"
+ 
+ /*
+  * Locks out the driver from accessing GPU registers. This prevents access to

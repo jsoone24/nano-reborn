@@ -1,0 +1,266 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_channel.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_channel.c
+@@ -52,6 +52,26 @@
+ 		(sizeof(struct gk20a_cs_snapshot_fifo) +	\
+ 		sizeof(struct gk20a_cs_snapshot_fifo_entry) * 256)
+ 
++/* CPU pointer consumers cannot use an I/O-memory iosys_map. The unlocked
++ * wrappers acquire the DMA reservation lock and retain the original map for
++ * the matching unmap, even when the consumer uses an offset pointer.
++ */
++static int nvgpu_channel_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
++{
++	int err;
++
++	iosys_map_clear(map);
++	err = dma_buf_vmap_unlocked(dmabuf, map);
++	if (err)
++		return err;
++	if (map->is_iomem || iosys_map_is_null(map)) {
++		dma_buf_vunmap_unlocked(dmabuf, map);
++		iosys_map_clear(map);
++		return -EOPNOTSUPP;
++	}
++	return 0;
++}
++
+ static const char *gr_gk20a_graphics_preempt_mode_name(u32 graphics_preempt_mode)
+ {
+ 	switch (graphics_preempt_mode) {
+@@ -118,8 +138,8 @@
+ 	/* disable existing cyclestats buffer */
+ 	nvgpu_mutex_acquire(&ch->cyclestate.cyclestate_buffer_mutex);
+ 	if (priv->cyclestate_buffer_handler) {
+-		dma_buf_vunmap(priv->cyclestate_buffer_handler,
+-				ch->cyclestate.cyclestate_buffer);
++		dma_buf_vunmap_unlocked(priv->cyclestate_buffer_handler,
++				&priv->cyclestate_map);
+ 		dma_buf_put(priv->cyclestate_buffer_handler);
+ 		priv->cyclestate_buffer_handler = NULL;
+ 		ch->cyclestate.cyclestate_buffer = NULL;
+@@ -131,7 +151,7 @@
+ int gk20a_channel_cycle_stats(struct channel_gk20a *ch, int dmabuf_fd)
+ {
+ 	struct dma_buf *dmabuf;
+-	void *virtual_address;
++	int ret;
+ 	struct nvgpu_channel_linux *priv = ch->os_priv;
+ 
+ 	/* is it allowed to handle calls for current GPU? */
+@@ -144,12 +164,14 @@
+ 		dmabuf = dma_buf_get(dmabuf_fd);
+ 		if (IS_ERR(dmabuf))
+ 			return PTR_ERR(dmabuf);
+-		virtual_address = dma_buf_vmap(dmabuf);
+-		if (!virtual_address)
+-			return -ENOMEM;
++		ret = nvgpu_channel_vmap(dmabuf, &priv->cyclestate_map);
++		if (ret) {
++			dma_buf_put(dmabuf);
++			return ret;
++		}
+ 
+ 		priv->cyclestate_buffer_handler = dmabuf;
+-		ch->cyclestate.cyclestate_buffer = virtual_address;
++		ch->cyclestate.cyclestate_buffer = priv->cyclestate_map.vaddr;
+ 		ch->cyclestate.cyclestate_buffer_size = dmabuf->size;
+ 		return 0;
+ 
+@@ -218,12 +240,10 @@
+ 		goto err_put;
+ 	}
+ 
+-	client->snapshot = (struct gk20a_cs_snapshot_fifo *)
+-					dma_buf_vmap(client_linux->dma_handler);
+-	if (!client->snapshot) {
+-		ret = -ENOMEM;
++	ret = nvgpu_channel_vmap(client_linux->dma_handler, &client_linux->map);
++	if (ret)
+ 		goto err_put;
+-	}
++	client->snapshot = client_linux->map.vaddr;
+ 
+ 	ch->cs_client = client;
+ 
+@@ -264,8 +284,8 @@
+ 
+ 	if (client_linux->dma_handler) {
+ 		if (ch->cs_client->snapshot)
+-			dma_buf_vunmap(client_linux->dma_handler,
+-					ch->cs_client->snapshot);
++			dma_buf_vunmap_unlocked(client_linux->dma_handler,
++					&client_linux->map);
+ 		dma_buf_put(client_linux->dma_handler);
+ 	}
+ 
+@@ -306,7 +326,8 @@
+ 
+ 	nvgpu_mutex_acquire(&priv->error_notifier.mutex);
+ 	if (priv->error_notifier.dmabuf) {
+-		dma_buf_vunmap(priv->error_notifier.dmabuf, priv->error_notifier.vaddr);
++		dma_buf_vunmap_unlocked(priv->error_notifier.dmabuf,
++				&priv->error_notifier.map);
+ 		dma_buf_put(priv->error_notifier.dmabuf);
+ 		priv->error_notifier.dmabuf = NULL;
+ 		priv->error_notifier.notification = NULL;
+@@ -320,6 +341,7 @@
+ {
+ 	struct dma_buf *dmabuf;
+ 	void *va;
++	int ret;
+ 	u64 end = args->offset + sizeof(struct nvgpu_notification);
+ 	struct nvgpu_channel_linux *priv = ch->os_priv;
+ 
+@@ -346,12 +368,13 @@
+ 	nvgpu_speculation_barrier();
+ 
+ 	/* map handle */
+-	va = dma_buf_vmap(dmabuf);
+-	if (!va) {
++	ret = nvgpu_channel_vmap(dmabuf, &priv->error_notifier.map);
++	if (ret) {
+ 		dma_buf_put(dmabuf);
+ 		pr_err("Cannot map notifier handle\n");
+-		return -ENOMEM;
+-	}
++		return ret;
++	}
++	va = priv->error_notifier.map.vaddr;
+ 
+ 	priv->error_notifier.notification = va + args->offset;
+ 	priv->error_notifier.vaddr = va;
+@@ -615,7 +638,7 @@
+ 					u32 payload, u32 timeout)
+ {
+ 	struct dma_buf *dmabuf;
+-	void *data;
++	struct iosys_map map = IOSYS_MAP_INIT_VADDR(NULL);
+ 	u32 *semaphore;
+ 	int ret = 0;
+ 
+@@ -630,14 +653,20 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	data = dma_buf_kmap(dmabuf, offset >> PAGE_SHIFT);
+-	if (!data) {
++	if (!IS_ALIGNED(offset, sizeof(*semaphore)) ||
++	    offset > dmabuf->size || dmabuf->size - offset < sizeof(*semaphore)) {
++		ret = -EINVAL;
++		goto cleanup_put;
++	}
++	nvgpu_speculation_barrier();
++	ret = nvgpu_channel_vmap(dmabuf, &map);
++	if (ret) {
+ 		nvgpu_err(ch->g, "failed to map notifier memory");
+ 		ret = -EINVAL;
+ 		goto cleanup_put;
+ 	}
+ 
+-	semaphore = data + (offset & ~PAGE_MASK);
++	semaphore = (u32 *)((char *)map.vaddr + offset);
+ 
+ 	ret = NVGPU_COND_WAIT_INTERRUPTIBLE(
+ 			&ch->semaphore_wq,
+@@ -645,7 +674,7 @@
+ 			gk20a_channel_check_timedout(ch),
+ 			timeout);
+ 
+-	dma_buf_kunmap(dmabuf, offset >> PAGE_SHIFT, data);
++	dma_buf_vunmap_unlocked(dmabuf, &map);
+ cleanup_put:
+ 	dma_buf_put(dmabuf);
+ 	return ret;
+@@ -657,7 +686,8 @@
+ 	struct dma_buf *dmabuf;
+ 	struct gk20a *g = ch->g;
+ 	struct notification *notif;
+-	struct timespec tv;
++	struct timespec64 tv;
++	struct iosys_map map = IOSYS_MAP_INIT_VADDR(NULL);
+ 	u64 jiffies;
+ 	ulong id;
+ 	u32 offset;
+@@ -691,13 +721,14 @@
+ 
+ 		nvgpu_speculation_barrier();
+ 
+-		notif = dma_buf_vmap(dmabuf);
+-		if (!notif) {
++		ret = nvgpu_channel_vmap(dmabuf, &map);
++		if (ret) {
++			dma_buf_put(dmabuf);
+ 			nvgpu_err(g, "failed to map notifier memory");
+-			return -ENOMEM;
+-		}
+-
+-		notif = (struct notification *)((uintptr_t)notif + offset);
++			return ret;
++		}
++
++		notif = (struct notification *)((char *)map.vaddr + offset);
+ 
+ 		/* user should set status pending before
+ 		 * calling this ioctl */
+@@ -717,14 +748,15 @@
+ 
+ 		/* TBD: fill in correct information */
+ 		jiffies = get_jiffies_64();
+-		jiffies_to_timespec(jiffies, &tv);
++		jiffies_to_timespec64(jiffies, &tv);
+ 		notif->timestamp.nanoseconds[0] = tv.tv_nsec;
+ 		notif->timestamp.nanoseconds[1] = tv.tv_sec;
+ 		notif->info32 = 0xDEADBEEF; /* should be object name */
+ 		notif->info16 = ch->chid; /* should be method offset */
+ 
+ notif_clean_up:
+-		dma_buf_vunmap(dmabuf, notif);
++		dma_buf_vunmap_unlocked(dmabuf, &map);
++		dma_buf_put(dmabuf);
+ 		return ret;
+ 
+ 	case NVGPU_WAIT_TYPE_SEMAPHORE:
+--- a/drivers/gpu/nvgpu/os/linux/channel.h
++++ b/drivers/gpu/nvgpu/os/linux/channel.h
+@@ -18,6 +18,7 @@
+ 
+ #include <linux/workqueue.h>
+ #include <linux/dma-buf.h>
++#include <linux/iosys-map.h>
+ 
+ #include <nvgpu/types.h>
+ 
+@@ -49,6 +50,7 @@
+ struct nvgpu_error_notifier {
+ 	struct dma_buf *dmabuf;
+ 	void *vaddr;
++	struct iosys_map map;
+ 
+ 	struct nvgpu_notification *notification;
+ 
+@@ -85,6 +87,7 @@
+ 	struct nvgpu_error_notifier error_notifier;
+ 
+ 	struct dma_buf *cyclestate_buffer_handler;
++	struct iosys_map cyclestate_map;
+ 
+ 	struct nvgpu_usermode_bufs_linux usermode;
+ };
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_channel.h
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_channel.h
+@@ -14,6 +14,7 @@
+ #define __NVGPU_IOCTL_CHANNEL_H__
+ 
+ #include <linux/fs.h>
++#include <linux/iosys-map.h>
+ 
+ #include "gk20a/css_gr_gk20a.h"
+ 
+@@ -27,6 +28,7 @@
+ 
+ 	u32			dmabuf_fd;
+ 	struct dma_buf		*dma_handler;
++	struct iosys_map map;
+ };
+ 
+ int gk20a_channel_open(struct inode *inode, struct file *filp);

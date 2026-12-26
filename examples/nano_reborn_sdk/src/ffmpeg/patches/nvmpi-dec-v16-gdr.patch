@@ -1,0 +1,87 @@
+--- a/src/nvmpi_dec_init.cpp
++++ b/src/nvmpi_dec_init.cpp
+@@ -32,6 +32,32 @@
+ #include "nvmpi_dec_internal.h"
+ #include "nvmpi_timing.h"
+ 
++/* Nano Reborn nvmpi-dec-v16: decode H.264 from a recovery point. An H.264 stream that starts (or, after a flush
++ * re-create, resumes) at a non-IDR I picture with a recovery point gives 0 frames on the Nano's R36.4.4 decoder unless
++ * the control V4L2_CID_MPEG_VIDEODEC_GDR_STREAM of NVIDIA's public header v4l2_nv_extensions.h is set. The header asks
++ * for it after the formats are set on both planes and before buffers are requested. In our tests on the Nano every such
++ * entry was exact with value 1, and streams that start at an IDR picture and HEVC streams did not change.
++ * It is set with value 1 on every H.264 create, the flush re-create included. It is never fatal: a rejected control
++ * logs one warning and decoding continues without it. JNR_NVMPI_DEC_GDR=off leaves it unset (a diagnostic off-switch,
++ * e.g. to compare a stream against the pre-GDR behaviour without swapping the library); unset or empty is on, and any
++ * other value stays on with a warning (once per process, not once per create). With NVMPI_TIMING=1 the result is
++ * printed once per create; "mode on1" in that line means the control
++ * was set with value 1. */
++static std::atomic_flag jnr_gdr_warned = ATOMIC_FLAG_INIT;   /* the bad-value warning: once per process */
++
++static bool jnr_gdr_enabled(void)
++{
++	const char *v = getenv("JNR_NVMPI_DEC_GDR");
++
++	if (!v || !*v)
++		return true;
++	if (strcmp(v, "off") == 0)
++		return false;
++	if (!jnr_gdr_warned.test_and_set())
++		NVMPI_LOG(NVMPI_LOG_WARN, "gdr: JNR_NVMPI_DEC_GDR=%.32s is not off; GDR_STREAM stays on", v);
++	return true;
++}
++
+ //Build the cached VIC transform parameters used for every decoded frame:
+ //src rect = coded (cropped) decoder resolution, dst rect = user-visible
+ //output resolution (downscale happens here when the resize option is set).
+@@ -236,6 +262,38 @@
+ 
+ 	tm.phase("setFrameInputMode");
+ 
++	/* nvmpi-dec-v16: GDR_STREAM after the OUTPUT format and the frame input mode, before disableDPB and any REQBUFS
++	 * (the place of 00_video_decode's --is-gdr-stream); see jnr_gdr_enabled */
++	if (ctx->decoder_pixfmt == V4L2_PIX_FMT_H264)
++	{
++		if (jnr_gdr_enabled())
++		{
++			struct v4l2_ext_control gdr_c;
++			struct v4l2_ext_controls gdr_cs;
++			int gdr_ret, gdr_errno;
++
++			memset(&gdr_c, 0, sizeof(gdr_c));
++			memset(&gdr_cs, 0, sizeof(gdr_cs));
++			gdr_c.id = V4L2_CID_MPEG_VIDEODEC_GDR_STREAM;
++			gdr_c.value = 1;
++			gdr_cs.count = 1;
++			gdr_cs.controls = &gdr_c;
++			errno = 0;
++			gdr_ret = ctx->dec->setExtControls(gdr_cs);
++			/* errno as setExtControls returns it: before this library's own log call, but after MMAPI's own
++			 * "Error setting controls" system-error message (NvV4l2Element.cpp), which comes first */
++			gdr_errno = gdr_ret < 0 ? errno : 0;
++			if (gdr_ret < 0)
++				NVMPI_LOG(NVMPI_LOG_WARN, "gdr: GDR_STREAM rejected (mode on1, value 1, ret %d, errno %d %s); "
++				          "decoding continues without it", gdr_ret, gdr_errno, strerror(gdr_errno));
++			else if (tm.on)
++				fprintf(stderr, "[libnvmpi][I]: gdr: GDR_STREAM set (mode on1, value 1, errno 0)\n");
++			tm.phase("gdr");
++		}
++		else if (tm.on)
++			fprintf(stderr, "[libnvmpi][I]: gdr: GDR_STREAM off (JNR_NVMPI_DEC_GDR=off)\n");
++	}
++
+ 	if(ctx->disable_dpb)
+ 	{
+ 		ret = ctx->dec->disableDPB();
+--- a/src/nvmpi_dec_resevent.cpp
++++ b/src/nvmpi_dec_resevent.cpp
+@@ -50,7 +50,10 @@
+             }
+             else
+             {
++               const int dq_errno = errno;   /* nvmpi-dec-v16: before ERROR_MSG can change it */
+                ERROR_MSG("Error in dequeueing decoder event");
++               NVMPI_LOG(NVMPI_LOG_WARN, "dqEvent failed before the first resolution event: errno %d (%s); "
++                         "the capture thread stops waiting (eos)", dq_errno, strerror(dq_errno));
+                ctx->eos.store(true);
+             }
+         }

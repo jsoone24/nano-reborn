@@ -1,0 +1,133 @@
+The property "profile" of nveglglessink: measure the time between the frames that were drawn, and print the average jitter,
+the highest jitter and the mean interval when the element closes.
+
+The measurement is jnr_frame_time.h, which is MIT. It takes the place of gstegljitter.c and gstegljitter.h. Those are under
+NVIDIA's own licence, so a source archive cannot hold them, and the build does not read them. The lines printed are those of
+gsteglglessink.c, with the number of frames added.
+
+The calls to cudaSetDevice are gone too, so the CUDA runtime library is not linked in. The sink makes its own context with
+the CUDA driver API where it needs one.
+
+--- a/gst-egl/ext/eglgles/gsteglglessink.c
++++ b/gst-egl/ext/eglgles/gsteglglessink.c
+@@ -118,7 +118,7 @@
+ #endif
+ 
+ #include "gsteglglessink.h"
+-#include "gstegljitter.h"
++#include <stdio.h>
+ 
+ #ifdef IS_DESKTOP
+ #define DEFAULT_NVBUF_API_VERSION_NEW   TRUE
+@@ -620,14 +620,6 @@
+   GstDataQueueItem *item = NULL;
+   GstFlowReturn last_flow = GST_FLOW_OK;
+ 
+-  cudaError_t CUerr = cudaSuccess;
+-  GST_LOG_OBJECT (eglglessink, "SETTING CUDA DEVICE = %d in eglglessink func=%s\n", eglglessink->gpu_id, __func__);
+-  CUerr = cudaSetDevice(eglglessink->gpu_id);
+-  if (CUerr != cudaSuccess) {
+-    GST_LOG_OBJECT (eglglessink,"\n *** Unable to set device in %s Line %d\n", __func__, __LINE__);
+-    return NULL;
+-  }
+-
+   g_value_init (&val, GST_TYPE_G_THREAD);
+   g_value_set_boxed (&val, g_thread_self ());
+   message = gst_message_new_stream_status (GST_OBJECT_CAST (eglglessink),
+@@ -814,7 +806,6 @@
+ gst_eglglessink_start (GstEglGlesSink * eglglessink)
+ {
+   GError *error = NULL;
+-  cudaError_t CUerr = cudaSuccess;
+ 
+   GST_DEBUG_OBJECT (eglglessink, "Starting");
+ 
+@@ -850,13 +841,6 @@
+ 
+   gst_data_queue_set_flushing (eglglessink->queue, FALSE);
+ 
+-  GST_LOG_OBJECT (eglglessink, "SETTING CUDA DEVICE = %d in eglglessink func=%s\n", eglglessink->gpu_id, __func__);
+-  CUerr = cudaSetDevice(eglglessink->gpu_id);
+-  if (CUerr != cudaSuccess) {
+-    GST_LOG_OBJECT (eglglessink,"\n *** Unable to set device in %s Line %d\n", __func__, __LINE__);
+-    goto HANDLE_ERROR;
+-  }
+-
+ #if !GLIB_CHECK_VERSION (2, 31, 0)
+   eglglessink->thread =
+       g_thread_create ((GThreadFunc) render_thread_func, eglglessink, TRUE,
+@@ -2375,7 +2359,7 @@
+   }
+ 
+   if (eglglessink->profile)
+-    GstEglJitterToolAddPoint(eglglessink->pDeliveryJitter);
++    jnr_frame_time_add (&eglglessink->frame_time, g_get_monotonic_time ());
+ 
+   GST_DEBUG_OBJECT (eglglessink, "Succesfully rendered 1 frame");
+   return GST_FLOW_OK;
+@@ -2932,10 +2916,7 @@
+     return FALSE;
+   }
+ 
+-  if (eglglessink->profile) {
+-    eglglessink->pDeliveryJitter = GstEglAllocJitterTool("frame delivery", 100);
+-    GstEglJitterToolSetShow(eglglessink->pDeliveryJitter, 0 /*eglglessink->profile*/);
+-  }
++  jnr_frame_time_init (&eglglessink->frame_time);
+ 
+   return TRUE;
+ }
+@@ -2978,16 +2959,15 @@
+ #endif
+ 
+   if (eglglessink->profile) {
+-    GstEglJitterToolGetAvgs(eglglessink->pDeliveryJitter, &fJitterStd, &fJitterAvg, &fJitterHighest);
++    guint64 intervals = jnr_frame_time_get (&eglglessink->frame_time,
++        &fJitterStd, &fJitterAvg, &fJitterHighest);
+     printf("\n");
+-    printf("--------Jitter Statistics------------");
++    printf("--------Jitter Statistics------------\n");
++    printf("--------Frames measured = %" G_GUINT64_FORMAT "\n", intervals ? intervals + 1 : 0);
+     printf("--------Average jitter = %f uSec \n", fJitterStd);
+     printf("--------Highest instantaneous jitter = %f uSec \n", fJitterHighest);
+     printf("--------Mean time between frame(used in jitter) = %f uSec \n", fJitterAvg);
+     printf("\n");
+-
+-    GstEglFreeJitterTool(eglglessink->pDeliveryJitter);
+-    eglglessink->pDeliveryJitter = NULL;
+   }
+ 
+   gst_caps_unref (eglglessink->sinkcaps);
+@@ -3027,6 +3007,9 @@
+         goto done;
+       }
+       break;
++    case GST_STATE_CHANGE_PAUSED_TO_PLAYING:
++      jnr_frame_time_restart (&eglglessink->frame_time);
++      break;
+     default:
+       break;
+   }
+--- a/gst-egl/ext/eglgles/gsteglglessink.h
++++ b/gst-egl/ext/eglgles/gsteglglessink.h
+@@ -34,10 +34,9 @@
+ 
+ #include <cuda.h>
+ #include <cudaGL.h>
+-#include <cuda_runtime.h>
+ 
+ #include "gstegladaptation.h"
+-#include "gstegljitter.h"
++#include "jnr_frame_time.h"
+ 
+ G_BEGIN_DECLS
+ #define GST_TYPE_EGLGLESSINK \
+@@ -131,7 +130,7 @@
+ 
+   EGLNativeDisplayType display;
+ 
+-  GstEglJitterTool *pDeliveryJitter;
++  struct jnr_frame_time frame_time;
+ 
+   /* Properties */
+   gboolean create_window;

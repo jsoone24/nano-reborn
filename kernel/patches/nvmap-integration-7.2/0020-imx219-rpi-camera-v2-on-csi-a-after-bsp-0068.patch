@@ -1,0 +1,135 @@
+arm64: dts: tegra210-p3450: IMX219 (Raspberry Pi Camera v2) on CAM0 (CSI-A)
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -408,3 +408,130 @@
+ 	interconnects = <&mc TEGRA210_MC_GPUSRD &emc>;
+ 	interconnect-names = "dma-mem";
+ };
++
++/*
++ * Raspberry Pi Camera Module v2 (Sony IMX219, I2C 0x10, 2-lane MIPI CSI-2,
++ * onboard 24 MHz oscillator and 2.8/1.8/1.2 V LDOs fed from the connector
++ * 3.3 V) on CAM0 (J13), wired like the stock L4T DT
++ * (tegra210-porg-camera-rbpcv2-dual-imx219.dtsi): cam_i2cmux i2c@0 (GPIO
++ * PI0 = 0) on the VI I2C controller -> CSI-A (port 0). The connector
++ * enable PS7 is the sensor XCLR, active high (stock reset-gpios PS7
++ * GPIO_ACTIVE_HIGH; upstream imx219 drives logical 1 = powered). CAM1/CSI-E
++ * is empty and not described. Upstream imx219 requires a clocks phandle
++ * (devm_v4l2_sensor_clk_get returns -ENOENT on OF without one) at exactly
++ * 24 MHz and all three supplies; the module generates both itself, so they
++ * are described as a fixed clock and fixed regulators below VDD_3V3_SYS.
++ * Alternative to DT 0008 (OV5647); the two cannot be applied together.
++ */
++/ {
++	cam0_xclk: cam0-xclk-24m {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <24000000>;
++		clock-output-names = "cam0_xclk";
++	};
++
++	cam0_vana: regulator-cam0-vana-2v8 {
++		compatible = "regulator-fixed";
++		regulator-name = "CAM0_VANA_2V8";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		regulator-always-on;
++		regulator-boot-on;
++		vin-supply = <&vdd_3v3_sys>;
++	};
++
++	cam0_vdig: regulator-cam0-vdig-1v8 {
++		compatible = "regulator-fixed";
++		regulator-name = "CAM0_VDIG_1V8";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		regulator-always-on;
++		regulator-boot-on;
++		vin-supply = <&vdd_3v3_sys>;
++	};
++
++	cam0_vddl: regulator-cam0-vddl-1v2 {
++		compatible = "regulator-fixed";
++		regulator-name = "CAM0_VDDL_1V2";
++		regulator-min-microvolt = <1200000>;
++		regulator-max-microvolt = <1200000>;
++		regulator-always-on;
++		regulator-boot-on;
++		vin-supply = <&vdd_3v3_sys>;
++	};
++
++	cam_i2cmux {
++		compatible = "i2c-mux-gpio";
++		#address-cells = <1>;
++		#size-cells = <0>;
++		mux-gpios = <&gpio TEGRA_GPIO(I, 0) GPIO_ACTIVE_HIGH>;
++		i2c-parent = <&{/host1x@50000000/i2c@546c0000}>;
++
++		i2c@0 {
++			reg = <0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			camera@10 {
++				compatible = "sony,imx219";
++				reg = <0x10>;
++				clocks = <&cam0_xclk>;
++				VANA-supply = <&cam0_vana>;
++				VDIG-supply = <&cam0_vdig>;
++				VDDL-supply = <&cam0_vddl>;
++				reset-gpios = <&gpio TEGRA_GPIO(S, 7) GPIO_ACTIVE_HIGH>;
++
++				port {
++					cam0_out: endpoint {
++						remote-endpoint = <&csi_a_in>;
++						clock-noncontinuous;
++						data-lanes = <1 2>;
++						link-frequencies = /bits/ 64 <456000000>;
++					};
++				};
++			};
++		};
++	};
++};
++
++&{/host1x@50000000/vi@54080000} {
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@0 {
++			reg = <0>;
++			vi_a_in: endpoint {
++				remote-endpoint = <&csi_a_out>;
++			};
++		};
++	};
++};
++
++&{/host1x@50000000/vi@54080000/csi@838} {
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	channel@0 {
++		reg = <0>;
++		nvidia,mipi-calibrate = <&mipi 0x001>;	/* CSIA pads */
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@0 {
++			reg = <0>;
++			csi_a_in: endpoint {
++				data-lanes = <1 2>;
++				remote-endpoint = <&cam0_out>;
++			};
++		};
++
++		port@1 {
++			reg = <1>;
++			csi_a_out: endpoint {
++				remote-endpoint = <&vi_a_in>;
++			};
++		};
++	};
++};

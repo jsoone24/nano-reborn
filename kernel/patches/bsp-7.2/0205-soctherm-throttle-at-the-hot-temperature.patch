@@ -1,0 +1,19 @@
+thermal: tegra: soctherm: throttle at the hot temperature
+
+tegra_soctherm_set_hwtrips() looks up the hot trip of the zone, but it programs
+the hardware throttle with the variable that still holds the shutdown
+temperature. The heavy throttle then starts only when the board is about to shut
+down. The comment of the function names the "hot" trip as its source. Use the
+temperature of that trip.
+
+--- a/drivers/thermal/tegra/soctherm.c
++++ b/drivers/thermal/tegra/soctherm.c
+@@ -850,6 +850,8 @@
+ 		return 0;
+ 	}
+ 
++	temperature = hot_trip->temperature;
++
+ 	for (i = 0; i < THROTTLE_OC1; i++) {
+ 		struct thermal_cooling_device *cdev;
+ 

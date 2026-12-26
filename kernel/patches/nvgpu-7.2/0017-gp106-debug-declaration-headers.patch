@@ -1,0 +1,20 @@
+--- a/drivers/gpu/nvgpu/os/linux/debug_clk_gp106.c
++++ b/drivers/gpu/nvgpu/os/linux/debug_clk_gp106.c
+@@ -19,6 +19,7 @@
+ #include <nvgpu/clk.h>
+ 
+ #include "os_linux.h"
++#include "debug_clk_gp106.h"
+ 
+ void nvgpu_clk_arb_pstate_change_lock(struct gk20a *g, bool lock);
+ 
+--- a/drivers/gpu/nvgpu/os/linux/debug_therm_gp106.c
++++ b/drivers/gpu/nvgpu/os/linux/debug_therm_gp106.c
+@@ -17,6 +17,7 @@
+ #include <linux/debugfs.h>
+ 
+ #include "os_linux.h"
++#include "debug_therm_gp106.h"
+ 
+ static int therm_get_internal_sensor_curr_temp(void *data, u64 *val)
+ {

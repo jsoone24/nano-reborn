@@ -1,0 +1,201 @@
+--- a/drivers/gpu/nvgpu/include/nvgpu/as.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/as.h
+@@ -37,6 +37,8 @@
+ 	struct gk20a_as *as;
+ 	struct vm_gk20a *vm;
+ 	int id;
++	/* Created by an R36 ALLOC_AS: AS requests use the R36 flag ABI. */
++	bool r36_abi;
+ };
+ 
+ /*
+--- a/drivers/gpu/nvgpu/include/nvgpu/linux/vm.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/linux/vm.h
+@@ -80,6 +80,17 @@
+ 			u64 buffer_offset,
+ 			u64 mapping_size,
+ 			struct vm_gk20a_mapping_batch *batch);
++int nvgpu_vm_map_buffer_rw(struct vm_gk20a *vm,
++			   int dmabuf_fd,
++			   u64 *map_addr,
++			   u32 flags, /* NVGPU_AS_MAP_BUFFER_FLAGS_ */
++			   u32 page_size,
++			   s16 compr_kind,
++			   s16 incompr_kind,
++			   int rw_flag,
++			   u64 buffer_offset,
++			   u64 mapping_size,
++			   struct vm_gk20a_mapping_batch *batch);
+ 
+ /* find buffer corresponding to va */
+ int nvgpu_vm_find_buf(struct vm_gk20a *vm, u64 gpu_va,
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_as.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_as.c
+@@ -98,6 +98,8 @@
+ 	return nvgpu_vm_area_free(as_share->vm, args->offset);
+ }
+ 
++static int nvgpu_r36_map_flags(struct gk20a *g, u32 *flags, int *rw_flag);
++
+ static int gk20a_as_ioctl_map_buffer_ex(
+ 		struct gk20a_as_share *as_share,
+ 		struct nvgpu_as_map_buffer_ex_args *args)
+@@ -187,6 +189,7 @@
+ 		s16 incompressible_kind;
+ 
+ 		struct nvgpu_as_map_buffer_ex_args map_args;
++		int rw_flag = gk20a_mem_flag_none;
+ 		memset(&map_args, 0, sizeof(map_args));
+ 
+ 		if (copy_from_user(&map_args, &user_map_args[i],
+@@ -195,6 +198,12 @@
+ 			break;
+ 		}
+ 
++		if (as_share->r36_abi) {
++			err = nvgpu_r36_map_flags(g, &map_args.flags, &rw_flag);
++			if (err)
++				break;
++		}
++
+ 		if (map_args.flags &
+ 		    NVGPU_AS_MAP_BUFFER_FLAGS_DIRECT_KIND_CTRL) {
+ 			compressible_kind = map_args.compr_kind;
+@@ -205,10 +214,10 @@
+ 			break;
+ 		}
+ 
+-		err = nvgpu_vm_map_buffer(
++		err = nvgpu_vm_map_buffer_rw(
+ 			as_share->vm, map_args.dmabuf_fd,
+ 			&map_args.offset, map_args.flags, map_args.page_size,
+-			compressible_kind, incompressible_kind,
++			compressible_kind, incompressible_kind, rw_flag,
+ 			map_args.buffer_offset,
+ 			map_args.mapping_size,
+ 			&batch);
+@@ -333,6 +342,47 @@
+ 	return gk20a_as_release_share(as_share);
+ }
+ 
++/*
++ * MAP_BUFFER_EX keeps its number and size in R36 but not its flags (nvgpu
++ * 0044): R36 always uses direct kind control (R32 bit 8 must be set), bit 9
++ * is SYSTEM_COHERENT (R32 PLATFORM_ATOMIC), bits 10-11 select the access mode
++ * and bit 12 is TEGRA_RAW; R32 bit 4 IO_COHERENT is gone. Only an AS created
++ * by an R36 ALLOC_AS is translated, so R32 clients keep the R32 meaning.
++ */
++#define R36_MAP_FIXED_OFFSET		(1U << 0)
++#define R36_MAP_CACHEABLE		(1U << 2)
++#define R36_MAP_UNMAPPED_PTE		(1U << 5)
++#define R36_MAP_MAPPABLE_COMPBITS	(1U << 6)
++#define R36_MAP_L3_ALLOC		(1U << 7)
++#define R36_MAP_SYSTEM_COHERENT		(1U << 9)
++#define R36_MAP_ACCESS_SHIFT		10U
++#define R36_MAP_ACCESS_MASK		(3U << R36_MAP_ACCESS_SHIFT)
++#define R36_MAP_TEGRA_RAW		(1U << 12)
++#define R36_MAP_PASS (R36_MAP_FIXED_OFFSET | R36_MAP_CACHEABLE | \
++		      R36_MAP_UNMAPPED_PTE | R36_MAP_MAPPABLE_COMPBITS | \
++		      R36_MAP_L3_ALLOC)
++
++static int nvgpu_r36_map_flags(struct gk20a *g, u32 *flags, int *rw_flag)
++{
++	u32 in = *flags, access = (in & R36_MAP_ACCESS_MASK) >> R36_MAP_ACCESS_SHIFT;
++	u32 out = (in & R36_MAP_PASS) | NVGPU_AS_MAP_BUFFER_FLAGS_DIRECT_KIND_CTRL;
++
++	if (in & ~(R36_MAP_PASS | R36_MAP_SYSTEM_COHERENT | R36_MAP_ACCESS_MASK)) {
++		nvgpu_warn(g, "R36 MAP_BUFFER_EX flags %#x refused", in);
++		return -EINVAL;
++	}
++	if (access > 2U) {
++		nvgpu_warn(g, "R36 MAP_BUFFER_EX access %u refused", access);
++		return -EINVAL;
++	}
++	/* R36 ACCESS_READ_ONLY -> read-only GMMU PTE (gk20a_mem_flag). */
++	*rw_flag = access == 1U ? gk20a_mem_flag_read_only : gk20a_mem_flag_none;
++	if (in & R36_MAP_SYSTEM_COHERENT)
++		out |= NVGPU_AS_MAP_BUFFER_FLAGS_IO_COHERENT;
++	*flags = out;
++	return 0;
++}
++
+ /* R36 AS requests (nvgpu 0042), as in gk20a_ctrl_dev_ioctl. */
+ static int nvgpu_r36_as_in(unsigned int cmd, u8 *buf, u8 *r36, unsigned int *r32_cmd)
+ {
+@@ -441,6 +491,28 @@
+ 		break;
+ 	case NVGPU_AS_IOCTL_MAP_BUFFER_EX:
+ 		trace_gk20a_as_ioctl_map_buffer(g->name);
++		if (as_share->r36_abi) {
++			struct nvgpu_as_map_buffer_ex_args *m =
++				(struct nvgpu_as_map_buffer_ex_args *)buf;
++			u32 r36_flags = m->flags;
++			int rw_flag;
++
++			err = nvgpu_r36_map_flags(g, &m->flags, &rw_flag);
++			if (err)
++				break;
++			err = nvgpu_vm_map_buffer_rw(as_share->vm, m->dmabuf_fd,
++					&m->offset, m->flags, m->page_size,
++					m->compr_kind, m->incompr_kind, rw_flag,
++					m->buffer_offset, m->mapping_size, NULL);
++			if (err)
++				nvgpu_warn(g, "R36 MAP_BUFFER_EX flags %#x->%#x kind %d/%d pgsz %u off %#llx size %#llx: %d",
++					   r36_flags, m->flags, m->compr_kind,
++					   m->incompr_kind, m->page_size,
++					   m->buffer_offset, m->mapping_size, err);
++			/* flags is in/out: return the caller's R36 value. */
++			m->flags = r36_flags;
++			break;
++		}
+ 		err = gk20a_as_ioctl_map_buffer_ex(as_share,
+ 				(struct nvgpu_as_map_buffer_ex_args *)buf);
+ 		break;
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -575,6 +575,8 @@
+ 				   low_hole, aperture_size, &as_share);
+ 	if (err)
+ 		goto clean_up;
++	/* The R36 translation always supplies the low hole. */
++	as_share->r36_abi = low_hole != 0ULL;
+ 
+ 	file = anon_inode_getfile(name, l->as_dev.cdev.ops, as_share, O_RDWR);
+ 	if (IS_ERR(file)) {
+--- a/drivers/gpu/nvgpu/os/linux/vm.c
++++ b/drivers/gpu/nvgpu/os/linux/vm.c
+@@ -264,6 +264,25 @@
+ 			u64 mapping_size,
+ 			struct vm_gk20a_mapping_batch *batch)
+ {
++	return nvgpu_vm_map_buffer_rw(vm, dmabuf_fd, map_addr, flags,
++				      page_size, compr_kind, incompr_kind,
++				      gk20a_mem_flag_none, buffer_offset,
++				      mapping_size, batch);
++}
++
++/* As nvgpu_vm_map_buffer(), with an explicit gk20a_mem_flag (R36 access). */
++int nvgpu_vm_map_buffer_rw(struct vm_gk20a *vm,
++			   int dmabuf_fd,
++			   u64 *map_addr,
++			   u32 flags, /*NVGPU_AS_MAP_BUFFER_FLAGS_*/
++			   u32 page_size,
++			   s16 compr_kind,
++			   s16 incompr_kind,
++			   int rw_flag,
++			   u64 buffer_offset,
++			   u64 mapping_size,
++			   struct vm_gk20a_mapping_batch *batch)
++{
+ 	struct gk20a *g = gk20a_from_vm(vm);
+ 	struct dma_buf *dmabuf;
+ 	u64 ret_va;
+@@ -325,7 +344,7 @@
+ 				 nvgpu_vm_translate_linux_flags(g, flags),
+ 				 page_size,
+ 				 compr_kind, incompr_kind,
+-				 gk20a_mem_flag_none,
++				 rw_flag,
+ 				 buffer_offset,
+ 				 mapping_size,
+ 				 batch,

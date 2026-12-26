@@ -1,0 +1,149 @@
+#! /bin/bash
+# SPDX-FileCopyrightText: Copyright (C) 2005-2010 Canonical Ltd.
+# SPDX-FileCopyrightText: Copyright (c) 2019 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Nano Reborn contributors (changes, 2026)
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms and conditions of the GNU General Public License,
+# version 2, as published by the Free Software Foundation.
+#
+# This program is distributed in the hope it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+# more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+# Nano Reborn: run the text oem-config (debconf frontend) on the first boot, on a serial port or
+# the HDMI console. (The graphical first boot of the desktop image is gnome-initial-setup, see the dispatcher.)
+# Adapted from Ubuntu oem-config 24.04.5 /usr/sbin/oem-config-firstboot (ubiquity source package;
+# Copyright (C) 2005-2010 Canonical Ltd.; GPL-2+, /usr/share/common-licenses/GPL-2) and NVIDIA's
+# nv-oem-config-firstboot (nvidia-l4t-oem-config 32.7.6, GPL-2.0-only). Changes:
+#  * text frontend only (debconf_ui); no ubiquity-dm/X;
+#  * the license note is generated from this image's notice before the text frontend starts;
+#  * success is accepted only if a sudo-capable account (uid >= 1000) now exists;
+#  * on success jnr-oem-config-complete removes the pending marker and the default.target override (the
+#    distribution default, graphical.target, returns) instead of `set-default` and starts graphical.target (never an
+#    isolate of the live system); no grub/sddm/kdm/oem-user handling (none on a Nano);
+#  * it runs inside the console's getty unit (jnr-oem-config-console), which offers the normal login afterwards;
+#  * no root shell is offered on failure (stock offered one on the setup terminal, including a serial port);
+#  * the files netcfg deletes at its start are put back as shipped (below).
+#
+# netcfg: the setup's hostname
+# page runs ubiquity's netcfg 1.171ubuntu1, which unlinks /etc/network/interfaces, /etc/hosts, /etc/hostname,
+# /etc/networks, /etc/dhclient.conf (and, conditionally, /etc/resolv.conf) right after it starts, before it reads
+# netcfg/enable, so the preseeded `netcfg/enable false` cannot keep them. /etc/hostname and /etc/hosts are written again
+# from the answered hostname (netcfg and plugininstall configure_network); /etc/networks (base-files' link-local file, no
+# dpkg owner) had no writer and was left missing. The shipped copies are saved before oem-config starts and every one
+# that is missing after it returned is restored byte-identical with its owner, mode and times (cp -a); hostname and hosts
+# are never touched here. The saved copy is persistent and made once (atomic: a .tmp copy, sync, rename): a setup that
+# is interrupted after netcfg's deletions (serial hangup and getty restart, power cut, the offered reboot) never replaces
+# it with the reduced state; it is removed only after every saved file is back. The installer-only post-install steps
+# are skipped by the plugin jnrinstallsteps.py.
+set -e
+
+DEBUG=
+for x in $(cat /proc/cmdline); do
+	case $x in
+		debug-oem-config) DEBUG=--debug ;;
+	esac
+done
+D=/usr/lib/nano-reborn/oem-config
+PENDING=/var/lib/nano-reborn/oem-config.pending
+
+# Revert to creating a user at uid 1000.
+echo RESET passwd/user-uid | debconf-communicate >/dev/null
+for q in passwd/user-fullname passwd/username; do
+	echo REGISTER "$q" "$q"
+	echo RESET "$q"
+done | debconf-communicate oem-config >/dev/null
+
+# License note of the text frontend.
+"$D/jnrlicense-templates" && debconf-loadtemplate jnrlicense /run/nano-reborn/jnrlicense.templates || true
+
+mkdir -p /var/log/installer
+
+# netcfg's start-up deletions that nothing writes back (hostname and hosts are the setup's own answer)
+NETCFG_SAVED=/var/lib/nano-reborn/oem-config.netcfg-saved
+NETCFG_REAPED="/etc/networks /etc/network/interfaces /etc/dhclient.conf /etc/resolv.conf"
+save_netcfg_files() {
+	# made once: an earlier copy is the state before any netcfg run, never replace it
+	[ -d "$NETCFG_SAVED" ] && return 0
+	rm -rf "$NETCFG_SAVED.tmp" && mkdir -p "$NETCFG_SAVED.tmp" || { echo "JNR_OEM_CONFIG netcfg save failed" >> /var/log/oem-config.log; return 0; }
+	for f in $NETCFG_REAPED; do
+		if [ -e "$f" ] || [ -L "$f" ]; then cp -a --parents "$f" "$NETCFG_SAVED.tmp" || true; fi
+	done
+	sync && mv -T "$NETCFG_SAVED.tmp" "$NETCFG_SAVED" && sync || echo "JNR_OEM_CONFIG netcfg save failed" >> /var/log/oem-config.log
+	return 0
+}
+restore_netcfg_files() {
+	[ -d "$NETCFG_SAVED" ] || return 0
+	local ok=1
+	for f in $NETCFG_REAPED; do
+		rm -f "$f.jnr-new" || true
+		if { [ -e "$NETCFG_SAVED$f" ] || [ -L "$NETCFG_SAVED$f" ]; } && ! [ -e "$f" ] && ! [ -L "$f" ]; then
+			# atomic: an interrupted copy never leaves a partial $f that a later start would take as present
+			cp -a "$NETCFG_SAVED$f" "$f.jnr-new" && sync && mv -T "$f.jnr-new" "$f" \
+				&& echo "JNR_OEM_CONFIG restored $f (removed by netcfg)" >> /var/log/oem-config.log || ok=
+		fi
+	done
+	# every saved file is back: the next setup run (if any) saves the restored state again; renamed first, so an
+	# interrupted removal leaves only a .tmp that the next save discards, never a saved copy missing its files
+	if [ "$ok" ]; then
+		{ sync && mv -T "$NETCFG_SAVED" "$NETCFG_SAVED.tmp" && rm -rf "$NETCFG_SAVED.tmp"; } || true
+	fi
+	return 0
+}
+
+if [ "$DEBUG" ]; then TRY=1; else TRY=5; fi
+for try in $(seq 1 $TRY); do
+	CODE=0
+	save_netcfg_files
+	plymouth quit || true
+	LANG=en_US.UTF-8 FRONTEND=debconf_ui \
+	/usr/sbin/oem-config-wrapper $DEBUG --only \
+		2>>/var/log/oem-config.log \
+		|| CODE=$?
+	restore_netcfg_files
+	if [ "$CODE" -eq 0 ]; then
+		# localechooser-apply edits /etc/default/locale with sed -i, which makes a file of the link to /etc/locale.conf
+		if [ -s /etc/default/locale ] && ! [ -L /etc/default/locale ]; then
+			cp /etc/default/locale /etc/locale.conf && ln -sfn ../locale.conf /etc/default/locale || true
+		fi
+		# the framebuffer selection back on (the console set it off) before the completion: the completion starts
+		# graphical.target and with it ssl-cert.service, whose make-ssl-cert is a debconf client; a reset after the completion
+		# held the debconf database while it ran (a QEMU test: no snakeoil key on boot 1)
+		echo "ubiquity debian-installer/framebuffer boolean true" | debconf-set-selections || true
+		if "$D/jnr-oem-config-complete" --text-setup; then
+			# complete ended the setup state and started graphical.target (no isolate: every running unit stays)
+			exit 0
+		fi
+		echo "ubiquity debian-installer/framebuffer boolean false" | debconf-set-selections || true
+		echo "oem-config finished without creating an administrator account; starting again." | tee -a /var/log/oem-config.log
+		continue
+	elif [ "$CODE" -eq 10 ]; then
+		cat <<EOM
+Your system is not yet configured. Press 'a' to try again or 'r' to reboot.
+EOM
+		while :; do
+			read -p '[ar] ' -n 1 REPLY
+			echo
+			case $REPLY in
+				A|a)	continue 2 ;;
+				R|r)	/bin/systemctl reboot; sleep 3600; exit 1 ;;
+			esac
+		done
+	fi
+done
+
+cat <<EOM
+ERROR: The system configuration setup failed (log: /var/log/oem-config.log).
+The system has no user account yet. Press Enter to reboot and run the setup again.
+Another console can be chosen with jnr-oem-config.port=<tty> on the kernel command line.
+EOM
+read -r REPLY || true
+/bin/systemctl reboot
+sleep 3600
+exit 1

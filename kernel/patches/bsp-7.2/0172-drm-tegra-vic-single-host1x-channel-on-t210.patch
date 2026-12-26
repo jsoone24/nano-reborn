@@ -1,0 +1,136 @@
+drm/tegra: vic: one host1x channel for DRM and nvhost VIC jobs on T210 (tegra_drm.vic_single_channel)
+
+BSP 0172. Default Y, boot time (0444); N is upstream.
+
+L4T R32 T210 VIC has one host1x channel (R/t210/t210.c t21_vic_info
+.num_channels = 1). Upstream vic_init() requests vic->channel (old UAPI, and
+/dev/nvhost-vic on the editions) and tegra_drm_register_client() requests a
+second one as the DRM UAPI shared channel ("When MLOCKs are implemented,
+change to allocate a shared channel only when MLOCKs are disabled", drm.c).
+Two channels then feed the one VIC method interface concurrently without
+MLOCK, and two timeouts on one engine recover independently.
+
+With Y on T210 (VIC version 0x21) the DRM shared channel is a reference to
+vic->channel: every VIC job goes through one push buffer in submission order,
+as on R32. DRM jobs get the VIC timeout callbacks of BSP 0171 through a new
+tegra_drm_client_ops.job_timeout_hooks (submit.c), so a DRM job's timeout also
+resets the engine before it is cancelled, and lends its timeout
+(job->timeout_lend, BSP 0171) to an R32 job without a timeout (SET_TIMEOUT 0)
+at the head of the shared channel. The old UAPI (drm.c tegra_drm_submit)
+already used vic->channel. BSP 0169 tail_wait stays nvhost-only and off by
+default.
+
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -85,6 +85,8 @@ struct tegra_drm_client_ops {
+ 		      struct drm_file *file);
+ 	int (*get_streamid_offset)(struct tegra_drm_client *client, u32 *offset);
+ 	int (*can_use_memory_ctx)(struct tegra_drm_client *client, bool *supported);
++	/* BSP 0172: per-job timeout callbacks of the engine (NULL: none) */
++	void (*job_timeout_hooks)(struct tegra_drm_client *client, struct host1x_job *job);
+ };
+ 
+ int tegra_drm_submit(struct tegra_drm_context *context,
+--- a/drivers/gpu/drm/tegra/submit.c
++++ b/drivers/gpu/drm/tegra/submit.c
+@@ -648,6 +648,9 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
+ 	job->user_data = job_data;
+ 	job->release = release_job;
+ 	job->timeout = 10000;
++	/* BSP 0172: e.g. the VIC engine reset on a shared T210 VIC channel */
++	if (context->client->ops->job_timeout_hooks)
++		context->client->ops->job_timeout_hooks(context->client, job);
+ 
+ 	/*
+ 	 * job_data is now part of job reference counting, so don't release
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -49,6 +49,9 @@ struct vic {
+ 	/* L4T R32 /dev/nvhost-vic (CONFIG_DRM_TEGRA_NVHOST_CHANNEL) */
+ 	struct nvhost_chan_dev *nvhost;
+ 
++	/* BSP 0172: the DRM shared channel is @channel (vic_single_channel) */
++	bool single_channel;
++
+ 	/* Platform configuration */
+ 	const struct vic_config *config;
+ };
+@@ -133,6 +136,26 @@ module_param_cb(vic_timeout_reset_delay_ms, &vic_timeout_reset_delay_ops, &vic_t
+ MODULE_PARM_DESC(vic_timeout_reset_delay_ms,
+ 		 "Delay before the VIC timeout engine reset, 0..1000 ms (BSP 0170, default 0)");
+ 
++/*
++ * BSP 0172: tegra_drm.vic_single_channel (default Y, boot time). L4T R32
++ * T210 VIC has one host1x channel (t21_vic_info .num_channels = 1); every
++ * client's jobs reach VIC through it in push-buffer order. Upstream
++ * tegra_drm_register_client() requests a second channel as the DRM UAPI
++ * shared channel ("When MLOCKs are implemented, change to allocate a shared
++ * channel only when MLOCKs are disabled"), next to vic->channel, which the
++ * old UAPI and /dev/nvhost-vic use. On the editions the R36 userspace
++ * (nvvidconv in Noble processes, e.g. the Argus island's upload) submits on
++ * the shared channel while the R32 Argus jobs use vic->channel: two
++ * channels feed the one VIC method interface concurrently, without MLOCK.
++ * Y: on T210 the shared channel is vic->channel, and DRM jobs get the same
++ * timeout callbacks (0165 engine reset, 0170 snapshot) as nvhost jobs.
++ * N: upstream (two channels).
++ */
++static bool vic_single_channel = true;
++module_param(vic_single_channel, bool, 0444);
++MODULE_PARM_DESC(vic_single_channel,
++		 "T210: one host1x channel for DRM and /dev/nvhost-vic VIC jobs, like R32 (BSP 0172, default Y)");
++
+ /*
+  * BSP 0171: tegra_drm.vic_recovery_guard (default Y). In the channel timeout
+  * path VIC registers are read only when (a) no host1x channel has a VIC
+@@ -525,6 +548,17 @@ static int vic_init(struct host1x_client *client)
+ 	if (err < 0)
+ 		goto free_syncpt;
+ 
++	/* BSP 0172: one VIC channel on T210 (vic_single_channel) */
++	if (vic_single_channel && vic->config->version == 0x21 && drm->shared_channel &&
++	    drm->shared_channel != vic->channel) {
++		struct host1x_channel *own = drm->shared_channel;
++
++		drm->shared_channel = host1x_channel_get(vic->channel);
++		host1x_channel_put(own);
++		vic->single_channel = true;
++		dev_info(vic->dev, "DRM and nvhost VIC jobs share one host1x channel (tegra_drm.vic_single_channel, BSP 0172)\n");
++	}
++
+ 	{
+ 		struct tegra_nvhost_chan_desc desc = {
+ 			.client = client,
+@@ -793,12 +827,33 @@ static int vic_can_use_memory_ctx(struct tegra_drm_client *client, bool *support
+ 	return 0;
+ }
+ 
++/*
++ * BSP 0172: with one VIC channel, a DRM job's timeout recovers the engine
++ * the same way as an nvhost job's (the engine reset runs before the DRM job
++ * is cancelled; host1x cdma.c, BSP 0171). Its timeout also arms the channel
++ * timer while an R32 job without a timeout (SET_TIMEOUT 0) heads the queue
++ * (job->timeout_lend), so a hung timeout-0 job cannot block it forever.
++ */
++static void vic_job_timeout_hooks(struct tegra_drm_client *client, struct host1x_job *job)
++{
++	struct vic *vic = to_vic(client);
++
++	if (!vic->single_channel)
++		return;
++	job->engine_reset_ex = vic_channel_timeout_ex;
++	job->timeout_snapshot_ex = vic_timeout_snapshot_ex;
++	job->engine_reset_data = vic;
++	/* An nvhost job without a timeout at the head borrows this one */
++	job->timeout_lend = true;
++}
++
+ static const struct tegra_drm_client_ops vic_ops = {
+ 	.open_channel = vic_open_channel,
+ 	.close_channel = vic_close_channel,
+ 	.submit = tegra_drm_submit,
+ 	.get_streamid_offset = tegra_drm_get_streamid_offset_thi,
+ 	.can_use_memory_ctx = vic_can_use_memory_ctx,
++	.job_timeout_hooks = vic_job_timeout_hooks,
+ };
+ 
+ #define NVIDIA_TEGRA_124_VIC_FIRMWARE "nvidia/tegra124/vic03_ucode.bin"

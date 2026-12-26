@@ -1,0 +1,99 @@
+--- a/arch/arm64/mm/l4t-providers.c
++++ b/arch/arm64/mm/l4t-providers.c
+@@ -7,6 +7,8 @@
+ #include <linux/errno.h>
+ #include <linux/export.h>
+ #include <linux/mm.h>
++#include <linux/mutex.h>
++#include <linux/printk.h>
+ #include <linux/of.h>
+ #include <linux/l4t-providers.h>
+ #include <asm/cacheflush.h>
+@@ -47,3 +49,64 @@
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(tegra_clean_dcache_all);
++
++/*
++ * L4T tegra_vpr.c idle/unidle registry (same slot semantics: re-registering
++ * the same do_idle updates its data, at most NUM slots). Upstream has no VPR
++ * resize yet, so nothing invokes these callbacks: registration only records
++ * them for the future protected VPR supplier, which must call them under
++ * l4t_vpr_idle_lock so unregister waits for an in-flight resize.
++ */
++#define L4T_VPR_IDLE_SLOTS 3	/* NUM_MODULES_IDLE_VPR_RESIZE */
++
++static DEFINE_MUTEX(l4t_vpr_idle_lock);
++static struct {
++	int (*do_idle)(void *);
++	int (*do_unidle)(void *);
++	void *data;
++} l4t_vpr_idle[L4T_VPR_IDLE_SLOTS];
++
++void tegra_register_idle_unidle(int (*do_idle)(void *),
++				int (*do_unidle)(void *), void *data)
++{
++	int i;
++
++	mutex_lock(&l4t_vpr_idle_lock);
++	for (i = 0; i < L4T_VPR_IDLE_SLOTS; i++) {
++		if (l4t_vpr_idle[i].do_idle == do_idle) {
++			l4t_vpr_idle[i].data = data;
++			goto unlock;
++		}
++	}
++	for (i = 0; i < L4T_VPR_IDLE_SLOTS; i++) {
++		if (!l4t_vpr_idle[i].do_idle) {
++			l4t_vpr_idle[i].do_idle = do_idle;
++			l4t_vpr_idle[i].do_unidle = do_unidle;
++			l4t_vpr_idle[i].data = data;
++			break;
++		}
++	}
++unlock:
++	mutex_unlock(&l4t_vpr_idle_lock);
++	if (i == L4T_VPR_IDLE_SLOTS)
++		pr_err("%ps,%ps failed to register to be called before vpr resize\n",
++		       do_idle, do_unidle);
++}
++EXPORT_SYMBOL_GPL(tegra_register_idle_unidle);
++
++void tegra_unregister_idle_unidle(int (*do_idle)(void *))
++{
++	int i;
++
++	mutex_lock(&l4t_vpr_idle_lock);
++	for (i = 0; i < L4T_VPR_IDLE_SLOTS; i++) {
++		if (l4t_vpr_idle[i].do_idle == do_idle) {
++			l4t_vpr_idle[i].do_idle = NULL;
++			l4t_vpr_idle[i].do_unidle = NULL;
++			l4t_vpr_idle[i].data = NULL;
++			break;
++		}
++	}
++	mutex_unlock(&l4t_vpr_idle_lock);
++}
++EXPORT_SYMBOL_GPL(tegra_unregister_idle_unidle);
+--- a/drivers/soc/tegra/fuse/tegra-apbmisc.c
++++ b/drivers/soc/tegra/fuse/tegra-apbmisc.c
+@@ -70,6 +70,8 @@
+ #endif
+ 	return (tegra_read_chipid() >> 8) & 0xff;
+ }
++/* L4T modules (nvgpu) query the chip id at runtime. */
++EXPORT_SYMBOL_GPL(tegra_get_chip_id);
+ 
+ u8 tegra_get_major_rev(void)
+ {
+--- a/include/linux/l4t-providers.h
++++ b/include/linux/l4t-providers.h
+@@ -26,4 +26,9 @@
+ int tegra_alloc_fd(struct files_struct *files, unsigned int start,
+ 		   unsigned int flags);
+ 
++/* L4T tegra_vpr.c registry of modules idled around a VPR resize. */
++void tegra_register_idle_unidle(int (*do_idle)(void *),
++				int (*do_unidle)(void *), void *data);
++void tegra_unregister_idle_unidle(int (*do_idle)(void *));
++
+ #endif

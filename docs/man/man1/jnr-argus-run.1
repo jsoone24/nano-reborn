@@ -1,0 +1,52 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-ARGUS\-RUN 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jnr\-argus\-run \- run a camera program with the camera files of Jetson Linux R32.7.6
+.SH SYNOPSIS
+.B /opt/nano\-reborn/sdk\-kit/argus\-r32/libexec/jnr\-argus\-run
+.I program
+.RI [ argument ...]
+.br
+.B /opt/nano\-reborn/sdk\-kit/argus\-r32/libexec/jnr\-argus\-run \-\-env
+.RI [ program ]
+.SH DESCRIPTION
+The camera service of the Jetson Nano belongs to Jetson Linux R32.7.6, and the rest of the system uses driver files of R36.4.4. This program starts a camera program in a clean environment with only the R32 files. The normal commands
+.BR nvgstcapture\-1.0 ,
+.B argus_camera
+and
+.B nvargus\-daemon
+use it, so you need it only for GStreamer.
+.PP
+.I program
+is one of nvargus\-daemon, nvargus_nvraw, nvgstcapture\-1.0, argus_camera, gst\-launch\-1.0 and gst\-inspect\-1.0.
+.B \-\-env
+prints the environment and ends.
+.SH ENVIRONMENT
+The value 0 turns a helper off:
+.BR JNR_ARGUS_EGL_X11 ,
+.BR JNR_ARGUS_START_LOCK ,
+.BR JNR_ARGUS_SIGINT ,
+.BR JNR_ARGUS_LINEBUF ,
+.BR JNR_ARGUS_EGLSER .
+For the camera service there is also
+.BR JNR_ARGUS_CRASH ,
+with the values fast (default), core and off.
+The comments at the top of the program say what each one does.
+.SH EXIT STATUS
+.TP
+.B 64
+Unknown program.
+.TP
+.B 69
+Files are missing.
+.PP
+Other values come from the program that it starts.
+.SH EXAMPLES
+.nf
+/opt/nano\-reborn/sdk\-kit/argus\-r32/libexec/jnr\-argus\-run gst\-launch\-1.0 \e
+  nvarguscamerasrc num\-buffers=100 ! fakesink
+.fi
+.SH SEE ALSO
+.BR nvargus\-daemon (8),
+.BR nvgstcapture\-1.0 (1)

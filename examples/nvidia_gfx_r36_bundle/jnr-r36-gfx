@@ -1,0 +1,145 @@
+#!/bin/sh
+# jnr-r36-gfx [--profile NAME] CMD [ARGS...]: run CMD with the L4T R36.4.4 graphics/multimedia bundle.
+#
+# R36 single driver generation: EGL/GLES (libEGL_nvidia 540.4.0), multimedia (libnvv4l2, libtegrav4l2,
+# libnvbufsurface/-transform, libnvvic, nvvideo4linux2/nvvidconv gst plugins) and libcuda 36.4.4 in one process.
+#   - no --profile: LD_LIBRARY_PATH = <bundle>/lib (all R36 driver libraries, libcuda.so.1 included);
+#   - --profile NAME: NAME is a line "NAME PREFIX LAUNCHER" of /etc/nano-reborn/jnr-cuda.conf (CUDA
+#     profiles, e.g. full -> /opt/nvidia-full-0123456789ab). LD_LIBRARY_PATH = PREFIX/c1/lib:<bundle>/lib
+#     and PREFIX/venv/bin goes first on PATH, so CUDA 11.8 (Full) or 12.9 (Modern) and the R36 EGL/video stack share
+#     one process. Before that, every R36 driver library present in both PREFIX/c1/lib and <bundle>/lib must be
+#     byte-identical (both are copies of NVIDIA's 36.4.4 files); otherwise exit 65.
+# The NVIDIA files are unmodified copies; gst/libgstnvvideo4linux2.so is built from NVIDIA's published source.
+# LD_LIBRARY_PATH and /etc/ld.so.conf.d let them find each other.
+#
+# Refused with exit 65 (the R32 generation must not enter this process): CMD as typed / on PATH / along its symlink
+# chain / its target, its #! interpreter, any path argument, or LD_LIBRARY_PATH/LD_PRELOAD/LD_AUDIT/PYTHONPATH/
+# PYTHONHOME/VIRTUAL_ENV naming an R32 location (/opt/nvidia-gfx-r32*, .../aarch64-linux-gnu/tegra or tegra-egl).
+# Only the bundle that is `current` in its prefix runs (exit 66 otherwise).
+# JNR_GFX_GENERATION/JNR_GFX_BUNDLE/JNR_GFX_GST_DIR are exported.
+set -eu
+B=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+ID=$(sed -n 's/.*"id": *"\(gfx-r36-[0-9a-f]\{12\}\)".*/\1/p' "$B/BUNDLE.json" | head -n1)
+[ -n "$ID" ] || { echo "jnr-r36-gfx: cannot read the bundle id in $B" >&2; exit 65; }
+CONF=${JNR_CUDA_CONF:-/etc/nano-reborn/jnr-cuda.conf}
+profile=
+if [ "${1:-}" = --profile ]; then
+    [ $# -ge 2 ] || { echo "usage: jnr-r36-gfx [--profile NAME] CMD [ARGS...]" >&2; exit 64; }
+    profile=$2
+    shift 2
+fi
+[ $# -ge 1 ] || { echo "usage: jnr-r36-gfx [--profile NAME] CMD [ARGS...]" >&2; exit 64; }
+
+refuse() { echo "jnr-r36-gfx: refusing: $1 (R32 driver generation; one generation per process)" >&2; exit 65; }
+R32_RE='(^|[^A-Za-z0-9_.-])/?opt/nvidia-gfx-r32|/aarch64-linux-gnu/tegra(-egl)?(/|$)'
+is_r32_str() { printf '%s\n' "$1" | grep -qE "$R32_RE"; }
+path_r32() {
+    cp=$1
+    case "$cp" in /*) ;; *) cp="$PWD/$cp" ;; esac
+    hops=0
+    while :; do
+        is_r32_str "$cp" && return 0
+        [ -L "$cp" ] || break
+        hops=$((hops + 1)); [ "$hops" -le 40 ] || break
+        nt=$(readlink -- "$cp")
+        case "$nt" in /*) cp=$nt ;; *) cp="$(dirname -- "$cp")/$nt" ;; esac
+    done
+    rp=$(readlink -f -- "$cp" 2>/dev/null || true)
+    [ -n "$rp" ] && is_r32_str "$rp" && return 0
+    return 1
+}
+script_r32() {
+    [ -f "$1" ] || return 1
+    [ "$(head -c 2 -- "$1" 2>/dev/null || true)" = '#!' ] || return 1
+    line=$(head -n 1 -- "$1" | cut -c 3-)
+    set -f
+    # shellcheck disable=SC2086
+    set -- $line
+    set +f
+    [ $# -ge 1 ] || return 1
+    interp=$1
+    if [ "$(basename -- "$interp")" = env ]; then
+        shift
+        while [ $# -ge 1 ]; do case "$1" in -*|*=*) shift ;; *) break ;; esac; done
+        [ $# -ge 1 ] || return 1
+        interp=$(command -v -- "$1" 2>/dev/null || echo "$1")
+    fi
+    path_r32 "$interp"
+}
+
+for v in LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT PYTHONPATH PYTHONHOME VIRTUAL_ENV; do
+    eval "val=\${$v:-}"
+    [ -n "$val" ] || continue
+    is_r32_str "$val" && refuse "$v=$val"
+done
+
+P=$(dirname -- "$B")
+[ "$(readlink -f -- "$P/current" 2>/dev/null || true)" = "$B" ] || {
+    echo "jnr-r36-gfx: $ID is not $P/current; switch with tools/rollback.sh --to $ID" >&2; exit 66; }
+
+ld="$B/lib"
+newpath=
+if [ -n "$profile" ]; then
+    [ -f "$CONF" ] || { echo "jnr-r36-gfx: $CONF missing" >&2; exit 66; }
+    pp=$(awk -v p="$profile" '$1 == p { print $2; exit }' "$CONF")
+    [ -n "$pp" ] && [ -d "$pp/c1/lib" ] && [ -d "$pp/venv/bin" ] || {
+        echo "jnr-r36-gfx: profile $profile not found in $CONF (or no c1/lib, venv/bin)" >&2; exit 66; }
+    # same R36 generation: every driver library both trees hold must be byte-identical
+    for f in "$B"/lib/*; do
+        n=$(basename -- "$f")
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        if [ -e "$pp/c1/lib/$n" ]; then
+            cmp -s -- "$f" "$pp/c1/lib/$n" || { echo "jnr-r36-gfx: $pp/c1/lib/$n differs from $f (not the same R36 driver bytes)" >&2; exit 65; }
+        fi
+    done
+    ld="$pp/c1/lib:$B/lib"
+    newpath="$pp/venv/bin"
+fi
+is_r32_str "$1" && refuse "$1"
+case "$1" in */*) path_r32 "$1" && refuse "$1" ;; esac
+if [ -n "$newpath" ]; then
+    cmd=$(PATH="$newpath:$PATH"; command -v -- "$1" 2>/dev/null || true)
+else
+    cmd=$(command -v -- "$1" 2>/dev/null || true)
+fi
+[ -n "$cmd" ] || { echo "jnr-r36-gfx: $1: not found" >&2; exit 127; }
+case "$cmd" in
+    */*) path_r32 "$cmd" && refuse "$cmd"
+         script_r32 "$(readlink -f -- "$cmd")" && refuse "$cmd (interpreter)" ;;
+esac
+for a in "$@"; do
+    is_r32_str "$a" && refuse "argument $a"
+    case "$a" in
+        */*) if [ -e "$a" ] || [ -L "$a" ]; then
+                 path_r32 "$a" && refuse "argument $a"
+                 script_r32 "$(readlink -f -- "$a")" && refuse "argument $a (interpreter)"
+             fi ;;
+    esac
+done
+
+oldifs=$IFS
+IFS=:
+for d in ${PATH:-/usr/bin:/bin}; do
+    [ -n "$d" ] || continue
+    is_r32_str "$d" && continue
+    newpath=${newpath:+$newpath:}$d
+done
+IFS=$oldifs
+for v in LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT PYTHONHOME PYTHONPATH VIRTUAL_ENV \
+         __EGL_VENDOR_LIBRARY_DIRS __EGL_VENDOR_LIBRARY_FILENAMES \
+         GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0 \
+         GST_REGISTRY GST_REGISTRY_1_0 JNR_CUDA_LIBPATH JNR_CUDA_NODRI; do
+    unset "$v"
+done
+reg=${JNR_GFX_REGISTRY_DIR:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/jnr-r36-gfx}
+mkdir -p "$reg"
+export PATH="${newpath:-/usr/bin:/bin}"
+export LD_LIBRARY_PATH="$ld"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$B/share/glvnd/egl_vendor.d/10_nvidia.json"
+export GST_PLUGIN_PATH_1_0="$B/gst"
+export GST_REGISTRY_1_0="$reg/registry-$ID${profile:+-$profile}.bin"
+export JNR_GFX_GENERATION=r36.4.4
+export JNR_GFX_BUNDLE="$ID"
+export JNR_GFX_GST_DIR="$B/gst"
+export JNR_GFX_PROFILE="${profile:-none}"
+exec "$@"

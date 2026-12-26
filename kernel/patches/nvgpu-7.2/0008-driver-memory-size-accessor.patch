@@ -1,0 +1,29 @@
+--- a/drivers/gpu/nvgpu/os/linux/driver_common.c
++++ b/drivers/gpu/nvgpu/os/linux/driver_common.c
+@@ -34,6 +34,7 @@
+ #include "platform_gk20a.h"
+ #include "module.h"
+ #include "os_linux.h"
++#include "driver_common.h"
+ #include "sysfs.h"
+ #include "ioctl.h"
+ #include "gk20a/regops_gk20a.h"
+@@ -105,7 +106,7 @@
+ {
+ 	gk20a_init_gr(g);
+ 
+-	nvgpu_log_info(g, "total ram pages : %lu", totalram_pages);
++	nvgpu_log_info(g, "total ram pages : %lu", totalram_pages());
+ 	g->gr.max_comptag_mem = totalram_size_in_mb;
+ }
+ 
+--- a/drivers/gpu/nvgpu/os/linux/os_linux.h
++++ b/drivers/gpu/nvgpu/os/linux/os_linux.h
+@@ -187,6 +187,6 @@
+ 
+ #define INTERFACE_NAME "nvhost%s-gpu"
+ 
+-#define totalram_size_in_mb (totalram_pages >> (10 - (PAGE_SHIFT - 10)))
++#define totalram_size_in_mb (totalram_pages() >> (10 - (PAGE_SHIFT - 10)))
+ 
+ #endif

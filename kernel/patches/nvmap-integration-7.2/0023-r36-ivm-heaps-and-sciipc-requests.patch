@@ -1,0 +1,58 @@
+--- a/drivers/video/tegra/nvmap/nvmap_dev.c
++++ b/drivers/video/tegra/nvmap/nvmap_dev.c
+@@ -524,6 +524,35 @@ struct nvmap_r36_query_heap_params {
+ /* R36 DUP_HANDLE: {__u32 handle; __u32 access_flags; __u32 dup_handle;} */
+ #define NVMAP_IOC_R36_DUP_HANDLE _IOWR(NVMAP_IOC_MAGIC, 106, struct nvmap_r36_duplicate_handle)
+ 
++/*
++ * nvmap 0023: the other requests of the R36.4.4 nvmap.h that R32 does not
++ * know. GET_IVM_HEAPS returns the peers of the IVM carveouts; Tegra210 has
++ * none, so the mask is 0. R36 answers the two SciIpc requests with -EPERM
++ * when it is built without NvSciIpc, as here.
++ */
++#define NVMAP_IOC_R36_GET_IVM_HEAPS _IOR(NVMAP_IOC_MAGIC, 21, __u32)
++#define NVMAP_IOC_R36_GET_SCIIPCID _IOR(NVMAP_IOC_MAGIC, 103, __u64[4])
++#define NVMAP_IOC_R36_HANDLE_FROM_SCIIPCID _IOR(NVMAP_IOC_MAGIC, 104, __u64[4])
++
++static long nvmap_ioctl_ivm_heaps_r36(void __user *uarg)
++{
++	u32 mask = 0;
++	int i;
++
++	for (i = 0; i < nvmap_dev->nr_carveouts; i++) {
++		struct nvmap_carveout_node *node = &nvmap_dev->heaps[i];
++		int peer;
++
++		if (!(node->heap_bit & NVMAP_HEAP_CARVEOUT_IVM))
++			continue;
++		peer = nvmap_query_heap_peer(node->carveout);
++		if (peer < 0)
++			return -EINVAL;
++		mask |= BIT(peer);
++	}
++	return put_user(mask, (u32 __user *)uarg);
++}
++
+ static long nvmap_ioctl_r36(struct file *filp, unsigned int cmd,
+ 			    void __user *uarg)
+ {
+@@ -574,6 +603,9 @@ static long nvmap_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 	if (_IOC_TYPE(cmd) != NVMAP_IOC_MAGIC)
+ 		return -ENOTTY;
+ 
++	if (cmd == NVMAP_IOC_R36_GET_SCIIPCID || cmd == NVMAP_IOC_R36_HANDLE_FROM_SCIIPCID)
++		return -EPERM;
++
+ 	/* R36 DUP_HANDLE (nr 106) is the only translated command past R32's MAXNR. */
+ 	if (_IOC_NR(cmd) > NVMAP_IOC_MAXNR && cmd != NVMAP_IOC_R36_DUP_HANDLE)
+ 		return -ENOTTY;
+@@ -583,6 +615,9 @@ static long nvmap_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 	if (err)
+ 		return -EFAULT;
+ 
++	if (cmd == NVMAP_IOC_R36_GET_IVM_HEAPS)
++		return nvmap_ioctl_ivm_heaps_r36(uarg);
++
+ 	if (cmd == NVMAP_IOC_R36_ALLOC || cmd == NVMAP_IOC_R36_QUERY_HEAP_PARAMS ||
+ 	    cmd == NVMAP_IOC_R36_PARAMETERS || cmd == NVMAP_IOC_R36_DUP_HANDLE)
+ 		return nvmap_ioctl_r36(filp, cmd, uarg);

@@ -1,0 +1,12 @@
+--- a/drivers/video/tegra/nvmap/nvmap_dev.c
++++ b/drivers/video/tegra/nvmap/nvmap_dev.c
+@@ -573,7 +573,8 @@
+ 	if (_IOC_TYPE(cmd) != NVMAP_IOC_MAGIC)
+ 		return -ENOTTY;
+ 
+-	if (_IOC_NR(cmd) > NVMAP_IOC_MAXNR)
++	/* R36 DUP_HANDLE (nr 106) is the only translated command past R32's MAXNR. */
++	if (_IOC_NR(cmd) > NVMAP_IOC_MAXNR && cmd != NVMAP_IOC_R36_DUP_HANDLE)
+ 		return -ENOTTY;
+ 
+ 	err = !nvmap_ioctl_access_ok(cmd, uarg);

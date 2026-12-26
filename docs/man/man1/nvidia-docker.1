@@ -1,0 +1,17 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVIDIA\-DOCKER 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+nvidia\-docker \- docker with the NVIDIA runtime
+.SH SYNOPSIS
+.B nvidia\-docker COMMAND [ARGUMENT...]
+.SH DESCRIPTION
+Calls docker. For run and create it adds the NVIDIA runtime and asks for the GPU. All other commands go to docker unchanged.
+.PP
+The variable NV_GPU or NVIDIA_VISIBLE_DEVICES names another value than all.
+.SH EXAMPLES
+.nf
+nvidia\-docker run \-\-rm IMAGE PROGRAM
+.fi
+.SH SEE ALSO
+.BR jsdk\-cdi\-gen (8)

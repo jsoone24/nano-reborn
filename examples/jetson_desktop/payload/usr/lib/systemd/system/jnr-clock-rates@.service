@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nano Reborn: clock rates for one tegrastats
+After=sys-kernel-debug.mount
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/libexec/jetson-desktop/clock-rates
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# Root owns debugfs, so the program needs the user root but no capability.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/sys
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=32M

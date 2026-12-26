@@ -1,0 +1,457 @@
+gpu: host1x: VIC fast timeout owed check: the command processor's position,
+not the DMA fetch pointer
+
+BSP 0182. Fixes three defects of BSP 0176.
+
+1. High: 0176 took "DMAGET outside the head job's slots" as "the head was
+   executed". DMAGET is the DMA fetch pointer and runs ahead of the command
+   processor by the 64-word command FIFO. Now (host1x_fast_signature(), struct
+   host1x_fast_regs):
+   - host1x class (a wait): CBREAD names the syncpoint waited for. Every
+     host1x wait is emitted by the kernel; the arming records the
+     syncpoints the head job itself may wait on (its explicit wait commands
+     and, with serialize, its extra syncpoints). A wait on any other
+     syncpoint is a later job's serialize wait or the head's own end-of-job
+     wait: owed. A wait the head may be in: owed only if DMAGET less the FIFO
+     contents (FIFOSTAT CFNUMEMPTY) and the wait is still beyond the head.
+   - engine class, FIFO empty: owed. Engine class, FIFO not empty: ENGINE as
+     0174; owed in addition only if DMAGET less the FIFO contents is a slot
+     beyond the head.
+2. Medium: the owed confirm no longer depends on the signature being OWED:
+   it needs the owed test and an unmoved syncpoint, so a later job's method
+   queued behind the stalled engine during the 200 ms window does not end
+   it. If the owed test fails there but ENGINE holds, the check goes to
+   0174's confirm with a fresh snapshot. At most 4 phase changes per arming.
+3. Low: DMAGET that has not reached the head (before it, or beyond DMAPUT)
+   is "behind", never owed. DMAPUT is read for this.
+Also: counter handback_changed (syncpoint unmoved, signature gone;
+handback_moved now means the syncpoint moved); the lines carry CBREAD,
+DMAPUT and the position.
+
+Defaults (vic_fast_timeout_ms=0, vic_fast_owed=0): unchanged; with 0174 alone
+the order of its two branches is as before.
+
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -471,6 +471,7 @@ static int host1x_fast_stats_get(char *buf, const struct kernel_param *kp)
+ 	static const char * const n[HOST1X_FAST_STAT_N] = {
+ 		"armed", "engine_seen", "engine_recovered", "owed_seen", "owed_recovered",
+ 		"owed_observed", "handback_none", "handback_moved", "completed",
++		"handback_changed",
+ 	};
+ 	int i, len = 0;
+ 
+@@ -1112,6 +1113,38 @@ static unsigned int job_arm_timeout(struct host1x_cdma *cdma, struct host1x_job
+ 	return t;
+ }
+ 
++/*
++ * BSP 0182: the syncpoints @job itself may sit in a host1x wait on, other
++ * than its own (host1x_fast_signature()): its explicit wait commands, and
++ * with job->serialize the start waits on its extra syncpoints
++ * (channel_hw.c). The own syncpoint's serialize wait is for earlier jobs of
++ * this channel, done before @job heads the queue; its end-of-job wait is for
++ * the engine.
++ */
++static void cdma_fast_head_waits(struct buffer_timeout *t, struct host1x_job *job)
++{
++	unsigned int i;
++
++	t->head_wait_n = 0;
++	t->head_wait_any = false;
++	for (i = 0; i < job->num_cmds + (job->serialize ? job->num_extra_syncpts : 0); i++) {
++		u32 id;
++
++		if (i < job->num_cmds) {
++			if (!job->cmds[i].is_wait)
++				continue;
++			id = job->cmds[i].wait.id;
++		} else {
++			id = job->extra_syncpts[i - job->num_cmds].syncpt->id;
++		}
++		if (t->head_wait_n == HOST1X_FAST_HEAD_WAITS) {
++			t->head_wait_any = true;
++			return;
++		}
++		t->head_waits[t->head_wait_n++] = id;
++	}
++}
++
+ static void cdma_start_timer_locked(struct host1x_cdma *cdma,
+ 				    struct host1x_job *job, unsigned int timeout_ms,
+ 				    bool lent)
+@@ -1166,6 +1199,8 @@ static void cdma_start_timer_locked(struct host1x_cdma *cdma,
+ 		cdma->timeout.owed_mode = job->fast_owed;
+ 		cdma->timeout.head_first = job->first_get;
+ 		cdma->timeout.head_bytes = job->num_slots * 8;
++		cdma_fast_head_waits(&cdma->timeout, job);	/* BSP 0182 */
++		cdma->timeout.fast_hops = 0;
+ 		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_ARMED]);
+ 	}
+ 
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -68,22 +68,128 @@ enum host1x_fast_sig {
+ };
+ 
+ /*
+- * BSP 0176: classify the channel for the fast check (pure; host1x register
+- * values only). @dmaget and @head_first are push-buffer offsets (the
+- * channel's DMASTART is the push buffer base and restarts write job
+- * first_get to DMAPUT/DMAGET); @head_bytes is 8 * num_slots of the head job
+- * and @pb_size the push-buffer size.
++ * BSP 0182: what the fast check reads and knows. DMAGET is the DMA fetch
++ * pointer, not the command processor's position: on T210 the fetch runs ahead
++ * by the command FIFO (64 words; idle FIFOSTAT 0x80100840 = empty, 64 free), so
++ * "DMAGET past the head job" alone does not mean the head's words were
++ * executed.
++ *
++ * The command processor's host1x waits are all emitted by the kernel
++ * (channel_hw.c): a job's serialize wait and its optional end-of-job wait
++ * on its own syncpoints, and the job's explicit wait commands
++ * (host1x_job_add_wait(): DRM UAPI waits, nvhost prefences). CBREAD holds
++ * the syncpoint of the wait being executed (WAIT_SYNCPT_32, offset 0x50:
++ * the id; WAIT_SYNCPT, offset 0x08: id in bits 31:24). The arming records
++ * the syncpoints the head job itself may wait on (@head_waits).
++ */
++#define HOST1X_FAST_FIFO_WORDS		64	/* T210 channel command FIFO depth */
++#define HOST1X_FAST_HEAD_WAITS		4
++#define HOST1X_FAST_WAIT_BYTES		16	/* a wide wait: two push-buffer slots */
++#define HOST1X_FAST_UCLASS_WAIT		0x08
++#define HOST1X_FAST_UCLASS_WAIT_32	0x50
++#define HOST1X_FAST_HOPS		4	/* fast-check phase changes per arming */
++
++enum host1x_fast_where {
++	HOST1X_FAST_WHERE_INSIDE = 0,	/* DMAGET inside the head job's slots */
++	HOST1X_FAST_WHERE_PAST,		/* between the head's end and DMAPUT */
++	HOST1X_FAST_WHERE_BEHIND,	/* not yet at the head (before it, or beyond DMAPUT) */
++};
++
++struct host1x_fast_regs {
++	u32 cbclass, cboffset, cbread;	/* HOST1X_SYNC_CBSTAT fields, HOST1X_SYNC_CBREAD */
++	bool fifo_empty;		/* FIFOSTAT CFEMPTY */
++	u32 fifo_free;			/* FIFOSTAT CFNUMEMPTY (bits 10:0) */
++	u32 dmaget, dmaput;		/* push-buffer offsets */
++	u32 head_first, head_bytes;	/* the armed job: first_get, 8 * num_slots */
++	u32 pb_size;
++	u32 head_waits[HOST1X_FAST_HEAD_WAITS];	/* syncpoints the head may wait on */
++	unsigned int head_wait_n;
++	bool head_wait_any;		/* more than fit: any wait may be the head's */
++};
++
++struct host1x_fast_result {
++	enum host1x_fast_sig sig;
++	enum host1x_fast_where where;
++	/*
++	 * Every word of the head job was executed and its completion is owed
++	 * by the engine. Independent of @sig: also set with ENGINE when the
++	 * blocked method provably belongs to a later job.
++	 */
++	bool owed;
++};
++
++/* The syncpoint of the host1x wait the command processor is in; -1: unknown. */
++static inline int host1x_fast_wait_id(const struct host1x_fast_regs *g)
++{
++	if (g->cboffset == HOST1X_FAST_UCLASS_WAIT_32)
++		return g->cbread & 0xffff;
++	if (g->cboffset == HOST1X_FAST_UCLASS_WAIT)
++		return g->cbread >> 24;
++	return -1;
++}
++
++static inline bool host1x_fast_head_may_wait(const struct host1x_fast_regs *g, int id)
++{
++	unsigned int i;
++
++	if (id < 0 || g->head_wait_any)
++		return true;
++	for (i = 0; i < g->head_wait_n && i < HOST1X_FAST_HEAD_WAITS; i++)
++		if (g->head_waits[i] == (u32)id)
++			return true;
++	return false;
++}
++
++/*
++ * BSP 0176/0182: classify the channel for the fast check (pure; register
++ * values and the arming record only).
++ *
++ * where: DMAGET relative to the head job's slots and DMAPUT (circular).
++ * owed, only with DMAGET past the head:
++ * - engine class, FIFO empty: everything fetched was executed.
++ * - engine class, FIFO not empty: only if DMAGET less the FIFO contents is
++ *   still a slot beyond the head (the blocked method is a later job's).
++ * - host1x class (a wait): if the head job has no wait on that syncpoint,
++ *   the wait is a later job's (its serialize wait) or the head's own
++ *   end-of-job wait: owed. If the head may wait on it, only if DMAGET less
++ *   the FIFO contents and the wait itself is beyond the head.
++ * The FIFO also holds gather words, which are not push-buffer bytes, so the
++ * subtraction is a lower bound of the position: it can miss, not invent.
++ * sig: ENGINE as 0174 (engine class, FIFO not empty), else OWED if owed.
+  */
+-static inline enum host1x_fast_sig host1x_fast_signature(bool engine_class, bool fifo_empty,
+-							 u32 dmaget, u32 head_first,
+-							 u32 head_bytes, u32 pb_size)
++static inline struct host1x_fast_result host1x_fast_signature(const struct host1x_fast_regs *g)
+ {
+-	if (engine_class && !fifo_empty)
+-		return HOST1X_FAST_SIG_ENGINE;
+-	if (head_bytes && pb_size && head_bytes < pb_size &&
+-	    ((dmaget + pb_size - head_first % pb_size) % pb_size) >= head_bytes)
+-		return HOST1X_FAST_SIG_OWED;
+-	return HOST1X_FAST_SIG_NONE;
++	struct host1x_fast_result res = { HOST1X_FAST_SIG_NONE, HOST1X_FAST_WHERE_INSIDE, false };
++	bool engine_class = g->cbclass != 0x1;	/* HOST1X_CLASS_HOST1X */
++	u32 dist, put, fifo;
++	s64 pos;
++
++	if (engine_class && !g->fifo_empty)
++		res.sig = HOST1X_FAST_SIG_ENGINE;
++	if (!g->head_bytes || !g->pb_size || g->head_bytes >= g->pb_size)
++		return res;
++	dist = (g->dmaget % g->pb_size + g->pb_size - g->head_first % g->pb_size) % g->pb_size;
++	put = (g->dmaput % g->pb_size + g->pb_size - g->head_first % g->pb_size) % g->pb_size;
++	if (dist < g->head_bytes)
++		return res;
++	if (dist > put) {
++		res.where = HOST1X_FAST_WHERE_BEHIND;
++		return res;
++	}
++	res.where = HOST1X_FAST_WHERE_PAST;
++	fifo = g->fifo_empty ? 0 :
++	       HOST1X_FAST_FIFO_WORDS - (g->fifo_free < HOST1X_FAST_FIFO_WORDS ? g->fifo_free :
++					 HOST1X_FAST_FIFO_WORDS);
++	pos = (s64)dist - 4 * (s64)fifo;
++	if (engine_class)
++		res.owed = g->fifo_empty || pos >= (s64)g->head_bytes + 8;
++	else if (!host1x_fast_head_may_wait(g, host1x_fast_wait_id(g)))
++		res.owed = true;
++	else
++		res.owed = pos - HOST1X_FAST_WAIT_BYTES >= (s64)g->head_bytes;
++	if (res.owed && res.sig == HOST1X_FAST_SIG_NONE)
++		res.sig = HOST1X_FAST_SIG_OWED;
++	return res;
+ }
+ 
+ /* BSP 0176: fast check outcome counters (host1x.timeout_fast_stats, read-only) */
+@@ -97,6 +203,7 @@ enum host1x_fast_stat {
+ 	HOST1X_FAST_STAT_HANDBACK_NONE,
+ 	HOST1X_FAST_STAT_HANDBACK_MOVED,
+ 	HOST1X_FAST_STAT_COMPLETED,
++	HOST1X_FAST_STAT_HANDBACK_CHANGED,	/* BSP 0182: syncpoint unmoved, signature gone */
+ 	HOST1X_FAST_STAT_N,
+ };
+ extern atomic_t host1x_fast_stats[HOST1X_FAST_STAT_N];
+@@ -121,6 +228,11 @@ struct buffer_timeout {
+ 	/* BSP 0176: owed-completion check of this arming */
+ 	u8 owed_mode;			/* host1x_job.fast_owed of the armed job */
+ 	u32 head_first, head_bytes;	/* push-buffer slots of the armed job */
++	/* BSP 0182: syncpoints the armed job itself may wait on; phase changes */
++	u32 head_waits[HOST1X_FAST_HEAD_WAITS];
++	u8 head_wait_n;
++	bool head_wait_any;
++	u8 fast_hops;
+ 	/* context timeout information */
+ 	struct host1x_client *client;
+ };
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -432,11 +432,12 @@ struct cdma_timeout_tail {
+ static bool cdma_timeout_fast_check(struct host1x *host, struct host1x_cdma *cdma,
+ 				    struct host1x_channel *ch, ktime_t now)
+ {
++	static const char * const where[] = { "inside", "past", "behind" };
+ 	struct buffer_timeout *t = &cdma->timeout;
+ 	u32 val = host1x_syncpt_load(t->syncpt);
+-	u32 cbstat = 0, cbread = 0, dmaget = 0, fifostat = 0;
+-	enum host1x_fast_sig sig = HOST1X_FAST_SIG_NONE;
+-	bool engine = false, observed = false;
++	u32 cbstat = 0, cbread = 0, dmaget = 0, dmaput = 0, fifostat = 0;
++	struct host1x_fast_result res = { HOST1X_FAST_SIG_NONE, HOST1X_FAST_WHERE_INSIDE, false };
++	bool engine = false, observed = false, same;
+ 	s64 left;
+ 
+ 	if ((s32)(val - t->syncpt_val) >= 0) {
+@@ -444,43 +445,64 @@ static bool cdma_timeout_fast_check(struct host1x *host, struct host1x_cdma *cdm
+ 		return true;
+ 	}
+ #if HOST1X_HW < 6
+-	fifostat = host1x_ch_readl(ch, HOST1X_CHANNEL_FIFOSTAT);
+-	cbstat = host1x_sync_readl(host, HOST1X_SYNC_CBSTAT(ch->id));
+-	cbread = host1x_sync_readl(host, HOST1X_SYNC_CBREAD(ch->id));
+-	dmaget = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
+-	/* BSP 0176: 0174's rule (ENGINE) plus the owed-completion rule (OWED) */
+-	sig = host1x_fast_signature(HOST1X_SYNC_CBSTAT_CBCLASS_V(cbstat) != HOST1X_CLASS_HOST1X,
+-				    HOST1X_CHANNEL_FIFOSTAT_CFEMPTY_V(fifostat),
+-				    dmaget, t->head_first, t->head_bytes, cdma->push_buffer.size);
+-	engine = sig == HOST1X_FAST_SIG_ENGINE;
++	{
++		struct host1x_fast_regs g = {
++			.head_first = t->head_first, .head_bytes = t->head_bytes,
++			.pb_size = cdma->push_buffer.size,
++			.head_wait_n = t->head_wait_n, .head_wait_any = t->head_wait_any,
++		};
++
++		fifostat = host1x_ch_readl(ch, HOST1X_CHANNEL_FIFOSTAT);
++		cbstat = host1x_sync_readl(host, HOST1X_SYNC_CBSTAT(ch->id));
++		cbread = host1x_sync_readl(host, HOST1X_SYNC_CBREAD(ch->id));
++		dmaget = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
++		dmaput = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAPUT);
++		g.cbclass = HOST1X_SYNC_CBSTAT_CBCLASS_V(cbstat);
++		g.cboffset = HOST1X_SYNC_CBSTAT_CBOFFSET_V(cbstat);
++		g.cbread = cbread;
++		g.fifo_empty = HOST1X_CHANNEL_FIFOSTAT_CFEMPTY_V(fifostat);
++		g.fifo_free = fifostat & 0x7ff;
++		g.dmaget = dmaget;
++		g.dmaput = dmaput;
++		memcpy(g.head_waits, t->head_waits, sizeof(g.head_waits));
++		/*
++		 * BSP 0176/0182: 0174's rule (ENGINE) and, separately, whether
++		 * the head job was executed and its completion is owed.
++		 */
++		res = host1x_fast_signature(&g);
++		engine = res.sig == HOST1X_FAST_SIG_ENGINE;
++	}
+ #endif
++	same = t->snap_syncpt == t->syncpt && t->snap_val == val;
++
++	/* BSP 0174: the confirm window of an engine method stall */
++	if (t->phase == HOST1X_TIMEOUT_PHASE_CONFIRM && engine && same &&
++	    t->snap_cbstat == cbstat && t->snap_cbread == cbread && t->snap_dmaget == dmaget) {
++		dev_warn_ratelimited(host->dev,
++				     "timeout: channel %u (%s), syncpt %u value %u threshold %u: engine method stalled (CBSTAT %08x CBREAD %08x DMAGET %08x unchanged for %lld ms), recovering %lld ms after arming instead of %u ms (fast check %u ms, BSP 0174)\n",
++				     ch->id, dev_name(ch->dev), t->syncpt->id, val, t->syncpt_val,
++				     cbstat, cbread, dmaget, ktime_ms_delta(now, t->confirm_ktime),
++				     ktime_ms_delta(now, t->start_ktime), t->timeout_ms, t->fast_ms);
++		/* a re-arm during the recovery gets the rest of the full timeout */
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_ENGINE_RECOVERED]);
++		t->phase = HOST1X_TIMEOUT_PHASE_FULL;
++		return true;
++	}
+ 	/*
+-	 * BSP 0176: the engine owes the armed job's completion: every word of
+-	 * the job was fetched. Confirm that its syncpoint does not move for
+-	 * HOST1X_TIMEOUT_OWED_CONFIRM_MS.
++	 * BSP 0176: the engine owes the armed job's completion, and its
++	 * syncpoint did not move for HOST1X_TIMEOUT_OWED_CONFIRM_MS. BSP 0182:
++	 * the owed test is the corrected one (host1x_fast_signature()) and
++	 * does not depend on ENGINE: a later job's method queued behind the
++	 * stalled engine during the window does not end the confirm.
+ 	 */
+-	if ((t->phase == HOST1X_TIMEOUT_PHASE_FAST || t->phase == HOST1X_TIMEOUT_PHASE_CONFIRM) &&
+-	    sig == HOST1X_FAST_SIG_OWED && t->owed_mode) {
+-		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_OWED_SEEN]);
+-		t->snap_syncpt = t->syncpt;
+-		t->snap_val = val;
+-		t->snap_cbstat = cbstat;
+-		t->snap_cbread = cbread;
+-		t->snap_dmaget = dmaget;
+-		t->phase = HOST1X_TIMEOUT_PHASE_OWED;
+-		t->confirm_ktime = now;
+-		schedule_delayed_work(&t->wq, msecs_to_jiffies(HOST1X_TIMEOUT_OWED_CONFIRM_MS));
+-		return false;
+-	}
+-	if (t->phase == HOST1X_TIMEOUT_PHASE_OWED && sig == HOST1X_FAST_SIG_OWED &&
+-	    t->snap_syncpt == t->syncpt && t->snap_val == val) {
++	if (t->phase == HOST1X_TIMEOUT_PHASE_OWED && res.owed && same) {
+ 		if (t->owed_mode >= 2) {
+ 			atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_OWED_RECOVERED]);
+ 			dev_warn_ratelimited(host->dev,
+-					     "timeout: channel %u (%s), syncpt %u value %u threshold %u: the engine owes the job's completion (job fetched, CBSTAT %08x FIFOSTAT %08x DMAGET %08x, job %08x+%u, no progress for %lld ms), recovering %lld ms after arming instead of %u ms (BSP 0176)\n",
++					     "timeout: channel %u (%s), syncpt %u value %u threshold %u: the engine owes the job's completion (job executed, CBSTAT %08x CBREAD %08x FIFOSTAT %08x DMAGET %08x DMAPUT %08x, job %08x+%u, no progress for %lld ms), recovering %lld ms after arming instead of %u ms (BSP 0176)\n",
+ 					     ch->id, dev_name(ch->dev), t->syncpt->id, val, t->syncpt_val,
+-					     cbstat, fifostat, dmaget, t->head_first, t->head_bytes,
+-					     ktime_ms_delta(now, t->confirm_ktime),
++					     cbstat, cbread, fifostat, dmaget, dmaput, t->head_first,
++					     t->head_bytes, ktime_ms_delta(now, t->confirm_ktime),
+ 					     ktime_ms_delta(now, t->start_ktime), t->timeout_ms);
+ 			t->phase = HOST1X_TIMEOUT_PHASE_FULL;
+ 			return true;
+@@ -488,12 +510,19 @@ static bool cdma_timeout_fast_check(struct host1x *host, struct host1x_cdma *cdm
+ 		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_OWED_OBSERVED]);
+ 		observed = true;
+ 		dev_info_ratelimited(host->dev,
+-				     "timeout work: channel %u: the engine owes the job's completion (CBSTAT %08x FIFOSTAT %08x DMAGET %08x, job %08x+%u, %lld ms after arming), observe only, full timeout kept (tegra_drm.vic_fast_owed=1, BSP 0176)\n",
+-				     ch->id, cbstat, fifostat, dmaget, t->head_first, t->head_bytes,
+-				     ktime_ms_delta(now, t->start_ktime));
++				     "timeout work: channel %u: the engine owes the job's completion (CBSTAT %08x CBREAD %08x FIFOSTAT %08x DMAGET %08x DMAPUT %08x, job %08x+%u, %lld ms after arming), observe only, full timeout kept (tegra_drm.vic_fast_owed=1, BSP 0176)\n",
++				     ch->id, cbstat, cbread, fifostat, dmaget, dmaput, t->head_first,
++				     t->head_bytes, ktime_ms_delta(now, t->start_ktime));
+ 		/* goes on to the full timeout below */
+ 	}
+-	if (t->phase == HOST1X_TIMEOUT_PHASE_FAST && engine) {
++	/*
++	 * BSP 0174: an engine method stall seen at the fast check. BSP 0182:
++	 * also from the owed window when the head is not provably executed
++	 * (fresh snapshot; at most HOST1X_FAST_HOPS phase changes per arming).
++	 */
++	if (!observed && engine && t->fast_hops < HOST1X_FAST_HOPS &&
++	    (t->phase == HOST1X_TIMEOUT_PHASE_FAST ||
++	     (t->phase == HOST1X_TIMEOUT_PHASE_OWED && !res.owed && same))) {
+ 		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_ENGINE_SEEN]);
+ 		t->snap_syncpt = t->syncpt;
+ 		t->snap_val = val;
+@@ -502,27 +531,37 @@ static bool cdma_timeout_fast_check(struct host1x *host, struct host1x_cdma *cdm
+ 		t->snap_dmaget = dmaget;
+ 		t->phase = HOST1X_TIMEOUT_PHASE_CONFIRM;
+ 		t->confirm_ktime = now;
++		t->fast_hops++;
+ 		schedule_delayed_work(&t->wq, msecs_to_jiffies(HOST1X_TIMEOUT_FAST_CONFIRM_MS));
+ 		return false;
+ 	}
+-	if (t->phase == HOST1X_TIMEOUT_PHASE_CONFIRM && engine && t->snap_syncpt == t->syncpt &&
+-	    t->snap_val == val && t->snap_cbstat == cbstat && t->snap_cbread == cbread &&
+-	    t->snap_dmaget == dmaget) {
+-		dev_warn_ratelimited(host->dev,
+-				     "timeout: channel %u (%s), syncpt %u value %u threshold %u: engine method stalled (CBSTAT %08x CBREAD %08x DMAGET %08x unchanged for %lld ms), recovering %lld ms after arming instead of %u ms (fast check %u ms, BSP 0174)\n",
+-				     ch->id, dev_name(ch->dev), t->syncpt->id, val, t->syncpt_val,
+-				     cbstat, cbread, dmaget, ktime_ms_delta(now, t->confirm_ktime),
+-				     ktime_ms_delta(now, t->start_ktime), t->timeout_ms, t->fast_ms);
+-		/* a re-arm during the recovery gets the rest of the full timeout */
+-		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_ENGINE_RECOVERED]);
+-		t->phase = HOST1X_TIMEOUT_PHASE_FULL;
+-		return true;
++	/*
++	 * BSP 0176: owed at the fast check, or in 0174's confirm window once
++	 * its register comparison failed (the FIFO drained meanwhile).
++	 */
++	if (!observed && res.owed && t->owed_mode && t->fast_hops < HOST1X_FAST_HOPS &&
++	    (t->phase == HOST1X_TIMEOUT_PHASE_FAST || t->phase == HOST1X_TIMEOUT_PHASE_CONFIRM)) {
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_OWED_SEEN]);
++		t->snap_syncpt = t->syncpt;
++		t->snap_val = val;
++		t->snap_cbstat = cbstat;
++		t->snap_cbread = cbread;
++		t->snap_dmaget = dmaget;
++		t->phase = HOST1X_TIMEOUT_PHASE_OWED;
++		t->confirm_ktime = now;
++		t->fast_hops++;
++		schedule_delayed_work(&t->wq, msecs_to_jiffies(HOST1X_TIMEOUT_OWED_CONFIRM_MS));
++		return false;
+ 	}
+ 
+-	/* a host1x wait, progress, or no stall signature: the full timeout */
++	/*
++	 * A host1x wait of the head, progress, or no stall signature: the full
++	 * timeout. BSP 0182: "moved" only if the watched syncpoint moved.
++	 */
+ 	if (!observed)
+ 		atomic_inc(&host1x_fast_stats[t->phase == HOST1X_TIMEOUT_PHASE_FAST ?
+ 					      HOST1X_FAST_STAT_HANDBACK_NONE :
++					      same ? HOST1X_FAST_STAT_HANDBACK_CHANGED :
+ 					      HOST1X_FAST_STAT_HANDBACK_MOVED]);
+ 	t->phase = HOST1X_TIMEOUT_PHASE_FULL;
+ 	left = host1x_cdma_timeout_left(t, now);
+@@ -535,9 +574,9 @@ static bool cdma_timeout_fast_check(struct host1x *host, struct host1x_cdma *cdm
+ 	 */
+ 	if (!observed)
+ 		dev_info_ratelimited(host->dev,
+-			     "timeout work: channel %u: no engine stall at the fast check (CBSTAT %08x FIFOSTAT %08x DMAGET %08x, job %08x+%u, signature %d), %lld ms of the %u ms timeout left (BSP 0174/0176)\n",
+-			     ch->id, cbstat, fifostat, dmaget, t->head_first, t->head_bytes, sig,
+-			     left, t->timeout_ms);
++			     "timeout work: channel %u: no engine stall at the fast check (CBSTAT %08x CBREAD %08x FIFOSTAT %08x DMAGET %08x DMAPUT %08x, job %08x+%u, DMAGET %s the job, signature %d owed %d), %lld ms of the %u ms timeout left (BSP 0174/0176)\n",
++			     ch->id, cbstat, cbread, fifostat, dmaget, dmaput, t->head_first,
++			     t->head_bytes, where[res.where], res.sig, res.owed, left, t->timeout_ms);
+ 	return false;
+ }
+ 

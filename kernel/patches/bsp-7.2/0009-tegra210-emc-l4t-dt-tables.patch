@@ -1,0 +1,456 @@
+--- a/drivers/memory/tegra/Makefile
++++ b/drivers/memory/tegra/Makefile
+@@ -27,4 +27,4 @@
+ obj-$(CONFIG_ARCH_TEGRA_234_SOC) += tegra186-emc.o
+ obj-$(CONFIG_ARCH_TEGRA_264_SOC) += tegra186-emc.o
+ 
+-tegra210-emc-y := tegra210-emc-core.o tegra210-emc-cc-r21021.o
++tegra210-emc-y := tegra210-emc-core.o tegra210-emc-cc-r21021.o tegra210-emc-l4t.o
+--- a/drivers/memory/tegra/tegra210-emc-core.c
++++ b/drivers/memory/tegra/tegra210-emc-core.c
+@@ -1598,7 +1598,8 @@
+ {
+ 	unsigned int i;
+ 
+-	for (i = 0; i < emc->num_timings; i++)
++	/* Only offered rates (L4T tables: up to max_khz). */
++	for (i = 0; i < emc->provider.num_configs; i++)
+ 		if (rate == emc->timings[i].rate * 1000UL)
+ 			return true;
+ 
+@@ -1612,7 +1613,7 @@
+ 	const char *prefix = "";
+ 	unsigned int i;
+ 
+-	for (i = 0; i < emc->num_timings; i++) {
++	for (i = 0; i < emc->provider.num_configs; i++) {
+ 		seq_printf(s, "%s%u", prefix, emc->timings[i].rate * 1000);
+ 		prefix = " ";
+ 	}
+@@ -1723,7 +1724,8 @@
+ 	emc->debugfs.min_rate = ULONG_MAX;
+ 	emc->debugfs.max_rate = 0;
+ 
+-	for (i = 0; i < emc->num_timings; i++) {
++	/* The clock rate range follows the offered rates. */
++	for (i = 0; i < emc->provider.num_configs; i++) {
+ 		if (emc->timings[i].rate * 1000UL < emc->debugfs.min_rate)
+ 			emc->debugfs.min_rate = emc->timings[i].rate * 1000UL;
+ 
+@@ -1755,6 +1757,25 @@
+ 			    &tegra210_emc_debug_max_rate_fops);
+ 	debugfs_create_file("temperature", 0644, emc->debugfs.root, emc,
+ 			    &tegra210_emc_debug_temperature_fops);
++
++	/*
++	 * The tables in use, byte for byte, so their hashes can be checked
++	 * against the bootloader's DT on hardware.
++	 */
++	for (i = 0; i < 2; i++) {
++		struct tegra210_emc_timing *t = i ? emc->derated : emc->nominal;
++		struct debugfs_blob_wrapper *blob;
++
++		if (!t)
++			continue;
++		blob = devm_kzalloc(dev, sizeof(*blob), GFP_KERNEL);
++		if (!blob)
++			continue;
++		blob->data = t;
++		blob->size = emc->num_timings * sizeof(*t);
++		debugfs_create_blob(i ? "derated_table" : "nominal_table", 0400,
++				    emc->debugfs.root, blob);
++	}
+ }
+ 
+ static void tegra210_emc_detect(struct tegra210_emc *emc)
+@@ -1807,12 +1828,18 @@
+ 	return 0;
+ }
+ 
++/* Highest EMC rate offered from L4T-format tables (kHz). */
++static unsigned int tegra210_emc_max_khz = 204000;
++module_param_named(max_khz, tegra210_emc_max_khz, uint, 0444);
++MODULE_PARM_DESC(max_khz, "highest EMC rate offered from L4T-format tables (kHz)");
++
+ static int tegra210_emc_probe(struct platform_device *pdev)
+ {
+ 	struct thermal_cooling_device *cd;
+ 	unsigned long current_rate;
+ 	struct tegra210_emc *emc;
+ 	struct device_node *np;
++	bool l4t_tables = false;
+ 	unsigned int i;
+ 	int err;
+ 
+@@ -1846,17 +1873,32 @@
+ 	tegra210_emc_detect(emc);
+ 	np = pdev->dev.of_node;
+ 
+-	/* attach to the nominal and (optional) derated tables */
+-	err = of_reserved_mem_device_init_by_name(emc->dev, np, "nominal");
++	/*
++	 * Jetson Nano: the L4T U-Boot copies cboot's EMC node, with its
++	 * bootloader-trained tables in the L4T DT format (marked by
++	 * nvidia,use-ram-code). Its memory-region phandles refer to cboot's
++	 * own DT and are meaningless here, where the same numbers name
++	 * unrelated nodes, so the L4T tables are authoritative.
++	 */
++	if (of_property_read_bool(np, "nvidia,use-ram-code")) {
++		err = tegra210_emc_parse_l4t_tables(emc, np);
++		if (!err)
++			l4t_tables = true;
++	} else {
++		/* attach to the nominal and (optional) derated tables */
++		err = of_reserved_mem_device_init_by_name(emc->dev, np, "nominal");
++	}
+ 	if (err < 0) {
+ 		dev_err(emc->dev, "failed to get nominal EMC table: %d\n", err);
+ 		return err;
+ 	}
+ 
+-	err = of_reserved_mem_device_init_by_name(emc->dev, np, "derated");
+-	if (err < 0 && err != -ENODEV) {
+-		dev_err(emc->dev, "failed to get derated EMC table: %d\n", err);
+-		goto release;
++	if (!l4t_tables) {
++		err = of_reserved_mem_device_init_by_name(emc->dev, np, "derated");
++		if (err < 0 && err != -ENODEV) {
++			dev_err(emc->dev, "failed to get derated EMC table: %d\n", err);
++			goto release;
++		}
+ 	}
+ 
+ 	/* validate the tables */
+@@ -1928,6 +1970,26 @@
+ 	}
+ 
+ 	emc->provider.num_configs = emc->num_timings;
++	if (l4t_tables) {
++		unsigned int cur = emc->last - emc->timings;
++
++		/*
++		 * Offer only rates up to max_khz (default: the 204 MHz boot
++		 * rate) until a qualified test raises it. The tables are sorted
++		 * by rate; the current timing is always offered.
++		 */
++		for (i = 1; i < emc->num_timings; i++)
++			if (emc->timings[i].rate > tegra210_emc_max_khz)
++				break;
++		if (i <= cur) {
++			dev_warn(emc->dev, "boot EMC rate %u kHz above max_khz\n",
++				 emc->last->rate);
++			i = cur + 1;
++		}
++		emc->provider.num_configs = i;
++		dev_info(emc->dev, "L4T EMC tables: %u of %u rates offered (max_khz=%u)\n",
++			 i, emc->num_timings, tegra210_emc_max_khz);
++	}
+ 
+ 	for (i = 0; i < emc->provider.num_configs; i++) {
+ 		struct tegra210_emc_timing *timing = &emc->timings[i];
+--- a/drivers/memory/tegra/tegra210-emc-l4t.c
++++ b/drivers/memory/tegra/tegra210-emc-l4t.c
+@@ -0,0 +1,293 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Tegra210 EMC tables in the L4T R32 device-tree format.
++ *
++ * On a Jetson Nano running L4T, /proc/device-tree has the trained EMC
++ * tables as emc-table@<group> nodes (nvidia,ram-code) holding
++ * nvidia,tegra21-emc-table[-derated] children. The L4T U-Boot (dt-edit.c)
++ * copies that node into the kernel DT when the phandles match. The
++ * upstream driver expects the same tables as packed struct
++ * tegra210_emc_timing arrays in reserved memory instead.
++ *
++ * The L4T struct emc_table and struct tegra210_emc_timing have the same 75
++ * members in the same order; every member has exactly one L4T property
++ * (kernel-4.9 drivers/memory/tegra/tegra210-dt-parse.c reads the same
++ * properties). This
++ * parser is strict: a missing property, a wrong element count, a string that
++ * does not fit, a register count other than the upstream array size,
++ * revision other than 7, non-increasing rates or voltages, or derated rates
++ * that differ from the nominal ones reject the whole table set.
++ */
++#include <linux/device.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/sort.h>
++#include <linux/string.h>
++#include <soc/tegra/fuse.h>
++
++#include "tegra210-emc.h"
++
++#define L4T_EMC_NOMINAL	"nvidia,tegra21-emc-table"
++#define L4T_EMC_DERATED	"nvidia,tegra21-emc-table-derated"
++#define L4T_EMC_REVISION	7
++/* Same bound as the reserved-memory table loader (tegra210-emc-table.c). */
++#define L4T_EMC_MAX_FREQS	16
++
++struct l4t_emc_field {
++	const char *prop;
++	size_t offset;
++	unsigned int cells;	/* u32 elements; 0 for a string */
++	size_t size;		/* string buffer size */
++};
++
++#define CELLS(member, name, n) \
++	{ name, offsetof(struct tegra210_emc_timing, member), n, 0 }
++#define ARRAY(member, name) \
++	CELLS(member, name, ARRAY_SIZE(((struct tegra210_emc_timing *)0)->member))
++#define STRING(member, name) \
++	{ name, offsetof(struct tegra210_emc_timing, member), 0, \
++	  sizeof(((struct tegra210_emc_timing *)0)->member) }
++#define U32(member, name) CELLS(member, name, 1)
++
++static const struct l4t_emc_field l4t_emc_fields[] = {
++	U32(revision, "nvidia,revision"),
++	STRING(dvfs_ver, "nvidia,dvfs-version"),
++	U32(rate, "clock-frequency"),
++	U32(min_volt, "nvidia,emc-min-mv"),
++	U32(gpu_min_volt, "nvidia,gk20a-min-mv"),
++	STRING(clock_src, "nvidia,source"),
++	U32(clk_src_emc, "nvidia,src-sel-reg"),
++	U32(needs_training, "nvidia,needs-training"),
++	U32(training_pattern, "nvidia,training_pattern"),
++	U32(trained, "nvidia,trained"),
++	U32(periodic_training, "nvidia,periodic_training"),
++	U32(trained_dram_clktree[0], "nvidia,trained_dram_clktree_c0d0u0"),
++	U32(trained_dram_clktree[1], "nvidia,trained_dram_clktree_c0d0u1"),
++	U32(trained_dram_clktree[2], "nvidia,trained_dram_clktree_c0d1u0"),
++	U32(trained_dram_clktree[3], "nvidia,trained_dram_clktree_c0d1u1"),
++	U32(trained_dram_clktree[4], "nvidia,trained_dram_clktree_c1d0u0"),
++	U32(trained_dram_clktree[5], "nvidia,trained_dram_clktree_c1d0u1"),
++	U32(trained_dram_clktree[6], "nvidia,trained_dram_clktree_c1d1u0"),
++	U32(trained_dram_clktree[7], "nvidia,trained_dram_clktree_c1d1u1"),
++	U32(current_dram_clktree[0], "nvidia,current_dram_clktree_c0d0u0"),
++	U32(current_dram_clktree[1], "nvidia,current_dram_clktree_c0d0u1"),
++	U32(current_dram_clktree[2], "nvidia,current_dram_clktree_c0d1u0"),
++	U32(current_dram_clktree[3], "nvidia,current_dram_clktree_c0d1u1"),
++	U32(current_dram_clktree[4], "nvidia,current_dram_clktree_c1d0u0"),
++	U32(current_dram_clktree[5], "nvidia,current_dram_clktree_c1d0u1"),
++	U32(current_dram_clktree[6], "nvidia,current_dram_clktree_c1d1u0"),
++	U32(current_dram_clktree[7], "nvidia,current_dram_clktree_c1d1u1"),
++	U32(run_clocks, "nvidia,run_clocks"),
++	U32(tree_margin, "nvidia,tree_margin"),
++	U32(num_burst, "nvidia,burst-regs-num"),
++	U32(num_burst_per_ch, "nvidia,burst-regs-per-ch-num"),
++	U32(num_trim, "nvidia,trim-regs-num"),
++	U32(num_trim_per_ch, "nvidia,trim-regs-per-ch-num"),
++	U32(num_mc_regs, "nvidia,burst-mc-regs-num"),
++	U32(num_up_down, "nvidia,la-scale-regs-num"),
++	U32(vref_num, "nvidia,vref-regs-num"),
++	U32(training_mod_num, "nvidia,training-mod-regs-num"),
++	U32(dram_timing_num, "nvidia,dram-timing-regs-num"),
++	ARRAY(ptfv_list, "nvidia,ptfv"),
++	ARRAY(burst_regs, "nvidia,emc-registers"),
++	ARRAY(burst_reg_per_ch, "nvidia,emc-burst-regs-per-ch"),
++	ARRAY(shadow_regs_ca_train, "nvidia,emc-shadow-regs-ca-train"),
++	ARRAY(shadow_regs_quse_train, "nvidia,emc-shadow-regs-quse-train"),
++	ARRAY(shadow_regs_rdwr_train, "nvidia,emc-shadow-regs-rdwr-train"),
++	ARRAY(trim_regs, "nvidia,emc-trim-regs"),
++	ARRAY(trim_perch_regs, "nvidia,emc-trim-regs-per-ch"),
++	ARRAY(vref_perch_regs, "nvidia,emc-vref-regs"),
++	ARRAY(dram_timings, "nvidia,emc-dram-timing-regs"),
++	ARRAY(training_mod_regs, "nvidia,emc-training-mod-regs"),
++	ARRAY(save_restore_mod_regs, "nvidia,emc-save-restore-mod-regs"),
++	ARRAY(burst_mc_regs, "nvidia,emc-burst-mc-regs"),
++	ARRAY(la_scale_regs, "nvidia,emc-la-scale-regs"),
++	U32(min_mrs_wait, "nvidia,min-mrs-wait"),
++	U32(emc_mrw, "nvidia,emc-mrw"),
++	U32(emc_mrw2, "nvidia,emc-mrw2"),
++	U32(emc_mrw3, "nvidia,emc-mrw3"),
++	U32(emc_mrw4, "nvidia,emc-mrw4"),
++	U32(emc_mrw9, "nvidia,emc-mrw9"),
++	U32(emc_mrs, "nvidia,emc-mrs"),
++	U32(emc_emrs, "nvidia,emc-emrs"),
++	U32(emc_emrs2, "nvidia,emc-emrs2"),
++	U32(emc_auto_cal_config, "nvidia,emc-auto-cal-config"),
++	U32(emc_auto_cal_config2, "nvidia,emc-auto-cal-config2"),
++	U32(emc_auto_cal_config3, "nvidia,emc-auto-cal-config3"),
++	U32(emc_auto_cal_config4, "nvidia,emc-auto-cal-config4"),
++	U32(emc_auto_cal_config5, "nvidia,emc-auto-cal-config5"),
++	U32(emc_auto_cal_config6, "nvidia,emc-auto-cal-config6"),
++	U32(emc_auto_cal_config7, "nvidia,emc-auto-cal-config7"),
++	U32(emc_auto_cal_config8, "nvidia,emc-auto-cal-config8"),
++	U32(emc_cfg_2, "nvidia,emc-cfg-2"),
++	U32(emc_sel_dpd_ctrl, "nvidia,emc-sel-dpd-ctrl"),
++	U32(emc_fdpd_ctrl_cmd_no_ramp, "nvidia,emc-fdpd-ctrl-cmd-no-ramp"),
++	U32(dll_clk_src, "nvidia,dll-clk-src"),
++	U32(clk_out_enb_x_0_clk_enb_emc_dll, "nvidia,clk-out-enb-x-0-clk-enb-emc-dll"),
++	U32(latency, "nvidia,emc-clock-latency-change"),
++};
++
++/* Every member of struct tegra210_emc_timing is covered exactly once. */
++static_assert(ARRAY_SIZE(l4t_emc_fields) == 75);
++static_assert(sizeof(struct tegra210_emc_timing) == 4928);
++
++static int l4t_emc_parse_one(struct device *dev, struct device_node *np,
++			     struct tegra210_emc_timing *t)
++{
++	const struct {
++		size_t num;
++		size_t want;
++	} counts[] = {
++		{ offsetof(struct tegra210_emc_timing, num_burst), ARRAY_SIZE(t->burst_regs) },
++		{ offsetof(struct tegra210_emc_timing, num_burst_per_ch), ARRAY_SIZE(t->burst_reg_per_ch) },
++		{ offsetof(struct tegra210_emc_timing, num_trim), ARRAY_SIZE(t->trim_regs) },
++		{ offsetof(struct tegra210_emc_timing, num_trim_per_ch), ARRAY_SIZE(t->trim_perch_regs) },
++		{ offsetof(struct tegra210_emc_timing, num_mc_regs), ARRAY_SIZE(t->burst_mc_regs) },
++		{ offsetof(struct tegra210_emc_timing, num_up_down), ARRAY_SIZE(t->la_scale_regs) },
++		{ offsetof(struct tegra210_emc_timing, vref_num), ARRAY_SIZE(t->vref_perch_regs) },
++		{ offsetof(struct tegra210_emc_timing, training_mod_num), ARRAY_SIZE(t->training_mod_regs) },
++		{ offsetof(struct tegra210_emc_timing, dram_timing_num), ARRAY_SIZE(t->dram_timings) },
++	};
++	u8 *base = (u8 *)t;
++	unsigned int i;
++	int n, err;
++
++	for (i = 0; i < ARRAY_SIZE(l4t_emc_fields); i++) {
++		const struct l4t_emc_field *f = &l4t_emc_fields[i];
++
++		if (!f->cells) {
++			const char *s;
++
++			err = of_property_read_string(np, f->prop, &s);
++			if (err || strlen(s) >= f->size)
++				goto bad;
++			/* One string only. */
++			if (of_property_count_strings(np, f->prop) != 1)
++				goto bad;
++			strscpy((char *)base + f->offset, s, f->size);
++			continue;
++		}
++		n = of_property_count_u32_elems(np, f->prop);
++		if (n != f->cells)
++			goto bad;
++		err = of_property_read_u32_array(np, f->prop, (u32 *)(base + f->offset), f->cells);
++		if (err)
++			goto bad;
++		continue;
++bad:
++		dev_err(dev, "L4T EMC table %pOF: bad %s\n", np, f->prop);
++		return -EINVAL;
++	}
++	for (i = 0; i < ARRAY_SIZE(counts); i++) {
++		if (*(u32 *)(base + counts[i].num) != counts[i].want) {
++			dev_err(dev, "L4T EMC table %pOF: register count %u at +%zu, expected %zu\n",
++				np, *(u32 *)(base + counts[i].num), counts[i].num, counts[i].want);
++			return -EINVAL;
++		}
++	}
++	if (t->revision != L4T_EMC_REVISION) {
++		dev_err(dev, "L4T EMC table %pOF: revision %u\n", np, t->revision);
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int l4t_emc_cmp(const void *a, const void *b)
++{
++	const struct tegra210_emc_timing *x = a, *y = b;
++
++	return (x->rate > y->rate) - (x->rate < y->rate);
++}
++
++static int l4t_emc_parse_set(struct device *dev, struct device_node *group,
++			     const char *compat, struct tegra210_emc_timing **out)
++{
++	struct tegra210_emc_timing *t;
++	struct device_node *np;
++	unsigned int n = 0, i = 0;
++	int err;
++
++	for_each_child_of_node(group, np)
++		if (of_device_is_compatible(np, compat))
++			n++;
++	if (!n)
++		return 0;
++	if (n > L4T_EMC_MAX_FREQS)
++		return -EINVAL;
++	t = devm_kcalloc(dev, n, sizeof(*t), GFP_KERNEL);
++	if (!t)
++		return -ENOMEM;
++	for_each_child_of_node(group, np) {
++		if (!of_device_is_compatible(np, compat))
++			continue;
++		err = l4t_emc_parse_one(dev, np, &t[i++]);
++		if (err) {
++			of_node_put(np);
++			return err;
++		}
++	}
++	sort(t, n, sizeof(*t), l4t_emc_cmp, NULL);
++	for (i = 1; i < n; i++) {
++		if (t[i].rate <= t[i - 1].rate || t[i].min_volt < t[i - 1].min_volt) {
++			dev_err(dev, "L4T EMC tables: rates/voltages not increasing\n");
++			return -EINVAL;
++		}
++	}
++	*out = t;
++	return n;
++}
++
++/*
++ * Fill emc->nominal/derated/num_timings from L4T-format nodes under the EMC
++ * node. -ENODEV when the node carries no L4T tables.
++ */
++int tegra210_emc_parse_l4t_tables(struct tegra210_emc *emc, struct device_node *np)
++{
++	struct tegra210_emc_timing *nominal = NULL, *derated = NULL;
++	struct device_node *child, *group = NULL;
++	u32 ram_code = tegra_read_ram_code(), code;
++	int num, num_derated, i;
++
++	if (!of_property_read_bool(np, "nvidia,use-ram-code"))
++		return -ENODEV;
++	for_each_child_of_node(np, child) {
++		if (of_property_read_u32(child, "nvidia,ram-code", &code) || code != ram_code)
++			continue;
++		if (group) {
++			of_node_put(child);
++			of_node_put(group);
++			dev_err(emc->dev, "several L4T EMC table groups for RAM code %u\n", ram_code);
++			return -EINVAL;
++		}
++		group = of_node_get(child);
++	}
++	if (!group) {
++		dev_err(emc->dev, "no L4T EMC table group for RAM code %u\n", ram_code);
++		return -ENODEV;
++	}
++
++	num = l4t_emc_parse_set(emc->dev, group, L4T_EMC_NOMINAL, &nominal);
++	num_derated = num > 0 ? l4t_emc_parse_set(emc->dev, group, L4T_EMC_DERATED, &derated) : 0;
++	of_node_put(group);
++	if (num <= 0)
++		return num < 0 ? num : -ENODEV;
++	if (num_derated < 0)
++		return num_derated;
++	if (num_derated && num_derated != num) {
++		dev_err(emc->dev, "%d derated vs. %d nominal L4T EMC tables\n", num_derated, num);
++		return -EINVAL;
++	}
++	for (i = 0; i < num_derated; i++) {
++		if (derated[i].rate != nominal[i].rate) {
++			dev_err(emc->dev, "derated L4T EMC rates differ from nominal\n");
++			return -EINVAL;
++		}
++	}
++
++	emc->nominal = nominal;
++	emc->derated = num_derated ? derated : NULL;
++	emc->num_timings = num;
++	dev_info(emc->dev, "L4T EMC tables for RAM code %u: %d nominal, %d derated, %u..%u kHz\n",
++		 ram_code, num, num_derated, nominal[0].rate, nominal[num - 1].rate);
++	return 0;
++}
+--- a/drivers/memory/tegra/tegra210-emc.h
++++ b/drivers/memory/tegra/tegra210-emc.h
+@@ -994,6 +994,7 @@
+ void tegra210_emc_do_clock_change(struct tegra210_emc *emc, u32 clksrc);
+ void tegra210_emc_set_shadow_bypass(struct tegra210_emc *emc, int set);
+ void tegra210_emc_timing_update(struct tegra210_emc *emc);
++int tegra210_emc_parse_l4t_tables(struct tegra210_emc *emc, struct device_node *np);
+ u32 tegra210_emc_get_dll_state(struct tegra210_emc_timing *next);
+ struct tegra210_emc_timing *tegra210_emc_find_timing(struct tegra210_emc *emc,
+ 						     unsigned long rate);

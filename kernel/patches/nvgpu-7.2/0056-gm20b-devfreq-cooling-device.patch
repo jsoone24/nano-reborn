@@ -1,0 +1,60 @@
+nvgpu 0056: register the GM20B devfreq as a thermal cooling device (L4T "gpu-balanced").
+
+BSP 0061 adds the gpu-thermal passive trip that uses it.
+
+--- a/drivers/gpu/nvgpu/os/linux/os_linux.h
++++ b/drivers/gpu/nvgpu/os/linux/os_linux.h
+@@ -107,6 +107,7 @@
+ 	dev_t cdev_region;
+ 
+ 	struct devfreq *devfreq;
++	struct thermal_cooling_device *devfreq_cooling;
+ 
+ 	struct device_dma_parameters dma_parms;
+ 
+--- a/drivers/gpu/nvgpu/os/linux/scale.c
++++ b/drivers/gpu/nvgpu/os/linux/scale.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include <linux/devfreq.h>
++#include <linux/devfreq_cooling.h>
+ #include <linux/export.h>
+ #include <linux/pm_opp.h>
+ #include <linux/version.h>
+@@ -419,6 +420,23 @@
+ #endif
+ 
+ 		l->devfreq = devfreq;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++		/*
++		 * GPU passive cooling, as L4T R32's "gpu-balanced" cooling
++		 * device: thermal zones that reference the GPU node cap its
++		 * devfreq maximum. Without it a passive-cooled Nano reaches the
++		 * SoC critical trip under sustained GPU load.
++		 */
++		if (devfreq) {
++			struct thermal_cooling_device *cdev;
++
++			cdev = of_devfreq_cooling_register(dev->of_node, devfreq);
++			if (IS_ERR(cdev))
++				nvgpu_warn(g, "no GPU cooling device: %ld", PTR_ERR(cdev));
++			else
++				l->devfreq_cooling = cdev;
++		}
++#endif
+ 	}
+ 
+ #ifdef CONFIG_GK20A_PM_QOS
+@@ -450,6 +468,11 @@
+ 	if (!g->scale_profile)
+ 		return;
+ 
++	if (l->devfreq_cooling) {
++		devfreq_cooling_unregister(l->devfreq_cooling);
++		l->devfreq_cooling = NULL;
++	}
++
+ 	/* Governor stop (monitor drained) before the profile goes. */
+ 	if (l->devfreq) {
+ 		devfreq_remove_device(l->devfreq);

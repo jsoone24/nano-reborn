@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit: run a program in the VPI 1.2 R32 island (opt-in).
+#
+#   jsdk-vpi1-run [--opencv] PROGRAM [ARGS...]
+#
+# VPI 1.2 is the VPI of JetPack 4.6.1 and later 4.6 releases, the last JetPack releases for the Nano. The kit has 1.2.3.
+# It belongs to the R32 driver generation (CUDA 10.2), and R32 and R36 have many library file names in common but belong to different driver generations, so it runs only in its own process, like the R32
+# JPEG and encoder bridges (jnr-hwenc):
+# - a clean environment (env -i): no edition LD_LIBRARY_PATH/PYTHONPATH, no R36 EGL vendor or EGL platform files;
+# - LD_LIBRARY_PATH = the island (/opt/nano-reborn/sdk-kit/vpi1-r32/lib64: libnvvpi.so.1, libcudart.so.10.2, libcufft.so.10)
+#   + the R32 G3 bundle (/opt/nvidia-gfx-r32/current/lib: the R32.7.6 driver libraries);
+# - ld.so --inhibit-cache, so nothing resolves through ld.so.cache (where the edition's R36 libraries are);
+# - the R32 EGL vendor file and an empty EGL external-platform directory (the R36 egl-gbm/-wayland platforms must not
+#   load into an R32 process).
+# Programs built against the island: find_package(vpi 1.2) (the stock /usr/share/vpi1/cmake config; see README).
+# JSDK_VPI1_KEEP_ENV=NAME[,NAME...] passes the named variables through (e.g. DISPLAY for a window sample).
+# --opencv adds /opt/nano-reborn/sdk-kit/vpi1-opencv/lib after the island and G3: links to the kit's OpenCV 4.14
+# libraries only (/usr/local/lib/libopencv_*.so.414), for programs such as the VPI 1.2 samples that read and write
+# images with OpenCV.  The kit's OpenCV has no CUDA modules and no NVIDIA dependency; its system dependencies
+# (libjpeg, libpng, GStreamer, ...) resolve from the default /lib and /usr/lib directories as before.  Without the
+# option the path is the island and G3 only.
+set -eu
+ISL=/opt/nano-reborn/sdk-kit/vpi1-r32
+G3=/opt/nvidia-gfx-r32/current
+OCV=/opt/nano-reborn/sdk-kit/vpi1-opencv/lib
+extra=""
+if [ "${1:-}" = --opencv ]; then
+	shift
+	[ -e "$OCV/libopencv_core.so.414" ] || { echo "jsdk-vpi1-run: no OpenCV link directory at $OCV" >&2; exit 69; }
+	extra=":$OCV"
+fi
+[ $# -ge 1 ] || { echo "usage: jsdk-vpi1-run [--opencv] PROGRAM [ARGS...]" >&2; exit 64; }
+[ -d "$G3/lib" ] || { echo "jsdk-vpi1-run: no R32 G3 bundle at $G3 (the edition's /opt/nvidia-gfx-r32)" >&2; exit 69; }
+[ -e "$ISL/lib64/libnvvpi.so.1" ] || { echo "jsdk-vpi1-run: no VPI 1.2 island at $ISL" >&2; exit 69; }
+prog=$1; shift
+case "$prog" in */*) ;; *) p=$(command -v -- "$prog") || { echo "jsdk-vpi1-run: $prog: not found" >&2; exit 127; }; prog=$p ;; esac
+egl=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/jsdk-vpi1-egl-none.$(id -u)
+mkdir -p "$egl"
+if [ ! -d "$egl" ] || [ ! -O "$egl" ] || [ -L "$egl" ]; then echo "jsdk-vpi1-run: $egl is not a folder of this user" >&2; exit 73; fi
+chmod 700 "$egl"
+# the program's own arguments stay as they are; the kept variables go in front of them
+set -- /lib/ld-linux-aarch64.so.1 --inhibit-cache "$prog" "$@"
+if [ -n "${JSDK_VPI1_KEEP_ENV:-}" ]; then
+	oldifs=$IFS; IFS=,
+	for v in $JSDK_VPI1_KEEP_ENV; do
+		case "$v" in ''|*[!A-Za-z0-9_]*|[0-9]*|LD_*|PYTHON*|__EGL*|__GLX*|EGL_*|GST_*) echo "jsdk-vpi1-run: refusing to pass $v" >&2; exit 65 ;; esac
+		eval "val=\${$v:-}"
+		[ -z "$val" ] || set -- "$v=$val" "$@"
+	done
+	IFS=$oldifs
+fi
+exec env -i PATH=/usr/bin:/bin HOME="${HOME:-/}" LANG=C.UTF-8 \
+	LD_LIBRARY_PATH="$ISL/lib64:$G3/lib$extra" \
+	__EGL_VENDOR_LIBRARY_FILENAMES="$G3/share/glvnd/egl_vendor.d/10_nvidia.json" \
+	__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS="$egl" __EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES="$egl/none.json" \
+	JSDK_VPI1_ISLAND=1 \
+	"$@"

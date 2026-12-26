@@ -1,0 +1,43 @@
+--- a/nvmap_cache.c
++++ b/nvmap_cache.c
+@@ -92,24 +92,30 @@
+ 	op->name = kstrdup("set/ways", GFP_KERNEL);
+ 	BUG_ON(!op->name);
+ }
+-NVMAP_CACHE_OF_DECLARE("nvidia,carveouts", nvmap_cache_of_setup);
++/*
++ * The original selected this through an unterminated __nvmapcache_of_table
++ * linker section that relied on the first entry matching. Linux 7.2.8 has
++ * no linker-script slot for it, so the T210 selection uses an explicit,
++ * terminated match table. T18x/T19x cache-op variants are not ported.
++ */
++static const struct of_device_id nvmap_cache_of_match[] = {
++	{ .compatible = "nvidia,carveouts", .data = nvmap_cache_of_setup },
++	{ }
++};
+ 
+ void nvmap_select_cache_ops(struct device *dev)
+ {
+ 	struct nvmap_chip_cache_op op;
+ 	bool match_found = false;
+-	const struct of_device_id *matches = &__nvmapcache_of_table;
++	const struct of_device_id *match;
+ 
+ 	memset(&op, 0, sizeof(op));
+ 
+-	for (; matches; matches++) {
+-		if (of_device_is_compatible(dev->of_node,
+-					    matches->compatible)) {
+-			const nvmap_setup_chip_cache_fn init_fn = matches->data;
+-			init_fn(&op);
+-			match_found = true;
+-			break;
+-		}
++	match = of_match_node(nvmap_cache_of_match, dev->of_node);
++	if (match) {
++		const nvmap_setup_chip_cache_fn init_fn = match->data;
++		init_fn(&op);
++		match_found = true;
+ 	}
+ 
+ 	if (WARN_ON(match_found == false)) {

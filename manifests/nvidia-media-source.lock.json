@@ -1,0 +1,191 @@
+{
+  "outer_archive": "downloads/nvidia-r32.7.6-public_sources.tbz2",
+  "outer_sha256": "8e2d10fb5a582ab9802d4014740a54140bc204fcdcc29794bfa020a856d807c7",
+  "sources": [
+    {
+      "member": "Linux_for_Tegra/source/public/gst-nvvidconv_src.tbz2",
+      "bytes": 580675,
+      "sha256": "ede0f8ae4f54f477625edafd18d9a176a4bde291723a66b6baba0b2fa4c91cec",
+      "destination": "third_party/sources/nvidia-media-r32.7.6/gst-nvvidconv",
+      "files": [
+        {
+          "path": "gst-nvvidconv/3rdpartyheaders.tbz2",
+          "sha256": "4fa45343e1deb5271af95a63c2205c282fcabaf1c2be5f39b822311c3b59cddc"
+        },
+        {
+          "path": "gst-nvvidconv/Makefile",
+          "sha256": "1d32f1014f2e342a15a68704a9cbac37f1d7436ba9bdad07d04e9c3ea66d367c"
+        },
+        {
+          "path": "gst-nvvidconv/README.txt",
+          "sha256": "078ba2d6a8b2c5051178595b3ad220e935f0a85cdf464586cbf00cc398f093ab"
+        },
+        {
+          "path": "gst-nvvidconv/gstnvvconv.c",
+          "sha256": "1cc72aa52c2c092945a293e782dd84f96683b3e1fedc587a62808be62d3cb589"
+        },
+        {
+          "path": "gst-nvvidconv/gstnvvconv.h",
+          "sha256": "6d694dc45659f2e87f036f4afbf7b777d177e9ee5010cf5c8cf4538ab5a380cf"
+        },
+        {
+          "path": "gst-nvvidconv/nvbuf_utils.h",
+          "sha256": "d18b49f700138a2732181c8e78584fd821967710411f58842868b79e509dd56a"
+        },
+        {
+          "path": "gst-nvvidconv/nvbufsurface.h",
+          "sha256": "097b6b17f6573955dfbde49ac7ea093d047313b57d308c3cd83ef6267ef64e13"
+        }
+      ]
+    },
+    {
+      "member": "Linux_for_Tegra/source/public/gst-nvvideo4linux2_src.tbz2",
+      "bytes": 142835,
+      "sha256": "4a8d5c7e285def3bd15e46940682aef7b33419dd3d8dbd817215f6ff512fece2",
+      "destination": "third_party/sources/nvidia-media-r32.7.6/gst-nvvideo4linux2",
+      "files": [
+        {
+          "path": "gst-v4l2/LICENSE.gst-nvvideo4linux2",
+          "sha256": "7cf11c1217fe876b8babb4e0883b952e4bf72f04f1b9fb995d7ea634a484542d"
+        },
+        {
+          "path": "gst-v4l2/Makefile",
+          "sha256": "82998f4d56a7176fadd7c7748d0e9df0e2cbd36e6b754df0ac8c094197b0bc94"
+        },
+        {
+          "path": "gst-v4l2/README.txt",
+          "sha256": "09c1e9b99f59b0a4ee7961b732783c391647fa4434efe15a2612328ce8f71793"
+        },
+        {
+          "path": "gst-v4l2/ext/types-compat.h",
+          "sha256": "025b36b86a0dbe40e6f1a0cdeea104c05e30b790c46cad767af239675c40c4ed"
+        },
+        {
+          "path": "gst-v4l2/ext/v4l2-common.h",
+          "sha256": "15bebe0be7f30a2f3bbc0c96b3795b2e8a740bfbfd9e0c72624df6a0c75d919c"
+        },
+        {
+          "path": "gst-v4l2/ext/v4l2-controls.h",
+          "sha256": "0e60e1d8821af581972364ada6204ce73f736cc7fea0bff52029b006c5bb2935"
+        },
+        {
+          "path": "gst-v4l2/ext/videodev2.h",
+          "sha256": "30d0773d19ac428e912254eea872dbabd1e7203654a46c44ae92a6d35fa58704"
+        },
+        {
+          "path": "gst-v4l2/gst/gettext.h",
+          "sha256": "250e8473de8e6243e712d6413db04f084af22db83b47190b04a7e5d0e901477b"
+        },
+        {
+          "path": "gst-v4l2/gst/glib-compat-private.h",
+          "sha256": "617c035888cb6f80949f48e3081d2eae56976535a333422642cddd7e964a0732"
+        },
+        {
+          "path": "gst-v4l2/gst/gst-i18n-plugin.h",
+          "sha256": "dc15ebfc522121ae7a40785f91fead7f54bab48337f2dae4621e10ca6ea4d827"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2.c",
+          "sha256": "4236d3df874794740cf6f87c371473505b3e224614b820f4ad102c9b6d732ca5"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2allocator.c",
+          "sha256": "06ef774b27aeee57dcb2161226b870e3e2869ad3e336eec542a3d931e4cfd340"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2allocator.h",
+          "sha256": "7e39b7e17376e1232ab81827b6788d2befe2a1e7d5d7ae58d3dccc9e0c3fe832"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2bufferpool.c",
+          "sha256": "c2817f1b3c811bdfba102691ba19aa57c9761ccdff4746e49fea79e14dd8aa09"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2bufferpool.h",
+          "sha256": "e68f4c9eb1e93118165fdc631da4b16e87522d3681a4dd66547bc51d7a0bcece"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2h264enc.c",
+          "sha256": "c77276dbe8279e1c9e136752b06e90265def90557e9b3c75b3824905c8e0d969"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2h264enc.h",
+          "sha256": "67623f5012ca2d26cdc7edeea82ee1c2c4c37478aabc0fd7ebb5e1e73a571d4f"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2h265enc.c",
+          "sha256": "c89711b090745f673601a83f7c08af7469a2088dd28bdb21051686d9c7fa4927"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2h265enc.h",
+          "sha256": "10adbacd1dad042b6a03b2cac2d551089ac46a0ca48c1e12e8e16ad01aba4b34"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2object.c",
+          "sha256": "c81da3b9ffa9f1dff81778be383bc24f9118e29445fa0948259dcbf7d0960643"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2object.h",
+          "sha256": "dd4f070f6ba613945ac609f8db5c6d62fb64496a7c35b1bd106b6aa3dc23b76a"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2videodec.c",
+          "sha256": "4bd9c99f55700f50c010435281ccf455015c9d8a88a7f8a5c532c0de9faef52b"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2videodec.h",
+          "sha256": "ed53ae8e38a08c1535347409b34e4fbfac2bb2fed05b0b81e431523464fe749e"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2videoenc.c",
+          "sha256": "d4e5b6d66cfc2ac9216cbd2e02b03ea1fff7d1007c7e2cf6cb8a7a86bf69e1df"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2videoenc.h",
+          "sha256": "e3bd044061e520a4bcc5f70428e843833fd2f6a949b61d1916d502c0c81db6a5"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2vp8enc.c",
+          "sha256": "b76dd2c34a90a9ffe421698f4676ed72e9425d59584cca8b5e9187461fbd77ea"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2vp8enc.h",
+          "sha256": "10e067692c354dcbbabbc454ce97b565d261378702a6eca8e85302023842847e"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2vp9enc.c",
+          "sha256": "b0be87d202a42e173309b1c7d8ca49d400ffdb251359bcc9808e194ca754d0a3"
+        },
+        {
+          "path": "gst-v4l2/gstv4l2vp9enc.h",
+          "sha256": "fb6a0a93b6f6573b73301bffada550617e8b616fddb68189cea45e269a480faf"
+        },
+        {
+          "path": "gst-v4l2/v4l2-utils.c",
+          "sha256": "3a5b69d0ec46aab68b93cac735363113c4d0d734fab34f3ffd989de03d53dbf7"
+        },
+        {
+          "path": "gst-v4l2/v4l2-utils.h",
+          "sha256": "9c4495592b567c1b96739dffea063a2187074eef94d9d0fba0524e29bb14c0ae"
+        },
+        {
+          "path": "gst-v4l2/v4l2_calls.c",
+          "sha256": "2dd95c65629815b58b6add3d900540cd6420c4cb6d0566372208ca6f0e768a96"
+        },
+        {
+          "path": "nvbuf_utils.h",
+          "sha256": "d18b49f700138a2732181c8e78584fd821967710411f58842868b79e509dd56a"
+        },
+        {
+          "path": "nvbufsurface.h",
+          "sha256": "097b6b17f6573955dfbde49ac7ea093d047313b57d308c3cd83ef6267ef64e13"
+        },
+        {
+          "path": "v4l2_nv_extensions.h",
+          "sha256": "b45e728fb67a5039852d80f5e7bc2f5a8d38dae425a8da184f888a6070a12f2b"
+        }
+      ]
+    }
+  ],
+  "provenance": "NVIDIA's R32.7.6 public_sources archive. The SHA-256 values were computed from the download; they are not checksums published by NVIDIA."
+}

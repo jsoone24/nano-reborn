@@ -1,0 +1,7 @@
+{
+ "note": "Changes made with fdtput to device trees after the kernel build. Kernel v97 has no patch 0144, which keeps the JPEG engine (NVJPG) away from programs that use the tegra-drm job interface, so its NVJPG node is disabled in both device trees. Kernel v116.9 needs no change.",
+ "overrides": [
+  {"kernel": "v97", "dtb": "nvidia/tegra210-p3450-0000-nvgpu.dtb", "node": "/host1x@50000000/nvjpg@54380000", "property": "status", "value": "disabled"},
+  {"kernel": "v97", "dtb": "nvidia/tegra210-p3450-0000-nvgpu-argus.dtb", "node": "/host1x@50000000/nvjpg@54380000", "property": "status", "value": "disabled"}
+ ]
+}

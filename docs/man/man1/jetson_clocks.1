@@ -1,0 +1,71 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JETSON_CLOCKS 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jetson_clocks \- hold the clocks of the board at their maximum
+.SH SYNOPSIS
+.B jetson_clocks
+.RB [ \-h ]
+.RB [ \-\-show | \-\-store
+.RI [ FILE ]| \fB\-\-restore\fR
+.RI [ FILE ]| \fB\-\-fan\fR ]
+.SH DESCRIPTION
+Without an option, the program holds the CPU, GPU and memory clocks at the maximum of the present power mode. It also turns off the CPU idle states below state 0 and keeps the GPU powered. The board is then as fast as the mode allows, and it uses more power.
+.PP
+The settings last until you restore them or restart the system. The last lines of the output say what is held and what this kernel cannot hold.
+.PP
+Run the program as root.
+.B \-\-show
+also works for other users, but some values are then missing.
+.PP
+This program belongs to Nano Reborn. It has the name and the usual options of the tool in NVIDIA Jetson Linux, but it is not an NVIDIA product.
+.SH OPTIONS
+.TP
+.B \-\-show
+Show the present settings.
+.TP
+.BR \-\-store " [\fIFILE\fR]"
+Save the present settings. Do this before you hold the clocks.
+.TP
+.BR \-\-restore " [\fIFILE\fR]"
+Go back to the saved settings.
+.TP
+.B \-\-fan
+Hold the clocks and run the fan at full speed.
+.TP
+.BR \-h ", " \-\-help
+Show the options.
+.PP
+Without
+.IR FILE ,
+the program uses
+.IR /var/lib/nano\-reborn/l4t_dfs.conf .
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+Error.
+.TP
+.B 2
+Wrong option.
+.SH EXAMPLES
+.nf
+sudo jetson_clocks \-\-store
+sudo jetson_clocks
+sudo jetson_clocks \-\-show
+sudo jetson_clocks \-\-restore
+.fi
+.SH NOTES
+Run
+.B \-\-restore
+before you change the power mode. If the mode has changed since
+.BR \-\-store ,
+the program does not raise an upper limit above that of the present mode.
+.PP
+.B \-\-fan
+has not been tested with a fan.
+.SH SEE ALSO
+.BR nvpmodel (8),
+.BR tegrastats (1)

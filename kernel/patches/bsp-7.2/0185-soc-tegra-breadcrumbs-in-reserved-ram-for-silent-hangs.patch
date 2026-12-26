@@ -1,0 +1,1024 @@
+soc/tegra: breadcrumbs in reserved RAM for hangs that leave no kernel text
+
+BSP 0185. Instrumentation only: no register access, reset, clock, lock or wait
+of any driver is changed, and without a /reserved-memory node compatible
+"jnr,crumbs" (only the test row's DTB has one) every hook is one pointer test.
+
+Candidates for such hangs are register accesses and power or reset transitions
+whose last step is not printed (the "pg up" line is printed after the
+sequence, user-space register dumps print nothing), and consoles lag printk
+and drop lines below the console loglevel.
+
+drivers/soc/tegra/jnr-crumb.c (built in with the PMC driver): records of 32
+bytes written synchronously through a device mapping of the reserved region
+and read back, in two rings (frequent sources apart), a per-CPU heartbeat
+word (hard-irq hrtimer, jnr_crumb.heartbeat_ms, default 100) and a per-CPU
+mark pair for per-register progress. The next boot with the region prints
+the previous boot's last records at warning level and has all of them in
+debugfs jnr-crumb/prev. jnr-crumb/stall stops all CPUs with interrupts off
+on request: the test that records survive the watchdog reset.
+
+Hooks:
+- pmc.c: every step of a partition power up (reset, power, clocks, clamps,
+  reset release, MBIST workaround) and power down.
+- vic.c: runtime suspend and resume steps, the timeout MC flush and reset.
+- isp.c: the engine reset after a channel timeout.
+- nvhost_channel.c: user-space register access (begin, end, the register in
+  flight as the CPU's mark) and the power reference around it.
+- host1x: every timeout recovery stage (also without host1x.timeout_console),
+  the freeze steps, the engine snapshot, the release expedite.
+- tegra-video vi.c: stream start/stop and VI runtime PM.
+- CPU clock transitions (cpufreq notifier, jnr_crumb.cpufreq).
+
+--- a/drivers/gpu/drm/tegra/isp.c
++++ b/drivers/gpu/drm/tegra/isp.c
+@@ -30,6 +30,7 @@
+ #include <linux/reset.h>
+ #include <linux/uaccess.h>
+ 
++#include <soc/tegra/jnr-crumb.h>
+ #include "drm.h"
+ #include "nvhost_channel.h"
+ 
+@@ -109,11 +110,13 @@ static void tegra_isp_engine_reset(void *data)
+ 	struct tegra_isp *isp = data;
+ 	int err;
+ 
++	jnr_crumb(JNR_CRUMB_ISP_RESET, jnr_crumb_tag(dev_name(isp->dev)), 0, 0);	/* BSP 0185 */
+ 	err = reset_control_acquire(isp->rst);
+ 	if (!err) {
+ 		err = reset_control_reset(isp->rst);
+ 		reset_control_release(isp->rst);
+ 	}
++	jnr_crumb(JNR_CRUMB_ISP_RESET | JNR_CRUMB_END, jnr_crumb_tag(dev_name(isp->dev)), 0, err);
+ 	dev_warn(isp->dev, "engine reset after channel timeout: %d\n", err);
+ }
+ 
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -35,6 +35,7 @@
+  * call drains in-flight ioctls) before the client releases its channel.
+  * Submitted jobs hold their own channel, buffer and runtime-PM references.
+  */
++#include <soc/tegra/jnr-crumb.h>
+ #include <linux/anon_inodes.h>
+ #include <linux/clk.h>
+ #include <linux/dma-buf.h>
+@@ -1554,13 +1555,20 @@ static int nvhost_chan_get_syncpoint(struct nvhost_chan_fd *cfd, struct nvhost_r
+ 
+ static int nvhost_chan_power_get(struct nvhost_chan_dev *dev)
+ {
++	int err;
++
++	jnr_crumb(JNR_CRUMB_NVHOST_POWER, jnr_crumb_tag(dev->name + 7), 1, 0);	/* BSP 0185 */
+ 	if (dev->power_get)
+-		return dev->power_get(dev->power_data);
+-	return pm_runtime_resume_and_get(dev->client->dev);
++		err = dev->power_get(dev->power_data);
++	else
++		err = pm_runtime_resume_and_get(dev->client->dev);
++	jnr_crumb(JNR_CRUMB_NVHOST_POWER | JNR_CRUMB_END, jnr_crumb_tag(dev->name + 7), 1, err);
++	return err;
+ }
+ 
+ static void nvhost_chan_power_put(struct nvhost_chan_dev *dev)
+ {
++	jnr_crumb(JNR_CRUMB_NVHOST_POWER, jnr_crumb_tag(dev->name + 7), 0, 0);	/* BSP 0185 */
+ 	if (dev->power_put)
+ 		dev->power_put(dev->power_data);
+ 	else
+@@ -1580,16 +1588,21 @@ static int nvhost_chan_regrdwr(void *data, bool write, u32 offset, u32 *values,
+ 
+ 	if (!dev->regs || offset % 4 || (u64)offset + (u64)count * 4 > dev->regs_size)
+ 		return -EINVAL;
++	/* BSP 0185: raw engine register access for user space */
++	jnr_crumb(JNR_CRUMB_REGRDWR, jnr_crumb_tag(dev->name + 7), offset | (write ? BIT(31) : 0), count);
+ 	err = nvhost_chan_power_get(dev);
+ 	if (err)
+ 		return err;
+ 	for (i = 0; i < count; i++) {
++		jnr_crumb_mark(jnr_crumb_tag(dev->name + 7), (offset + 4 * i) | (write ? BIT(31) : 0));
+ 		if (write)
+ 			writel(values[i], dev->regs + offset + 4 * i);
+ 		else
+ 			values[i] = readl(dev->regs + offset + 4 * i);
+ 	}
++	jnr_crumb_mark(0, 0);
+ 	nvhost_chan_power_put(dev);
++	jnr_crumb(JNR_CRUMB_REGRDWR | JNR_CRUMB_END, jnr_crumb_tag(dev->name + 7), offset, count);
+ 	return 0;
+ }
+ 
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -15,6 +15,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+ 
++#include <soc/tegra/jnr-crumb.h>
+ #include <soc/tegra/pmc.h>
+ 
+ #include "drm.h"
+@@ -410,6 +411,7 @@ static int vic_reset_mc_flushed(struct vic *vic, bool *undrained)
+ 	int err, err2;
+ 
+ 	*undrained = false;
++	jnr_crumb(JNR_CRUMB_VIC_RESET, 0, 0, 0);	/* BSP 0185 */
+ 	err = reset_control_acquire(vic->rst_mc);
+ 	if (err) {
+ 		dev_warn(vic->dev, "channel timeout: acquire of the mc reset failed: %d (BSP 0167)\n", err);
+@@ -429,14 +431,18 @@ static int vic_reset_mc_flushed(struct vic *vic, bool *undrained)
+ 		*undrained = true;
+ 		goto release;
+ 	}
++	jnr_crumb(JNR_CRUMB_VIC_RESET, 1, 0, 0);	/* MC flushed */
+ 	udelay(10);
+ 	err = reset_control_assert(vic->rst_timeout);
++	jnr_crumb(JNR_CRUMB_VIC_RESET, 2, 0, err);	/* engine in reset */
+ 	udelay(10);
+ 	err2 = reset_control_deassert(vic->rst_timeout);
++	jnr_crumb(JNR_CRUMB_VIC_RESET, 3, 0, err2);	/* engine out of reset */
+ 	udelay(10);
+ 	err = err ?: err2;
+ 	err2 = reset_control_deassert(vic->rst_mc);
+ 	err = err ?: err2;
++	jnr_crumb(JNR_CRUMB_VIC_RESET | JNR_CRUMB_END, 4, 0, err);
+ 	dev_warn(vic->dev, "channel timeout: MC flush, engine reset, flush done: %d (BSP 0167)\n", err);
+ release:
+ 	reset_control_release(vic->rst_timeout);
+@@ -854,26 +860,31 @@ static int __maybe_unused vic_runtime_resume(struct device *dev)
+ 	struct vic *vic = dev_get_drvdata(dev);
+ 	int err;
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM, 1, 0, 0);	/* BSP 0185 */
+ 	err = clk_prepare_enable(vic->clk);
+ 	if (err < 0)
+ 		return err;
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM, 1, 1, 0);	/* clock on */
+ 	usleep_range(10, 20);
+ 
+ 	err = reset_control_deassert(vic->rst);
+ 	if (err < 0)
+ 		goto disable;
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM, 1, 2, 0);	/* reset released */
+ 	usleep_range(10, 20);
+ 
+ 	err = vic_load_firmware(vic);
+ 	if (err < 0)
+ 		goto assert;
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM, 1, 3, 0);	/* firmware loaded */
+ 	err = vic_boot(vic);
+ 	if (err < 0)
+ 		goto assert;
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM | JNR_CRUMB_END, 1, 4, 0);
+ 	return 0;
+ 
+ assert:
+@@ -888,16 +899,20 @@ static int __maybe_unused vic_runtime_suspend(struct device *dev)
+ 	struct vic *vic = dev_get_drvdata(dev);
+ 	int err;
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM, 0, 0, 0);	/* BSP 0185 */
+ 	host1x_channel_stop(vic->channel);
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM, 0, 1, 0);	/* channel stopped */
+ 	err = reset_control_assert(vic->rst);
+ 	if (err < 0)
+ 		return err;
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM, 0, 2, 0);	/* reset asserted */
+ 	usleep_range(2000, 4000);
+ 
+ 	clk_disable_unprepare(vic->clk);
+ 
++	jnr_crumb(JNR_CRUMB_VIC_RPM | JNR_CRUMB_END, 0, 3, 0);
+ 	return 0;
+ }
+ 
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -18,6 +18,7 @@
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/timekeeping.h>
++#include <soc/tegra/jnr-crumb.h>
+ #include <trace/events/host1x.h>
+ 
+ #include "cdma.h"
+@@ -672,6 +673,9 @@ void host1x_tstage_enter(struct host1x_cdma *cdma, const char *stage)
+ 	struct host1x_tstage_log *l = &cdma->tstage;
+ 	struct host1x *host1x = cdma_to_host1x(cdma);
+ 
++	/* BSP 0185: also without host1x.timeout_console */
++	jnr_crumb(JNR_CRUMB_H1X_STAGE, cdma_to_channel(cdma)->id, jnr_crumb_tag(stage),
++		  cdma->timeout.syncpt ? cdma->timeout.syncpt->id : 0);
+ 	if (!l->active || !READ_ONCE(host1x_timeout_console))
+ 		return;
+ 	printk_deferred(KERN_ERR "host1x %s: timeout recovery stage begin: channel %u syncpt %u stage %s (BSP 0178)\n",
+@@ -1522,6 +1526,7 @@ static bool cdma_expedite_locked(struct host1x_cdma *cdma, struct host1x_job *he
+ 		schedule_delayed_work(&t->wq, 0);
+ 	}
+ 	atomic_inc(&host1x_release_stats[HOST1X_RELEASE_STAT_EXPEDITED]);
++	jnr_crumb(JNR_CRUMB_H1X_EXPEDITE, cdma_to_channel(cdma)->id, head->syncpt->id, waited_ms);
+ 	dev_warn(host1x->dev,
+ 		 "channel %u (%s) %s: %u jobs still queued after %lld ms, head syncpt %u value %u end %u: its timeout is brought forward (%s, BSP 0184)\n",
+ 		 cdma_to_channel(cdma)->id, dev_name(cdma_to_channel(cdma)->dev), what,
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -9,6 +9,7 @@
+ #include <linux/slab.h>
+ #include <linux/scatterlist.h>
+ #include <linux/dma-mapping.h>
++#include <soc/tegra/jnr-crumb.h>	/* BSP 0185 */
+ 
+ #include "../cdma.h"
+ #include "../channel.h"
+@@ -225,6 +226,7 @@ static void cdma_freeze(struct host1x_cdma *cdma)
+ 	dev_dbg(host->dev, "freezing channel (id %d)\n", ch->id);
+ 
+ 	cdma_hw_cmdproc_stop(host, ch, true);
++	jnr_crumb(JNR_CRUMB_H1X_STAGE, ch->id, jnr_crumb_tag("frz1"), 0);	/* BSP 0185: stopped */
+ 
+ 	dev_dbg(host->dev, "%s: DMA GET 0x%x, PUT HW 0x%x / shadow 0x%x\n",
+ 		__func__, host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET),
+@@ -236,9 +238,11 @@ static void cdma_freeze(struct host1x_cdma *cdma)
+ 	/* BSP 0184: how far the channel DMA got (host1x_cdma_update_sync_queue()) */
+ 	cdma->freeze_get = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
+ 	cdma->freeze_get_valid = true;
++	jnr_crumb(JNR_CRUMB_H1X_STAGE, ch->id, jnr_crumb_tag("frz2"), cdma->freeze_get);	/* DMASTOP */
+ 	host1x_cdma_owed_sample(cdma, &cdma->owed, "dmastop");	/* BSP 0170 */
+ 
+ 	cdma_hw_teardown(host, ch);
++	jnr_crumb(JNR_CRUMB_H1X_STAGE, ch->id, jnr_crumb_tag("frz3"), 0);	/* torn down */
+ 	host1x_cdma_owed_sample(cdma, &cdma->owed, "teardown");	/* BSP 0170 */
+ 
+ 	cdma->running = false;
+@@ -749,6 +753,7 @@ take_lock:
+ 	if (dump >= 1) {
+ 		host1x_cdma_owed_capture(cdma);
+ 		host1x_cdma_owed_sample(cdma, &cdma->owed, "prefreeze");
++		jnr_crumb(JNR_CRUMB_H1X_STAGE, cdma_to_channel(cdma)->id, jnr_crumb_tag("snp1"), 0);
+ 		if (head) {
+ 			if (head->timeout_snapshot_ex)	/* BSP 0171 */
+ 				head->timeout_snapshot_ex(head->engine_reset_data,
+@@ -757,6 +762,7 @@ take_lock:
+ 				 !(cdma->timeout_flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY))
+ 				head->timeout_snapshot(head->engine_reset_data);
+ 		}
++		jnr_crumb(JNR_CRUMB_H1X_STAGE, cdma_to_channel(cdma)->id, jnr_crumb_tag("snp2"), 0);
+ 		host1x_cdma_owed_sample(cdma, &cdma->owed, "snapshot");
+ 	}
+ 	host1x_tstage_mark(cdma, HOST1X_TSTAGE_SNAPSHOT);	/* BSP 0178 */
+--- a/drivers/soc/tegra/Makefile
++++ b/drivers/soc/tegra/Makefile
+@@ -5,6 +5,7 @@ obj-y += cbb/
+ obj-y += common.o
+ obj-$(CONFIG_SOC_TEGRA_FLOWCTRL) += flowctrl.o
+ obj-$(CONFIG_SOC_TEGRA_PMC) += pmc.o
++obj-$(CONFIG_SOC_TEGRA_PMC) += jnr-crumb.o
+ obj-$(CONFIG_TEGRA210_VPR_PROTECT) += tegra210-vpr.o
+ obj-$(CONFIG_TEGRA210_SC7_DIAG) += tegra210-sc7-diag.o
+ obj-$(CONFIG_SOC_TEGRA20_VOLTAGE_COUPLER) += regulators-tegra20.o
+--- /dev/null
++++ b/drivers/soc/tegra/jnr-crumb.c
+@@ -0,0 +1,496 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * BSP 0185: breadcrumbs for hangs that leave no kernel text.
++ *
++ * A silent stall of the whole SoC ends every in-kernel reporter at once, and
++ * the consoles, the pstore console included, run behind printk by the serial
++ * port's backlog and drop lines below the console loglevel. These records are
++ * written synchronously, one per call, through an uncached device mapping of a
++ * reserved, no-map RAM region, and read back, so the last record before a stall
++ * is in DRAM. RAM contents survive the AP watchdog reset as they do for ramoops
++ * (jnr-crumb/stall tests exactly that); the next boot that maps the region
++ * prints the previous boot's last records and each CPU's last heartbeat.
++ *
++ * Active only when the device tree has a /reserved-memory node compatible
++ * "jnr,crumbs" (the test row's DTB). Without it every hook is one pointer
++ * test. A boot without the node does not reserve the region: boot the test
++ * row again directly after the reset.
++ *
++ * Layout: 256-byte header (magic, boot count, the two ring capacities, one
++ * heartbeat word and one mark pair per CPU), then two rings of 32-byte
++ * records: seq, time (ns, 64 bit), id | cpu << 8, a, b, c. Ring 1 (a quarter
++ * of the records) takes the frequent sources, CPU clock transitions and
++ * user-space register access, so that they cannot push the rest out of
++ * ring 0. seq is global and written last; 0 is an empty or torn record.
++ *
++ * jnr_crumb.heartbeat_ms (0644, default 100, 0: once a second): each CPU
++ * stores its clock in the header from a per-CPU hrtimer, so the next boot
++ * shows which CPUs stopped when. jnr_crumb.cpufreq (0644, default Y) and
++ * jnr_crumb.regrdwr (0644, default Y) switch the two frequent sources.
++ * debugfs jnr-crumb/prev: all records of the previous boot; jnr-crumb/cur:
++ * this boot's (copied while writers run: a record being rewritten can show
++ * mixed fields). jnr-crumb/stall (0200): writing "stop-all-cpus" stops every
++ * CPU with interrupts off, which no lockup detector can report, so that the
++ * AP watchdog resets the board: the test that the records survive that
++ * reset. Nothing else does that.
++ */
++#include <linux/cpu.h>
++#include <linux/cpufreq.h>
++#include <linux/debugfs.h>
++#include <linux/hrtimer.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/sched/clock.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/smp.h>
++#include <linux/sort.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++
++#include <soc/tegra/jnr-crumb.h>
++
++#define JNR_CRUMB_MAGIC		0x3252434a	/* "JCR2" */
++#define JNR_CRUMB_HDR		256
++#define JNR_CRUMB_REC		32
++#define JNR_CRUMB_MAX		8192
++#define JNR_CRUMB_CPUS		8
++#define JNR_CRUMB_PRINT0	48	/* records of ring 0 printed at boot */
++#define JNR_CRUMB_PRINT1	16	/* records of ring 1 */
++
++/* header words */
++#define JNR_H_MAGIC		0x00
++#define JNR_H_BOOT		0x04
++#define JNR_H_CAP0		0x08
++#define JNR_H_CAP1		0x0c
++#define JNR_H_HB(cpu)		(0x40 + 4 * (cpu))	/* ms */
++#define JNR_H_MARK(cpu)		(0x80 + 8 * (cpu))	/* tag, value */
++
++/* record words */
++#define JNR_R_SEQ		0x00
++#define JNR_R_T_LO		0x04
++#define JNR_R_T_HI		0x08
++#define JNR_R_ID		0x0c
++#define JNR_R_A			0x10
++#define JNR_R_B			0x14
++#define JNR_R_C			0x18
++
++void __iomem *jnr_crumb_base;
++EXPORT_SYMBOL_GPL(jnr_crumb_base);
++
++static u32 jnr_crumb_cap[2];
++static atomic_t jnr_crumb_seq;
++static atomic_t jnr_crumb_pos[2];
++static u32 jnr_crumb_boot;
++static u8 *jnr_crumb_prev;	/* copy of the region as the previous boot left it */
++static size_t jnr_crumb_size;
++
++static unsigned int jnr_crumb_heartbeat_ms = 100;
++module_param_named(heartbeat_ms, jnr_crumb_heartbeat_ms, uint, 0644);
++MODULE_PARM_DESC(heartbeat_ms, "Per-CPU heartbeat into the breadcrumb header, ms (BSP 0185, default 100, 0: 1000)");
++
++static bool jnr_crumb_cpufreq = true;
++module_param_named(cpufreq, jnr_crumb_cpufreq, bool, 0644);
++MODULE_PARM_DESC(cpufreq, "Record CPU clock transitions (BSP 0185, default Y)");
++
++static bool jnr_crumb_regrdwr = true;
++module_param_named(regrdwr, jnr_crumb_regrdwr, bool, 0644);
++MODULE_PARM_DESC(regrdwr, "Record user-space engine register access (BSP 0185, default Y)");
++
++static const char * const jnr_crumb_names[JNR_CRUMB_IDS] = {
++	[JNR_CRUMB_PG_UP] = "pg_up",
++	[JNR_CRUMB_PG_DOWN] = "pg_down",
++	[JNR_CRUMB_VIC_RPM] = "vic_rpm",
++	[JNR_CRUMB_VIC_RESET] = "vic_reset",
++	[JNR_CRUMB_ISP_RESET] = "isp_reset",
++	[JNR_CRUMB_H1X_STAGE] = "h1x_stage",
++	[JNR_CRUMB_H1X_EXPEDITE] = "h1x_expedite",
++	[JNR_CRUMB_REGRDWR] = "regrdwr",
++	[JNR_CRUMB_VI_STREAM] = "vi_stream",
++	[JNR_CRUMB_VI_RPM] = "vi_rpm",
++	[JNR_CRUMB_CPUFREQ] = "cpufreq",
++	[JNR_CRUMB_NVHOST_POWER] = "nvhost_power",
++	[JNR_CRUMB_SELFTEST] = "selftest",
++};
++
++/*
++ * Any context; no lock. Each call owns one slot of its ring. The mapping is
++ * device memory (no caching, no gathering, writes in order); the read back
++ * returns only after the record's last write reached the RAM.
++ */
++void __jnr_crumb(u32 id, u32 a, u32 b, u32 c)
++{
++	void __iomem *base = READ_ONCE(jnr_crumb_base);
++	unsigned int ring = 0;
++	void __iomem *r;
++	u32 seq, slot;
++	u64 t;
++
++	if (!base)
++		return;
++	switch (id & ~JNR_CRUMB_END) {
++	case JNR_CRUMB_CPUFREQ:
++		if (!READ_ONCE(jnr_crumb_cpufreq))
++			return;
++		ring = 1;
++		break;
++	case JNR_CRUMB_REGRDWR:
++		if (!READ_ONCE(jnr_crumb_regrdwr))
++			return;
++		ring = 1;
++		break;
++	}
++	do {
++		seq = (u32)atomic_inc_return(&jnr_crumb_seq);
++	} while (!seq);
++	slot = (u32)atomic_inc_return(&jnr_crumb_pos[ring]) % jnr_crumb_cap[ring];
++	if (ring)
++		slot += jnr_crumb_cap[0];
++	t = local_clock();
++	r = base + JNR_CRUMB_HDR + (size_t)slot * JNR_CRUMB_REC;
++	writel_relaxed(0, r + JNR_R_SEQ);
++	writel_relaxed(lower_32_bits(t), r + JNR_R_T_LO);
++	writel_relaxed(upper_32_bits(t), r + JNR_R_T_HI);
++	writel_relaxed((id & 0xff) | (raw_smp_processor_id() << 8), r + JNR_R_ID);
++	writel_relaxed(a, r + JNR_R_A);
++	writel_relaxed(b, r + JNR_R_B);
++	writel_relaxed(c, r + JNR_R_C);
++	writel(seq, r + JNR_R_SEQ);
++	(void)readl(r + JNR_R_SEQ);
++}
++EXPORT_SYMBOL_GPL(__jnr_crumb);
++
++void __jnr_crumb_mark(u32 tag, u32 val)
++{
++	void __iomem *base = READ_ONCE(jnr_crumb_base);
++	unsigned int cpu = raw_smp_processor_id();
++
++	if (!base || cpu >= JNR_CRUMB_CPUS)
++		return;
++	writel_relaxed(tag, base + JNR_H_MARK(cpu));
++	writel(val, base + JNR_H_MARK(cpu) + 4);
++	(void)readl(base + JNR_H_MARK(cpu) + 4);
++}
++EXPORT_SYMBOL_GPL(__jnr_crumb_mark);
++
++static u32 jnr_le32(const u8 *p)
++{
++	return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24;
++}
++
++static void jnr_crumb_tag_str(u32 v, char tag[5])
++{
++	int i;
++
++	memset(tag, 0, 5);
++	for (i = 0; i < 4; i++) {
++		u8 ch = v >> (8 * i);
++
++		if (ch < 0x20 || ch >= 0x7f)
++			break;
++		tag[i] = ch;
++	}
++}
++
++/* One valid record of an image of the region as text. */
++static void jnr_crumb_decode(const u8 *img, u32 slot, char *buf, size_t len)
++{
++	const u8 *r = img + JNR_CRUMB_HDR + (size_t)slot * JNR_CRUMB_REC;
++	u32 id = jnr_le32(r + JNR_R_ID), a = jnr_le32(r + JNR_R_A), b = jnr_le32(r + JNR_R_B);
++	u64 t = jnr_le32(r + JNR_R_T_LO) | (u64)jnr_le32(r + JNR_R_T_HI) << 32;
++	u32 what = id & 0x7f;
++	const char *name = what < JNR_CRUMB_IDS ? jnr_crumb_names[what] : NULL;
++	char ta[5] = "", tb[5] = "";
++
++	if (what == JNR_CRUMB_REGRDWR || what == JNR_CRUMB_NVHOST_POWER || what == JNR_CRUMB_ISP_RESET)
++		jnr_crumb_tag_str(a, ta);
++	if (what == JNR_CRUMB_H1X_STAGE)
++		jnr_crumb_tag_str(b, tb);
++	scnprintf(buf, len, "seq %u t %llu.%06llu cpu %u %s%s a %#x%s%s%s b %#x%s%s%s c %#x",
++		  jnr_le32(r + JNR_R_SEQ), t / NSEC_PER_SEC, (t % NSEC_PER_SEC) / 1000,
++		  (id >> 8) & 0xff, name ? name : "?", id & JNR_CRUMB_END ? " end" : "",
++		  a, ta[0] ? " (" : "", ta, ta[0] ? ")" : "",
++		  b, tb[0] ? " (" : "", tb, tb[0] ? ")" : "", jnr_le32(r + JNR_R_C));
++}
++
++static bool jnr_crumb_img_ok(const u8 *img, size_t size, u32 cap[2])
++{
++	cap[0] = jnr_le32(img + JNR_H_CAP0);
++	cap[1] = jnr_le32(img + JNR_H_CAP1);
++	return jnr_le32(img + JNR_H_MAGIC) == JNR_CRUMB_MAGIC && cap[0] && cap[1] &&
++	       cap[0] <= JNR_CRUMB_MAX && cap[1] <= JNR_CRUMB_MAX &&
++	       JNR_CRUMB_HDR + ((size_t)cap[0] + cap[1]) * JNR_CRUMB_REC <= size;
++}
++
++struct jnr_crumb_ent {
++	u32 seq;
++	u32 slot;
++};
++
++/* Oldest first; seq wraps after 4e9 records, which one boot does not reach. */
++static int jnr_crumb_ent_cmp(const void *a, const void *b)
++{
++	const struct jnr_crumb_ent *x = a, *y = b;
++
++	return x->seq < y->seq ? -1 : x->seq > y->seq;
++}
++
++/*
++ * The newest @last[ring] valid records of each ring of an image, merged,
++ * oldest first. @e has room for cap[0] + cap[1] entries.
++ */
++static u32 jnr_crumb_gather(const u8 *img, const u32 cap[2], const u32 last[2],
++			    struct jnr_crumb_ent *e)
++{
++	u32 ring, slot, first = 0, n = 0;
++
++	for (ring = 0; ring < 2; ring++) {
++		u32 start = n, got;
++
++		for (slot = first; slot < first + cap[ring]; slot++) {
++			u32 seq = jnr_le32(img + JNR_CRUMB_HDR + (size_t)slot * JNR_CRUMB_REC);
++
++			if (seq) {
++				e[n].seq = seq;
++				e[n++].slot = slot;
++			}
++		}
++		got = n - start;
++		sort(e + start, got, sizeof(*e), jnr_crumb_ent_cmp, NULL);
++		if (got > last[ring]) {
++			memmove(e + start, e + start + got - last[ring], last[ring] * sizeof(*e));
++			n = start + last[ring];
++		}
++		first += cap[ring];
++	}
++	sort(e, n, sizeof(*e), jnr_crumb_ent_cmp, NULL);
++	return n;
++}
++
++static void jnr_crumb_img_cpus(const u8 *img, char *buf, size_t len, unsigned int cpu, bool *any)
++{
++	u32 hb = jnr_le32(img + JNR_H_HB(cpu));
++	u32 tag = jnr_le32(img + JNR_H_MARK(cpu)), val = jnr_le32(img + JNR_H_MARK(cpu) + 4);
++	char t[5];
++
++	jnr_crumb_tag_str(tag, t);
++	*any = hb || tag || val;
++	scnprintf(buf, len, "cpu %u last heartbeat %u.%03u last mark %s %#x", cpu, hb / 1000,
++		  hb % 1000, t[0] ? t : "-", val);
++}
++
++static void jnr_crumb_show_img(struct seq_file *s, const u8 *img, size_t size)
++{
++	struct jnr_crumb_ent *e;
++	char buf[160];
++	u32 cap[2], n, i;
++	bool any;
++
++	if (!img || !jnr_crumb_img_ok(img, size, cap)) {
++		seq_puts(s, "no records\n");
++		return;
++	}
++	e = kvmalloc_array(cap[0] + cap[1], sizeof(*e), GFP_KERNEL);
++	if (!e)
++		return;
++	seq_printf(s, "boot %u capacity %u + %u\n", jnr_le32(img + JNR_H_BOOT), cap[0], cap[1]);
++	for (i = 0; i < JNR_CRUMB_CPUS; i++) {
++		jnr_crumb_img_cpus(img, buf, sizeof(buf), i, &any);
++		if (any)
++			seq_printf(s, "%s\n", buf);
++	}
++	n = jnr_crumb_gather(img, cap, cap, e);
++	for (i = 0; i < n; i++) {
++		jnr_crumb_decode(img, e[i].slot, buf, sizeof(buf));
++		seq_printf(s, "%s\n", buf);
++	}
++	kvfree(e);
++}
++
++static int jnr_crumb_prev_show(struct seq_file *s, void *unused)
++{
++	jnr_crumb_show_img(s, jnr_crumb_prev, jnr_crumb_size);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(jnr_crumb_prev);
++
++static int jnr_crumb_cur_show(struct seq_file *s, void *unused)
++{
++	u8 *img = vmalloc(jnr_crumb_size);
++
++	if (!img)
++		return -ENOMEM;
++	memcpy_fromio(img, jnr_crumb_base, jnr_crumb_size);
++	jnr_crumb_show_img(s, img, jnr_crumb_size);
++	vfree(img);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(jnr_crumb_cur);
++
++static void jnr_crumb_stall_fn(void *unused)
++{
++	local_irq_disable();
++	jnr_crumb(JNR_CRUMB_SELFTEST, raw_smp_processor_id(), 0, 0);
++	for (;;)
++		cpu_relax();
++}
++
++static ssize_t jnr_crumb_stall_write(struct file *file, const char __user *ubuf, size_t len,
++				     loff_t *ppos)
++{
++	char buf[16] = "";
++
++	if (len >= sizeof(buf) || copy_from_user(buf, ubuf, len))
++		return -EINVAL;
++	if (strcmp(strim(buf), "stop-all-cpus"))
++		return -EINVAL;
++	pr_emerg("jnr-crumb: stopping all CPUs with interrupts off on request (BSP 0185 self test)\n");
++	smp_call_function(jnr_crumb_stall_fn, NULL, 0);
++	jnr_crumb_stall_fn(NULL);
++	return len;
++}
++
++static const struct file_operations jnr_crumb_stall_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = jnr_crumb_stall_write,
++	.llseek = noop_llseek,
++};
++
++static DEFINE_PER_CPU(struct hrtimer, jnr_crumb_hb);
++
++static enum hrtimer_restart jnr_crumb_hb_fn(struct hrtimer *t)
++{
++	unsigned int ms = READ_ONCE(jnr_crumb_heartbeat_ms);
++	unsigned int cpu = raw_smp_processor_id();
++
++	/* one word: a reset cannot leave half a time */
++	if (cpu < JNR_CRUMB_CPUS)
++		writel((u32)div_u64(local_clock(), NSEC_PER_MSEC), jnr_crumb_base + JNR_H_HB(cpu));
++	hrtimer_forward_now(t, ms_to_ktime(ms ? max(ms, 10U) : 1000));
++	return HRTIMER_RESTART;
++}
++
++static int jnr_crumb_cpu_online(unsigned int cpu)
++{
++	struct hrtimer *t = this_cpu_ptr(&jnr_crumb_hb);
++
++	hrtimer_setup(t, jnr_crumb_hb_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL_PINNED_HARD);
++	hrtimer_start(t, ms_to_ktime(100), HRTIMER_MODE_REL_PINNED_HARD);
++	return 0;
++}
++
++static int jnr_crumb_cpu_offline(unsigned int cpu)
++{
++	hrtimer_cancel(this_cpu_ptr(&jnr_crumb_hb));
++	return 0;
++}
++
++static int jnr_crumb_cpufreq_cb(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct cpufreq_freqs *f = data;
++
++	if (event == CPUFREQ_PRECHANGE || event == CPUFREQ_POSTCHANGE)
++		jnr_crumb(JNR_CRUMB_CPUFREQ | (event == CPUFREQ_POSTCHANGE ? JNR_CRUMB_END : 0),
++			  f->policy ? f->policy->cpu : 0, f->old, f->new);
++	return NOTIFY_OK;
++}
++
++static struct notifier_block jnr_crumb_cpufreq_nb = {
++	.notifier_call = jnr_crumb_cpufreq_cb,
++};
++
++/* Map the region, keep what the previous boot left, start this boot's rings. */
++static int __init jnr_crumb_init(void)
++{
++	struct device_node *np = of_find_compatible_node(NULL, NULL, "jnr,crumbs");
++	struct resource res;
++	void __iomem *base;
++	u32 cap, prev_cap[2];
++	size_t i;
++
++	if (!np)
++		return 0;
++	if (of_address_to_resource(np, 0, &res)) {
++		of_node_put(np);
++		return 0;
++	}
++	of_node_put(np);
++	jnr_crumb_size = resource_size(&res);
++	if (jnr_crumb_size < JNR_CRUMB_HDR + 64 * JNR_CRUMB_REC)
++		return 0;
++	base = ioremap(res.start, jnr_crumb_size);
++	if (!base)
++		return 0;
++
++	jnr_crumb_prev = vmalloc(jnr_crumb_size);
++	if (jnr_crumb_prev) {
++		memcpy_fromio(jnr_crumb_prev, base, jnr_crumb_size);
++		if (jnr_crumb_img_ok(jnr_crumb_prev, jnr_crumb_size, prev_cap))
++			jnr_crumb_boot = jnr_le32(jnr_crumb_prev + JNR_H_BOOT);
++	}
++
++	cap = min_t(size_t, (jnr_crumb_size - JNR_CRUMB_HDR) / JNR_CRUMB_REC, JNR_CRUMB_MAX);
++	jnr_crumb_cap[1] = cap / 4;
++	jnr_crumb_cap[0] = cap - jnr_crumb_cap[1];
++	for (i = 0; i < JNR_CRUMB_HDR + (size_t)cap * JNR_CRUMB_REC; i += 4)
++		writel_relaxed(0, base + i);
++	writel_relaxed(jnr_crumb_cap[0], base + JNR_H_CAP0);
++	writel_relaxed(jnr_crumb_cap[1], base + JNR_H_CAP1);
++	writel_relaxed(jnr_crumb_boot + 1, base + JNR_H_BOOT);
++	writel(JNR_CRUMB_MAGIC, base + JNR_H_MAGIC);
++	WRITE_ONCE(jnr_crumb_base, base);
++	pr_info("jnr-crumb: %pR, %u + %u records, boot %u (BSP 0185)\n", &res, jnr_crumb_cap[0],
++		jnr_crumb_cap[1], jnr_crumb_boot + 1);
++	return 0;
++}
++arch_initcall(jnr_crumb_init);
++
++/* Print the tail of the previous boot's rings; heartbeat, cpufreq, debugfs. */
++static int __init jnr_crumb_late(void)
++{
++	static const u32 last[2] = { JNR_CRUMB_PRINT0, JNR_CRUMB_PRINT1 };
++	struct jnr_crumb_ent *e = NULL;
++	struct dentry *d;
++	char buf[160];
++	u32 cap[2], n, i;
++	bool any;
++
++	if (!jnr_crumb_base)
++		return 0;
++	if (jnr_crumb_prev && jnr_crumb_img_ok(jnr_crumb_prev, jnr_crumb_size, cap))
++		e = kvmalloc_array(cap[0] + cap[1], sizeof(*e), GFP_KERNEL);
++	if (e) {
++		n = jnr_crumb_gather(jnr_crumb_prev, cap, last, e);
++		pr_warn("jnr-crumb: previous boot %u: last %u records follow, all in debugfs jnr-crumb/prev (BSP 0185)\n",
++			jnr_le32(jnr_crumb_prev + JNR_H_BOOT), n);
++		for (i = 0; i < JNR_CRUMB_CPUS; i++) {
++			jnr_crumb_img_cpus(jnr_crumb_prev, buf, sizeof(buf), i, &any);
++			if (any)
++				pr_warn("jnr-crumb: prev %s\n", buf);
++		}
++		for (i = 0; i < n; i++) {
++			jnr_crumb_decode(jnr_crumb_prev, e[i].slot, buf, sizeof(buf));
++			pr_warn("jnr-crumb: prev %s\n", buf);
++		}
++		kvfree(e);
++	} else {
++		pr_info("jnr-crumb: no records of a previous boot\n");
++	}
++
++	d = debugfs_create_dir("jnr-crumb", NULL);
++	debugfs_create_file("prev", 0400, d, NULL, &jnr_crumb_prev_fops);
++	debugfs_create_file("cur", 0400, d, NULL, &jnr_crumb_cur_fops);
++	debugfs_create_file("stall", 0200, d, NULL, &jnr_crumb_stall_fops);
++	cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "soc/tegra/jnr-crumb:online", jnr_crumb_cpu_online,
++			  jnr_crumb_cpu_offline);
++	if (IS_ENABLED(CONFIG_CPU_FREQ))
++		cpufreq_register_notifier(&jnr_crumb_cpufreq_nb, CPUFREQ_TRANSITION_NOTIFIER);
++	return 0;
++}
++late_initcall(jnr_crumb_late);
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -53,6 +53,7 @@
+ #include <linux/math64.h>
+ #include <linux/timekeeping.h>
+ 
++#include <soc/tegra/jnr-crumb.h>
+ #include <soc/tegra/common.h>
+ #include <soc/tegra/fuse.h>
+ #include <soc/tegra/pmc.h>
+@@ -872,12 +873,14 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 	int err;
+ 
+ 	t[PG_T_START] = ktime_get_boottime_ns();
++	jnr_crumb(JNR_CRUMB_PG_UP, pg->id, PG_T_START, 0);	/* BSP 0185 */
+ 
+ 	err = reset_control_assert(pg->reset);
+ 	if (err)
+ 		goto trace;
+ 
+ 	t[last = PG_T_RESET] = ktime_get_boottime_ns();
++	jnr_crumb(JNR_CRUMB_PG_UP, pg->id, PG_T_RESET, 0);
+ 	usleep_range(10, 20);
+ 
+ 	err = tegra_powergate_set(pg->pmc, pg->id, true);
+@@ -885,6 +888,7 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 		goto trace;
+ 
+ 	t[last = PG_T_SET] = ktime_get_boottime_ns();
++	jnr_crumb(JNR_CRUMB_PG_UP, pg->id, PG_T_SET, 0);
+ 	usleep_range(10, 20);
+ 
+ 	err = tegra_powergate_prepare_clocks(pg);
+@@ -896,6 +900,7 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 		goto unprepare_clks;
+ 
+ 	t[last = PG_T_CLK] = ktime_get_boottime_ns();
++	jnr_crumb(JNR_CRUMB_PG_UP, pg->id, PG_T_CLK, 0);
+ 	usleep_range(10, 20);
+ 
+ 	err = __tegra_powergate_remove_clamping(pg->pmc, pg->id);
+@@ -903,6 +908,7 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 		goto disable_clks;
+ 
+ 	t[last = PG_T_CLAMP] = ktime_get_boottime_ns();
++	jnr_crumb(JNR_CRUMB_PG_UP, pg->id, PG_T_CLAMP, 0);
+ 	usleep_range(10, 20);
+ 
+ 	err = reset_control_deassert(pg->reset);
+@@ -910,6 +916,7 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 		goto disable_clks;
+ 
+ 	t[last = PG_T_DEASSERT] = ktime_get_boottime_ns();
++	jnr_crumb(JNR_CRUMB_PG_UP, pg->id, PG_T_DEASSERT, 0);
+ 	usleep_range(10, 20);
+ 
+ 	if (pg->pmc->soc->needs_mbist_war)
+@@ -918,6 +925,7 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 		goto disable_clks;
+ 
+ 	t[last = PG_T_WAR] = ktime_get_boottime_ns();
++	jnr_crumb(JNR_CRUMB_PG_UP, pg->id, PG_T_WAR, 0);
+ 
+ 	if (disable_clocks)
+ 		tegra_powergate_disable_clocks(pg);
+@@ -936,6 +944,7 @@ powergate_off:
+ 	tegra_powergate_set(pg->pmc, pg->id, false);
+ 
+ trace:
++	jnr_crumb(JNR_CRUMB_PG_UP | JNR_CRUMB_END, pg->id, last, err);
+ 	tegra_pg_trace_up(pg, t, last, err);
+ 	return err;
+ }
+@@ -945,7 +954,11 @@ static int __tegra_powergate_power_down(struct tegra_powergate *pg);
+ static int tegra_powergate_power_down(struct tegra_powergate *pg)
+ {
+ 	u64 t0 = ktime_get_boottime_ns();
+-	int err = __tegra_powergate_power_down(pg);
++	int err;
++
++	jnr_crumb(JNR_CRUMB_PG_DOWN, pg->id, 0, 0);	/* BSP 0185 */
++	err = __tegra_powergate_power_down(pg);
++	jnr_crumb(JNR_CRUMB_PG_DOWN | JNR_CRUMB_END, pg->id, 5, err);
+ 
+ 	if (tegra_pg_trace)
+ 		pr_info("pg down %s t_ns=%llu end=+%llu us err=%d (BSP 0161)\n",
+@@ -966,19 +979,23 @@ static int __tegra_powergate_power_down(struct tegra_powergate *pg)
+ 	if (err)
+ 		goto unprepare_clks;
+ 
++	jnr_crumb(JNR_CRUMB_PG_DOWN, pg->id, 1, 0);	/* clocks on */
+ 	usleep_range(10, 20);
+ 
+ 	err = reset_control_assert(pg->reset);
+ 	if (err)
+ 		goto disable_clks;
+ 
++	jnr_crumb(JNR_CRUMB_PG_DOWN, pg->id, 2, 0);	/* reset asserted */
+ 	usleep_range(10, 20);
+ 
+ 	tegra_powergate_disable_clocks(pg);
+ 
++	jnr_crumb(JNR_CRUMB_PG_DOWN, pg->id, 3, 0);	/* clocks off */
+ 	usleep_range(10, 20);
+ 
+ 	err = tegra_powergate_set(pg->pmc, pg->id, false);
++	jnr_crumb(JNR_CRUMB_PG_DOWN, pg->id, 4, err);	/* partition off */
+ 	if (err)
+ 		goto assert_resets;
+ 
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -31,6 +31,7 @@
+ #include <soc/tegra/pmc.h>
+ 
+ #include "argus.h"
++#include <soc/tegra/jnr-crumb.h>
+ #include "vi.h"
+ #include "video.h"
+ 
+@@ -481,6 +482,7 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 	 * programmed by user space through /dev/nvhost-vi. Queued buffers
+ 	 * are not filled and return at stream off.
+ 	 */
++	jnr_crumb(JNR_CRUMB_VI_STREAM, 1, chan->portnos[0], tegra_argus_bypass(chan));	/* BSP 0185 */
+ 	if (tegra_argus_bypass(chan)) {
+ 		ret = tegra_argus_start_streaming(chan);
+ 		if (ret < 0)
+@@ -515,10 +517,12 @@ static void tegra_channel_stop_streaming(struct vb2_queue *vq)
+ {
+ 	struct tegra_vi_channel *chan = vb2_get_drv_priv(vq);
+ 
++	jnr_crumb(JNR_CRUMB_VI_STREAM, 0, chan->portnos[0], tegra_argus_streaming(chan));	/* BSP 0185 */
+ 	if (tegra_argus_streaming(chan)) {
+ 		tegra_argus_stop_streaming(chan);
+ 		tegra_channel_release_buffers(chan, VB2_BUF_STATE_ERROR);
+ 		tegra_channel_bw_stop(chan);
++		jnr_crumb(JNR_CRUMB_VI_STREAM | JNR_CRUMB_END, 0, chan->portnos[0], 1);
+ 		return;
+ 	}
+ 
+@@ -526,6 +530,7 @@ static void tegra_channel_stop_streaming(struct vb2_queue *vq)
+ 	tegra_argus_raw_check(chan, false);	/* BSP 0183 */
+ 	tegra_channel_bw_stop(chan);
+ 	pm_runtime_put(chan->vi->dev);
++	jnr_crumb(JNR_CRUMB_VI_STREAM | JNR_CRUMB_END, 0, chan->portnos[0], 0);
+ }
+ 
+ static const struct vb2_ops tegra_channel_queue_qops = {
+@@ -1666,6 +1671,7 @@ static int __maybe_unused vi_runtime_resume(struct device *dev)
+ 	struct tegra_vi *vi = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	jnr_crumb(JNR_CRUMB_VI_RPM, 1, 0, 0);	/* BSP 0185 */
+ 	ret = clk_set_rate(vi->clk, vi->soc->vi_max_clk_hz);
+ 	if (ret) {
+ 		dev_err(dev, "failed to set vi clock rate: %d\n", ret);
+@@ -1685,7 +1691,9 @@ static int __maybe_unused vi_runtime_suspend(struct device *dev)
+ {
+ 	struct tegra_vi *vi = dev_get_drvdata(dev);
+ 
++	jnr_crumb(JNR_CRUMB_VI_RPM, 0, 0, 0);	/* BSP 0185 */
+ 	clk_disable_unprepare(vi->clk);
++	jnr_crumb(JNR_CRUMB_VI_RPM | JNR_CRUMB_END, 0, 0, 0);
+ 
+ 	return 0;
+ }
+--- /dev/null
++++ b/include/soc/tegra/jnr-crumb.h
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * BSP 0185: breadcrumbs in RAM that survive a watchdog reset
++ * (drivers/soc/tegra/jnr-crumb.c). No-ops unless the device tree reserves a
++ * "jnr,crumbs" region.
++ */
++#ifndef __SOC_TEGRA_JNR_CRUMB_H__
++#define __SOC_TEGRA_JNR_CRUMB_H__
++
++#include <linux/compiler.h>
++#include <linux/kconfig.h>
++#include <linux/types.h>
++
++/* An operation's end is its begin id with JNR_CRUMB_END set. */
++#define JNR_CRUMB_END		0x80
++
++enum jnr_crumb_id {
++	JNR_CRUMB_PG_UP = 1,	/* a: powergate id, b: step (0 begin .. 6, end: last step), c: err */
++	JNR_CRUMB_PG_DOWN,	/* a: powergate id, b: step (0 begin .. 4, end: 5), c: err */
++	JNR_CRUMB_VIC_RPM,	/* a: 0 suspend, 1 resume, b: step */
++	JNR_CRUMB_VIC_RESET,	/* a: step (0 begin, 1 MC flush, 2 reset on, 3 reset off, end), c: err */
++	JNR_CRUMB_ISP_RESET,	/* a: device name (4 chars), c: err */
++	JNR_CRUMB_H1X_STAGE,	/* a: channel, b: stage name (4 chars), c: syncpt */
++	JNR_CRUMB_H1X_EXPEDITE,	/* a: channel, b: head syncpt, c: waited ms */
++	JNR_CRUMB_REGRDWR,	/* a: device name (4 chars), b: offset | write << 31, c: count */
++	JNR_CRUMB_VI_STREAM,	/* a: 1 start, 0 stop, b: port, c: Argus bypass */
++	JNR_CRUMB_VI_RPM,	/* a: 0 suspend, 1 resume */
++	JNR_CRUMB_CPUFREQ,	/* a: cpu, b: old kHz, c: new kHz */
++	JNR_CRUMB_NVHOST_POWER,	/* a: device name (4 chars), b: 1 get, 0 put, c: err */
++	JNR_CRUMB_SELFTEST,	/* a: cpu about to stop with interrupts off */
++	JNR_CRUMB_IDS,
++};
++
++#if IS_ENABLED(CONFIG_SOC_TEGRA_PMC)
++extern void __iomem *jnr_crumb_base;
++void __jnr_crumb(u32 id, u32 a, u32 b, u32 c);
++void __jnr_crumb_mark(u32 tag, u32 val);
++
++static inline void jnr_crumb(u32 id, u32 a, u32 b, u32 c)
++{
++	if (unlikely(READ_ONCE(jnr_crumb_base)))
++		__jnr_crumb(id, a, b, c);
++}
++
++/*
++ * This CPU's "about to do" word pair, for accesses too frequent for one
++ * record each (a register dump): overwritten in place.
++ */
++static inline void jnr_crumb_mark(u32 tag, u32 val)
++{
++	if (unlikely(READ_ONCE(jnr_crumb_base)))
++		__jnr_crumb_mark(tag, val);
++}
++#else
++static inline void jnr_crumb(u32 id, u32 a, u32 b, u32 c) { }
++static inline void jnr_crumb_mark(u32 tag, u32 val) { }
++#endif
++
++/* Up to four characters of @s as one word (first character in the low byte). */
++static inline u32 jnr_crumb_tag(const char *s)
++{
++	u32 v = 0;
++	int i;
++
++	for (i = 0; i < 4 && s && s[i]; i++)
++		v |= (u32)(u8)s[i] << (8 * i);
++	return v;
++}
++
++#endif

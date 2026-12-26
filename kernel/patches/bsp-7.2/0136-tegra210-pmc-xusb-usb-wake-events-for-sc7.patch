@@ -1,0 +1,222 @@
+soc/tegra: pmc, usb: xhci-tegra, arm64: tegra210: arm the PMC USB wake events for SC7
+
+Cause (from the kernel sources): in SC7 only the PMC stays powered, and it
+wakes the SoC only for events set in PMC_WAKE_MASK/PMC_WAKE2_MASK. On Tegra210
+those bits are written only by tegra210_pmc_irq_set_wake(), i.e. by
+enable_irq_wake() on an interrupt of the PMC irq domain. The upstream Tegra210
+wake table has rtc (16) and pmu (51), BSP 0037 added power (24); there is no
+USB event. xhci-tegra arms the PMC UTMIP sleepwalk
+(tegra210_pmc_utmi_enable_phy_sleepwalk, including UTMIP_LINE_WAKEUP_EN) but
+its only wake interrupt on Tegra210 is the padctl GIC SPI 49 behind the LIC,
+whose irq_set_wake only updates the LIC LP1 mask (irq-tegra.c tegra_set_wake).
+tegra210_soc has no max_num_wakes, and the DT xusb node has no PMC interrupts.
+So SC7 starts with no USB bit in the PMC wake mask. L4T R32 sets these bits
+from "nvidia,pmc-wakeup" in the xusb node of the Nano: PMC wake 39, 40, 41, 42
+and 44, level high (tegra210-porg-p3448-common.dtsi), all enabled
+unconditionally at LP0 entry.
+
+The fix follows the upstream Tegra234 model:
+- pmc.c: Tegra210 wake events usb2-port-0..3 (39-42) and usb3 (44) as
+  TEGRA_WAKE_SIMPLE (PMC-level only, like Tegra194), so they do not take
+  over the padctl SPI 49 mapping. The 39-42/44 port names are inferred
+  from the R32 DT pattern, not from the TRM.
+- tegra210.dtsi: the xusb node uses interrupts-extended: xHCI and
+  mailbox on the LIC as before, then the five PMC wake events at index 2
+  (WAKE_IRQ_START_INDEX).
+- xhci-tegra.c: tegra210_soc.max_num_wakes = 5; "setup %d wake events"
+  is printed at info level; xhci_tegra.sc7_pmc_wake (default Y, 0644)
+  arms them at system suspend, N keeps the pre-0136 PMC mask for A/B;
+  resume disarms exactly what suspend armed (also on an ELPG exit error).
+- pmc.c T210 SC7 syscore (BSP 0038/0057): read-only logs of the PMC wake
+  mask/level at suspend and of the wake status at resume, before any
+  device resume clears it, to attribute every wake (bit 16 RTC, 39-44 USB).
+
+Risk to the RTC SC7 path: the RTC bit and the SC7 parameters are unchanged.
+New USB bits can end SC7 early (a USB connect/disconnect or any armed port's
+line change, e.g. M.2 Bluetooth on usb2-2); that resumes rather than hangs.
+sc7_pmc_wake=0 or 70090000.usb power/wakeup=disabled removes the bits.
+Hub/VBUS power across SC7 is not changed here.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210.dtsi
++++ b/arch/arm64/boot/dts/nvidia/tegra210.dtsi
+@@ -1088,8 +1088,14 @@
+ 		      <0x0 0x70099000 0x0 0x1000>;
+ 		reg-names = "hcd", "fpci", "ipfs";
+ 
+-		interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+-			     <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>;
++		/* xHCI, mailbox, then the PMC USB wake events (SC7) */
++		interrupts-extended = <&lic GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
++				      <&lic GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>,
++				      <&tegra_pmc 39 IRQ_TYPE_LEVEL_HIGH>,
++				      <&tegra_pmc 40 IRQ_TYPE_LEVEL_HIGH>,
++				      <&tegra_pmc 41 IRQ_TYPE_LEVEL_HIGH>,
++				      <&tegra_pmc 42 IRQ_TYPE_LEVEL_HIGH>,
++				      <&tegra_pmc 44 IRQ_TYPE_LEVEL_HIGH>;
+ 
+ 		clocks = <&tegra_car TEGRA210_CLK_XUSB_HOST>,
+ 			 <&tegra_car TEGRA210_CLK_XUSB_HOST_SRC>,
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -3460,6 +3460,13 @@ static int tegra210_pmc_sc7_syscore_suspend(void *data)
+ 	struct tegra_pmc *pmc = data;
+ 	u32 osc, pmu, off, value;
+ 
++	/* What SC7 starts with: the wake sources armed by the drivers. */
++	pr_info("tegra-pmc: SC7 wake mask %#010x %#010x level %#010x %#010x\n",
++		tegra_pmc_readl(pmc, PMC_WAKE_MASK),
++		tegra_pmc_readl(pmc, PMC_WAKE2_MASK),
++		tegra_pmc_readl(pmc, PMC_WAKE_LEVEL),
++		tegra_pmc_readl(pmc, PMC_WAKE2_LEVEL));
++
+ 	if (!t210_sc7_params)
+ 		return 0;
+ 
+@@ -3489,8 +3496,26 @@ static int tegra210_pmc_sc7_syscore_suspend(void *data)
+ 	return 0;
+ }
+ 
++/*
++ * Read-only: which PMC wake event ended SC7 (bit 16 = RTC, bits 39-44 =
++ * XUSB). This runs before any device resume, so no irq_set_wake() call
++ * has cleared the status yet. On an aborted suspend it shows the status
++ * at that moment.
++ */
++static void tegra210_pmc_sc7_syscore_resume(void *data)
++{
++	struct tegra_pmc *pmc = data;
++
++	pr_info("tegra-pmc: SC7 wake status %#010x %#010x sw %#010x %#010x\n",
++		tegra_pmc_readl(pmc, PMC_WAKE_STATUS),
++		tegra_pmc_readl(pmc, PMC_WAKE2_STATUS),
++		tegra_pmc_readl(pmc, PMC_SW_WAKE_STATUS),
++		tegra_pmc_readl(pmc, PMC_SW_WAKE2_STATUS));
++}
++
+ static const struct syscore_ops tegra210_pmc_sc7_syscore_ops = {
+ 	.suspend = tegra210_pmc_sc7_syscore_suspend,
++	.resume = tegra210_pmc_sc7_syscore_resume,
+ };
+ #endif
+ 
+@@ -3968,6 +3993,23 @@ static const struct tegra_wake_event tegra210_wake_events[] = {
+ 	 * the PMC as parent domain with instance 0 and the GPIO offset.
+ 	 */
+ 	TEGRA_WAKE_GPIO("power", 24, 0, TEGRA_GPIO(X, 5)),
++	/*
++	 * XUSB wake events. In SC7 only the PMC is powered, so a remote wakeup
++	 * seen by the PMC UTMIP sleepwalk logic wakes the SoC only if its bit
++	 * is set in PMC_WAKE2_MASK. The LIC wake mask that the padctl interrupt
++	 * (GIC SPI 49) reaches through enable_irq_wake() is used for LP1 only.
++	 * L4T R32 enables PMC wake 39, 40, 41, 42 and 44 (all level high) in
++	 * the xusb node of the Nano (tegra210-porg-p3448-common.dtsi); 39-42
++	 * are taken to be USB2 ports 0-3 and 44 the SuperSpeed wake from that
++	 * pattern, not from the TRM. These events stop at the PMC level, like
++	 * the Tegra194 USB events: the xHCI driver only arms them with
++	 * enable_irq_wake() and never requests them.
++	 */
++	TEGRA_WAKE_SIMPLE("usb2-port-0", 39),
++	TEGRA_WAKE_SIMPLE("usb2-port-1", 40),
++	TEGRA_WAKE_SIMPLE("usb2-port-2", 41),
++	TEGRA_WAKE_SIMPLE("usb2-port-3", 42),
++	TEGRA_WAKE_SIMPLE("usb3", 44),
+ 	TEGRA_WAKE_IRQ("pmu", 51, 86),
+ };
+ 
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -67,6 +67,17 @@ static bool sc7_skip_aru = true;
+ module_param(sc7_skip_aru, bool, 0644);
+ MODULE_PARM_DESC(sc7_skip_aru, "With sc7_reset: do not restore the ARU port context before the firmware boots (default: Y)");
+ 
++/*
++ * BSP 0136. Tegra210 SC7 powers off everything but the PMC, so a USB remote
++ * wakeup ends SC7 only through the PMC USB wake events (DT interrupts-extended
++ * index 2 on). sc7_pmc_wake=0 leaves them unarmed at system suspend, as
++ * before 0136, while the sleepwalk programming stays as it was; this is the
++ * A/B toggle for the RTC SC7 path. It is read at each system suspend.
++ */
++static bool sc7_pmc_wake = true;
++module_param(sc7_pmc_wake, bool, 0644);
++MODULE_PARM_DESC(sc7_pmc_wake, "Arm the PMC USB wake events at system suspend (default: Y)");
++
+ #define TEGRA_XHCI_SS_HIGH_SPEED 120000000
+ #define TEGRA_XHCI_SS_LOW_SPEED   12000000
+ 
+@@ -353,6 +364,7 @@ struct tegra_xusb {
+ 	struct tegra_xusb_context context;
+ 	u8 lp0_utmi_pad_mask;
+ 	int num_wakes;
++	int num_wakes_armed;
+ };
+ 
+ static struct hc_driver __read_mostly tegra_xhci_hc_driver;
+@@ -1617,7 +1629,7 @@ static int tegra_xusb_setup_wakeup(struct platform_device *pdev, struct tegra_xu
+ 	}
+ 
+ 	tegra->num_wakes = i;
+-	dev_dbg(tegra->dev, "setup %d wake events\n", tegra->num_wakes);
++	dev_info(tegra->dev, "setup %d wake events\n", tegra->num_wakes);
+ 
+ 	return 0;
+ }
+@@ -2529,8 +2541,14 @@ out:
+ 			if (enable_irq_wake(tegra->padctl_irq))
+ 				dev_err(dev, "failed to enable padctl wakes\n");
+ 
+-			for (i = 0; i < tegra->num_wakes; i++)
+-				enable_irq_wake(tegra->wake_irqs[i]);
++			tegra->num_wakes_armed = 0;
++			for (i = 0; sc7_pmc_wake && i < tegra->num_wakes; i++) {
++				if (enable_irq_wake(tegra->wake_irqs[i]))
++					break;
++				tegra->num_wakes_armed++;
++			}
++			dev_info(dev, "system suspend: %d of %d PMC USB wake events armed\n",
++				 tegra->num_wakes_armed, tegra->num_wakes);
+ 		}
+ 	}
+ 
+@@ -2542,6 +2560,7 @@ out:
+ static __maybe_unused int tegra_xusb_resume(struct device *dev)
+ {
+ 	struct tegra_xusb *tegra = dev_get_drvdata(dev);
++	unsigned int i;
+ 	int err;
+ 
+ 	mutex_lock(&tegra->lock);
+@@ -2551,6 +2570,11 @@ static __maybe_unused int tegra_xusb_resume(struct device *dev)
+ 		return 0;
+ 	}
+ 
++	/* Disarm exactly what tegra_xusb_suspend() armed, also on failure. */
++	for (i = 0; i < tegra->num_wakes_armed; i++)
++		disable_irq_wake(tegra->wake_irqs[i]);
++	tegra->num_wakes_armed = 0;
++
+ 	err = tegra_xusb_exit_elpg(tegra, false);
+ 	if (err < 0) {
+ 		mutex_unlock(&tegra->lock);
+@@ -2558,13 +2582,8 @@ static __maybe_unused int tegra_xusb_resume(struct device *dev)
+ 	}
+ 
+ 	if (device_may_wakeup(dev)) {
+-		unsigned int i;
+-
+ 		if (disable_irq_wake(tegra->padctl_irq))
+ 			dev_err(dev, "failed to disable padctl wakes\n");
+-
+-		for (i = 0; i < tegra->num_wakes; i++)
+-			disable_irq_wake(tegra->wake_irqs[i]);
+ 	}
+ 	tegra->suspended = false;
+ 	mutex_unlock(&tegra->lock);
+@@ -2709,6 +2728,8 @@ static const struct tegra_xusb_soc tegra210_soc = {
+ 	.num_supplies = ARRAY_SIZE(tegra210_supply_names),
+ 	.phy_types = tegra210_phy_types,
+ 	.num_types = ARRAY_SIZE(tegra210_phy_types),
++	/* PMC wake 39-42 and 44, from interrupts-extended index 2 on (BSP 0136) */
++	.max_num_wakes = 5,
+ 	.context = &tegra124_xusb_context,
+ 	.ports = {
+ 		.usb2 = { .offset = 4, .count = 4, },

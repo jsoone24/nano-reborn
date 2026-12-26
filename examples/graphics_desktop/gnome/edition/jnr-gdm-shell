@@ -1,0 +1,23 @@
+#!/bin/sh
+# Nano Reborn: the GNOME Shell command of the GDM greeter's org.gnome.Shell.desktop override.
+# The login screen (gdm sets GNOME_SHELL_SESSION_MODE=gdm) runs without Xwayland: --no-x11, no second ibus-daemon
+# -r --xim start. Every other mode (the gnome-initial-setup
+# session) keeps Xwayland (it requires the X11-only gsd-xsettings; without it GNOME showed its failure screen) and puts
+# /usr/libexec/jnr-ibus-initial-setup first in PATH: its ibus-daemon drops gnome-shell's restartDaemon (-r) starts
+# that race the first daemon. exec keeps the PID gnome-session started.
+# The login screen gets the hardware mouse cursor of the user session: GBM_BACKEND=jnr-cursor, set here for
+# gnome-shell and not for the rest of the session. GDM starts its session without systemd, so the unit file
+# 50-jnr-cursor.conf does not reach it. That file is still the one switch: without it, or without the library,
+# nothing is set. libgbm passes over a library that the loader refuses, but a damaged file (cut short) kills the
+# program that loads it. So "true" loads it first; when that dies, nothing is set. Without the backend GNOME draws
+# the pointer with OpenGL.
+case "${GNOME_SHELL_SESSION_MODE:-}" in
+	gdm)
+		library=/usr/lib/aarch64-linux-gnu/gbm/jnr-cursor_gbm.so
+		if [ -r /usr/lib/systemd/user/org.gnome.Shell@wayland.service.d/50-jnr-cursor.conf ] &&
+			[ -r "$library" ] && LD_PRELOAD=$library /usr/bin/true 2>/dev/null; then
+			export GBM_BACKEND=jnr-cursor
+		fi
+		exec /usr/bin/gnome-shell --no-x11 "$@" ;;
+	*) PATH=/usr/libexec/jnr-ibus-initial-setup${PATH:+:$PATH}; export PATH; exec /usr/bin/gnome-shell "$@" ;;
+esac

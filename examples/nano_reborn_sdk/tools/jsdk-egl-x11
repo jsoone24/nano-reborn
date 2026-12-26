@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit (optional, off by default): the jnr-egl-x11 EGL external platform, which gives the
+# NVIDIA R36.4.4 EGL driver an X11/XCB platform on Xwayland (GNOME), through a mailbox EGLStream, a dma-buf and DRI3/
+# Present.  The driver gave no X11 display on Xwayland on the Nano, and NVIDIA's own X11
+# platform (github.com/NVIDIA/egl-x11, README.md) supports only 560 or later series drivers.
+#
+#   jsdk-egl-x11 status
+#   sudo jsdk-egl-x11 enable [xcb|xlib|both]     default xcb (EGL_PLATFORM_XCB_EXT)
+#   sudo jsdk-egl-x11 disable
+#
+# enable adds links /usr/share/egl/egl_external_platform.d/15_jnr_<p>.json -> /opt/nano-reborn/sdk-kit/egl-x11/json/, which
+# every EGL client of the system then reads; disable removes exactly those links.
+# xlib (EGL_PLATFORM_X11_KHR) claims a display only with EGL_PLATFORM=x11 or JNR_EGL_X11_CLAIM=1.
+# Without enabling, one process can use it: __EGL_EXTERNAL_PLATFORM_CONFIG_DIRS=/opt/nano-reborn/sdk-kit/egl-x11/json.
+# Known limits: glFinish-only synchronisation (no explicit fences), no pixmap surfaces, one global mutex.
+set -eu
+# JSDK_EGL_X11_JSON_DIR and JSDK_EGL_PLATFORM_DIR exist for tests on a PC (scratch directories)
+J=${JSDK_EGL_X11_JSON_DIR:-/opt/nano-reborn/sdk-kit/egl-x11/json}
+D=${JSDK_EGL_PLATFORM_DIR:-/usr/share/egl/egl_external_platform.d}
+ours() { [ -L "$D/$1" ] && [ "$(readlink "$D/$1")" = "$J/$1" ]; }
+cmd=${1:-status}
+case "$cmd" in
+status)
+	for p in xcb xlib; do
+		f=15_jnr_$p.json
+		if ours "$f"; then echo "$p enabled ($D/$f)"
+		elif [ -e "$D/$f" ] || [ -L "$D/$f" ]; then echo "$p: $D/$f exists and is not the kit's"
+		else echo "$p disabled"; fi
+	done ;;
+enable)
+	[ "$(id -u)" = 0 ] || { echo "jsdk-egl-x11: run as root" >&2; exit 1; }
+	[ -d "$D" ] || { echo "jsdk-egl-x11: no $D (no EGL external platform directory)" >&2; exit 69; }
+	case "${2:-xcb}" in xcb) set -- xcb ;; xlib) set -- xlib ;; both) set -- xcb xlib ;;
+	*) echo "usage: jsdk-egl-x11 enable [xcb|xlib|both]" >&2; exit 64 ;; esac
+	for p in "$@"; do
+		f=15_jnr_$p.json
+		[ -r "$J/$f" ] || { echo "jsdk-egl-x11: no $J/$f" >&2; exit 69; }
+		if ours "$f"; then echo "$p already enabled"; continue; fi
+		if [ -e "$D/$f" ] || [ -L "$D/$f" ]; then echo "jsdk-egl-x11: $D/$f exists and is not the kit's; not touched" >&2; exit 65; fi
+		ln -s "$J/$f" "$D/$f" && echo "$p enabled"
+	done ;;
+disable)
+	[ "$(id -u)" = 0 ] || { echo "jsdk-egl-x11: run as root" >&2; exit 1; }
+	for p in xcb xlib; do f=15_jnr_$p.json; if ours "$f"; then rm -f "$D/$f" && echo "$p disabled"; fi; done ;;
+*) echo "usage: jsdk-egl-x11 status | enable [xcb|xlib|both] | disable" >&2; exit 64 ;;
+esac

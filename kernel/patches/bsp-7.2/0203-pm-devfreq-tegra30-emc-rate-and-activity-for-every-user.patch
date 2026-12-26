@@ -1,0 +1,151 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: PM / devfreq: tegra30: EMC rate and memory activity for every user
+
+The rate of the memory clock (EMC) is only in debugfs, which is open to root,
+and the load that the activity monitor (ACTMON) measures is not reported at
+all. tegrastats has to show both to every user.
+
+- get_cur_freq: cur_freq of the devfreq device is the rate the EMC runs at.
+  Without it the devfreq core reports the last rate this governor asked for.
+- /sys/kernel/actmon_avg_activity/mc_all (0444): the average activity of all
+  memory clients in kHz of the EMC clock. The kernel 4.9 of Jetson Linux R32
+  has a file with this name, unit and mode
+  (drivers/platform/tegra/central_actmon/actmon_common.c, avgactv_show()). The
+  counter weight is the same there and here (0x400), and so is the arithmetic:
+  the average count divided by the sample period in ms.
+
+Load in percent = mc_all * 1000 * 100 / cur_freq. The governor itself is not
+changed.
+
+The patch follows 0198. It also applies after the patch of the same driver in
+kernel/module-updates/g07-emc.
+
+---
+--- a/drivers/devfreq/tegra30-devfreq.c
++++ b/drivers/devfreq/tegra30-devfreq.c
+@@ -13,12 +13,14 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/irq.h>
++#include <linux/kobject.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
+ #include <linux/reset.h>
++#include <linux/sysfs.h>
+ #include <linux/workqueue.h>
+ 
+ #include <soc/tegra/fuse.h>
+@@ -198,6 +200,9 @@
+ 	bool			started;
+ 
+ 	const struct tegra_devfreq_soc_data *soc;
++
++	struct kobject		*activity_kobj;
++	struct kobj_attribute	mc_all_attr;
+ };
+ 
+ struct tegra_actmon_emc_ratio {
+@@ -718,10 +723,88 @@
+ 	return 0;
+ }
+ 
++/*
++ * The rate that the memory runs at. The devfreq core would otherwise report
++ * the last rate that this governor asked for, and other interconnect users
++ * and the limits of the EMC driver can lead to a different one.
++ */
++static int tegra_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
++{
++	struct tegra_devfreq *tegra = dev_get_drvdata(dev);
++
++	*freq = clk_get_rate(tegra->emc_clock);
++
++	return 0;
++}
++
++/*
++ * /sys/kernel/actmon_avg_activity/mc_all: average activity of all memory
++ * clients in kHz of the EMC clock, readable by everyone. The kernel 4.9 of
++ * Jetson Linux R32 has a file with this name, unit and mode. Divided by the
++ * EMC rate it is the share of the memory bandwidth in use.
++ */
++static ssize_t mc_all_show(struct kobject *kobj, struct kobj_attribute *attr,
++			   char *buf)
++{
++	struct tegra_devfreq *tegra = container_of(attr, struct tegra_devfreq,
++						   mc_all_attr);
++	struct devfreq *devfreq = tegra->devfreq;
++	ssize_t ret = -ENODATA;
++	unsigned int period;
++
++	mutex_lock(&devfreq->lock);
++
++	/* The counter stands still while the governor is stopped. */
++	period = devfreq->profile->polling_ms;
++	if (tegra->started && period)
++		ret = sysfs_emit(buf, "%u\n",
++				 device_readl(&tegra->devices[MCALL],
++					      ACTMON_DEV_AVG_COUNT) / period);
++
++	mutex_unlock(&devfreq->lock);
++
++	return ret;
++}
++
++static void devm_tegra_devfreq_remove_activity(void *data)
++{
++	struct tegra_devfreq *tegra = data;
++
++	/* Waits for readers, so none is left when the devfreq device goes. */
++	sysfs_remove_file(tegra->activity_kobj, &tegra->mc_all_attr.attr);
++	kobject_put(tegra->activity_kobj);
++}
++
++static int devm_tegra_devfreq_add_activity(struct device *dev,
++					   struct tegra_devfreq *tegra)
++{
++	int err;
++
++	tegra->activity_kobj = kobject_create_and_add("actmon_avg_activity",
++						      kernel_kobj);
++	if (!tegra->activity_kobj)
++		return -ENOMEM;
++
++	sysfs_attr_init(&tegra->mc_all_attr.attr);
++	tegra->mc_all_attr.attr.name = "mc_all";
++	tegra->mc_all_attr.attr.mode = 0444;
++	tegra->mc_all_attr.show = mc_all_show;
++
++	err = sysfs_create_file(tegra->activity_kobj, &tegra->mc_all_attr.attr);
++	if (err) {
++		kobject_put(tegra->activity_kobj);
++		return err;
++	}
++
++	return devm_add_action_or_reset(dev, devm_tegra_devfreq_remove_activity,
++					tegra);
++}
++
+ static struct devfreq_dev_profile tegra_devfreq_profile = {
+ 	.polling_ms	= ACTMON_SAMPLING_PERIOD,
+ 	.target		= tegra_devfreq_target,
+ 	.get_dev_status	= tegra_devfreq_get_dev_status,
++	.get_cur_freq	= tegra_devfreq_get_cur_freq,
+ 	.is_cooling_device = true,
+ };
+ 
+@@ -978,6 +1061,11 @@
+ 		return PTR_ERR(devfreq);
+ 	}
+ 
++	/* Only a report: the governor works without it. */
++	err = devm_tegra_devfreq_add_activity(&pdev->dev, tegra);
++	if (err)
++		dev_warn(&pdev->dev, "No memory activity in sysfs: %d\n", err);
++
+ 	return 0;
+ }
+ 

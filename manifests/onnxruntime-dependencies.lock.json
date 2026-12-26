@@ -1,0 +1,237 @@
+{
+ "1.20.1": [
+  {
+   "name": "abseil_cpp",
+   "url": "https://github.com/abseil/abseil-cpp/archive/refs/tags/20240722.0.zip",
+   "sha1": "36ee53eb1466fb6e593fc5c286680de31f8a494a",
+   "sha256": "95e90be7c3643e658670e0dd3c1b27092349c34b632c6e795686355f67eca89f",
+   "size": 3198385
+  },
+  {
+   "name": "date",
+   "url": "https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip",
+   "sha1": "2dac0c81dc54ebdd8f8d073a75c053b04b56e159",
+   "sha256": "f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f",
+   "size": 941286
+  },
+  {
+   "name": "dlpack",
+   "url": "https://github.com/dmlc/dlpack/archive/refs/tags/v0.6.zip",
+   "sha1": "4d565dd2e5b31321e5549591d78aa7f377173445",
+   "sha256": "cb296b25f1ad5d52aa0efd7553e1aab17ab4561d1068b291fbe14d543d22f381",
+   "size": 44987
+  },
+  {
+   "name": "flatbuffers",
+   "url": "https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip",
+   "sha1": "59422c3b5e573dd192fead2834d25951f1c1670c",
+   "sha256": "57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1",
+   "size": 3209602
+  },
+  {
+   "name": "google_nsync",
+   "url": "https://github.com/google/nsync/archive/refs/tags/1.26.0.zip",
+   "sha1": "5e7c00ef6bf5b787386fc040067903ec774e2752",
+   "sha256": "a723c8d8e48f12d94d01dc6245552193f4ddb7009a687849d8cfcf8cdd86e89f",
+   "size": 336679
+  },
+  {
+   "name": "json",
+   "url": "https://github.com/nlohmann/json/archive/refs/tags/v3.10.5.zip",
+   "sha1": "f257f8dc27c5b8c085dc887b40cddd18ae1f725c",
+   "sha256": "ea4b0084709fb934f92ca0a68669daa0fe6f2a2c6400bf353454993a834bb0bb",
+   "size": 7381040
+  },
+  {
+   "name": "microsoft_gsl",
+   "url": "https://github.com/microsoft/GSL/archive/refs/tags/v4.0.0.zip",
+   "sha1": "cf368104cd22a87b4dd0c80228919bb2df3e2a14",
+   "sha256": "eb91fcb10a6aa5ccb1d224e07a56c8ecffe9a1bb601fa1848276ec46a2200bfb",
+   "size": 78670
+  },
+  {
+   "name": "mp11",
+   "url": "https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip",
+   "sha1": "9bc9e01dffb64d9e0773b2e44d2f22c51aace063",
+   "sha256": "81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899",
+   "size": 232716
+  },
+  {
+   "name": "onnx",
+   "url": "https://github.com/onnx/onnx/archive/refs/tags/v1.16.1.zip",
+   "sha1": "2eb9198bb352757d5ff13977cbe0634898e0837c",
+   "sha256": "f9921d97a3d49b976c02bb15b728c6815e707035217388a679b31f6a61c3d33a",
+   "size": 15694808
+  },
+  {
+   "name": "protobuf",
+   "url": "https://github.com/protocolbuffers/protobuf/archive/refs/tags/v21.12.zip",
+   "sha1": "7cf2733949036c7d52fda017badcab093fe73bfa",
+   "sha256": "6a31b662deaeb0ac35e6287bda2f3369b19836e6c9f8828d4da444346f420298",
+   "size": 7180794
+  },
+  {
+   "name": "pybind11",
+   "url": "https://github.com/pybind/pybind11/archive/refs/tags/v2.13.1.zip",
+   "sha1": "9255d5c8568debcc329dd42ed8f410ee139ac7b1",
+   "sha256": "a3c9ea1225cb731b257f2759a0c12164db8409c207ea5cf851d4b95679dda072",
+   "size": 903966
+  },
+  {
+   "name": "pytorch_cpuinfo",
+   "url": "https://github.com/pytorch/cpuinfo/archive/ca678952a9a8eaa6de112d154e8e104b22f9ab3f.zip",
+   "sha1": "138bf57d2a110935330d1048dce6d7b82d17d377",
+   "sha256": "ea028ced757dbc3309518ae7038ed625b02d58190078a5801d30e7b28f8b9e9c",
+   "size": 3847625
+  },
+  {
+   "name": "re2",
+   "url": "https://github.com/google/re2/archive/refs/tags/2024-07-02.zip",
+   "sha1": "646e1728269cde7fcef990bf4a8e87b047882e88",
+   "sha256": "a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e",
+   "size": 451539
+  },
+  {
+   "name": "safeint",
+   "url": "https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip",
+   "sha1": "23f252040ff6cb9f1fd18575b32fa8fb5928daac",
+   "sha256": "3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f",
+   "size": 626378
+  },
+  {
+   "name": "utf8_range",
+   "url": "https://github.com/protocolbuffers/utf8_range/archive/72c943dea2b9240cd09efde15191e144bc7c7d38.zip",
+   "sha1": "9925739c9debc0efa2adcb194d371a35b6a03156",
+   "sha256": "dffb52973f0226fe5df6d9ed40b0d1af1bb89f54beec6a64b66d25e7db9c4152",
+   "size": 71643
+  },
+  {
+   "name": "cudnn_frontend",
+   "url": "https://github.com/NVIDIA/cudnn-frontend/archive/refs/tags/v1.7.0.zip",
+   "sha1": "d0753d8d5b39947ca0729d7773cb84653a129eb1",
+   "sha256": "61e5d9c35ab5031e8088ab35f36b1832a046c89a4ae667d4d0723b44c4e3f67e",
+   "size": 800128
+  },
+  {
+   "name": "cutlass",
+   "url": "https://github.com/NVIDIA/cutlass/archive/refs/tags/v3.5.1.zip",
+   "sha1": "e49b2b964163d27765a5002d210a2f3c73771835",
+   "sha256": "d43261151afbd13b3c5746518db7d04585b6e27556e9c7a0859dd0889cca9449",
+   "size": 36639823
+  }
+ ],
+ "1.31.1": [
+  {
+   "name": "abseil_cpp",
+   "url": "https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip",
+   "sha1": "a9eb1d648cbca4d4d788737e971a6a7a63726b07",
+   "sha256": "b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff",
+   "size": 3194036
+  },
+  {
+   "name": "date",
+   "url": "https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip",
+   "sha1": "2dac0c81dc54ebdd8f8d073a75c053b04b56e159",
+   "sha256": "f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f",
+   "size": 941286
+  },
+  {
+   "name": "dlpack",
+   "url": "https://github.com/dmlc/dlpack/archive/5c210da409e7f1e51ddf445134a4376fdbd70d7d.zip",
+   "sha1": "e499c86e4e5c5268a87661d7ea39c27fae10907c",
+   "sha256": "14e8b3f03ab7461f56b3fa7ffd4acfb6e6a65f895dc4b50548cab259229afcbd",
+   "size": 228363
+  },
+  {
+   "name": "eigen",
+   "url": "https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip",
+   "sha1": "05b19b49e6fbb91246be711d801160528c135e34",
+   "sha256": "6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0",
+   "size": 4075744
+  },
+  {
+   "name": "flatbuffers",
+   "url": "https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip",
+   "sha1": "59422c3b5e573dd192fead2834d25951f1c1670c",
+   "sha256": "57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1",
+   "size": 3209602
+  },
+  {
+   "name": "json",
+   "url": "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip",
+   "sha1": "5e88795165cc8590138d1f47ce94ee567b85b4d6",
+   "sha256": "04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069",
+   "size": 8489998
+  },
+  {
+   "name": "microsoft_gsl",
+   "url": "https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip",
+   "sha1": "1094e3bb7a8af763dcb136ccd676e6e75e614eec",
+   "sha256": "c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076",
+   "size": 84222
+  },
+  {
+   "name": "mp11",
+   "url": "https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip",
+   "sha1": "9bc9e01dffb64d9e0773b2e44d2f22c51aace063",
+   "sha256": "81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899",
+   "size": 232716
+  },
+  {
+   "name": "onnx",
+   "url": "https://github.com/onnx/onnx/archive/refs/tags/v1.22.0.zip",
+   "sha1": "2b2cd58ac7a26df5371266149e0c76776330cdf1",
+   "sha256": "8dc1181d33529a1249e031226126d0699ac9bdfc571ee530ee3a12f4656f2be3",
+   "size": 18911779
+  },
+  {
+   "name": "protobuf",
+   "url": "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz",
+   "sha1": "051fee744fcca04dab37eb009d49aa3e9546acda",
+   "sha256": "16498d7dc7967e9b100632138babd4b86b61592beeccdd556f67539d9c231355",
+   "size": 6888932
+  },
+  {
+   "name": "pybind11",
+   "url": "https://github.com/pybind/pybind11/archive/refs/tags/v3.0.2.zip",
+   "sha1": "a064e663b4d7a337ac291d1bef7337ef4e60a1ae",
+   "sha256": "e3754d16ea536bdc968ce1464fa822e198a1217881d31bd9bf3d287fed2bbf4c",
+   "size": 1112516
+  },
+  {
+   "name": "pytorch_cpuinfo",
+   "url": "https://github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip",
+   "sha1": "6e2be17c110e4f4184b059303c722b3c5bd080a6",
+   "sha256": "b93044263ee072e9be3577bda52f48d5a4dd9fcb80091529471c8d2bfe59219d",
+   "size": 3857141
+  },
+  {
+   "name": "re2",
+   "url": "https://github.com/google/re2/archive/refs/tags/2024-07-02.zip",
+   "sha1": "646e1728269cde7fcef990bf4a8e87b047882e88",
+   "sha256": "a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e",
+   "size": 451539
+  },
+  {
+   "name": "safeint",
+   "url": "https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip",
+   "sha1": "23f252040ff6cb9f1fd18575b32fa8fb5928daac",
+   "sha256": "3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f",
+   "size": 626378
+  },
+  {
+   "name": "cudnn_frontend",
+   "url": "https://github.com/NVIDIA/cudnn-frontend/archive/refs/tags/v1.27.0.zip",
+   "sha1": "1e4c9a464d3437e388ab0163f3be068dba783c08",
+   "sha256": "0190120bfc8b1f8288c19beffa5a21af643650d6f65e8bad89ab5d7ed74f4273",
+   "size": 9842175
+  },
+  {
+   "name": "cutlass",
+   "url": "https://github.com/NVIDIA/cutlass/archive/refs/tags/v4.7.0.zip",
+   "sha1": "51d4f1ba4b9977b94606e23bbc307463a6741383",
+   "sha256": "e88f72932f830ee40cb46d398319336e4e9f6dfc235de4b7844be712cf4e6ab4",
+   "size": 52581352
+  }
+ ]
+}

@@ -1,0 +1,288 @@
+drm/tegra: nvhost: R32 host1x-class gathers and ISP reset on camera channels
+
+Translator. On camera channels (r32_moduleid != 0: VI and ISP, the fds
+that already take multi-syncpoint submits) the fd state now has
+class_gathers: a gather whose class_ids entry is the host1x class (0x01) is
+accepted as by R32 bus_client.c submit_add_gathers(), and the plan records
+class_switch. Other classes are still refused with EINVAL like R32, and the
+other engines keep the one-class-per-job refusal ("host1x-class gather").
+
+Submit. With class_switch, every gather is added with
+host1x_job_add_gather_class() (BSP 0120) and its class, so host1x pushes
+SETCLASS to host1x before a host1x-class gather and back to the engine
+class before the next engine gather, as R32 submit_work() does. Without it
+gathers are added as before.
+
+ISP reset. R32 resets the ISP during channel timeout recovery
+(nvhost_module_reset() from cdma_timeout_teardown_begin(); t21_isp(b)_info
+are RESOURCE_PER_DEVICE). The ISP driver takes its "isp" reset as an
+exclusive released control, shared with the PMC partition that also lists
+it (pd_venc for ISPA, pd_ve2 for ISPB in the Argus DTB), and gives the
+channel an engine_reset callback that acquires, pulses and releases it.
+The shim passes it to each job (job->engine_reset, BSP 0120); host1x calls
+it in syncpoint recovery before the CPU increments, while the timed-out job
+holds module power. It logs "engine reset after channel timeout: <err>".
+Without a reset line in DT the ISP probes as before and no reset is done.
+The VI channel gets no reset: tegra-video owns the VI and its streams.
+
+Trace (nvhost_trace=1). A refused submit now prints its counts, flags and
+timeout ("nvhost: refused submit <err>: ..."), each syncpoint increment,
+each cmdbuf with mem, offset, words, class and pre-fence, and each reloc. An
+accepted submit additionally prints "nvhost: syncpt <id> gather <i> class <class>"
+for each gather in another class. The existing trace lines are unchanged.
+
+--- a/drivers/gpu/drm/tegra/isp.c
++++ b/drivers/gpu/drm/tegra/isp.c
+@@ -27,6 +27,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/reset.h>
+ #include <linux/uaccess.h>
+ 
+ #include "drm.h"
+@@ -65,6 +66,7 @@ struct tegra_isp {
+ 	struct device *dev;
+ 	void __iomem *regs;
+ 	struct clk *clk;
++	struct reset_control *rst;	/* "isp"; NULL: none */
+ 	const struct tegra_isp_unit *unit;
+ 	struct host1x_channel *channel;
+ 	struct nvhost_chan_dev *nvhost;
+@@ -95,6 +97,26 @@ static void tegra_isp_power_put(void *data)
+ 	pm_runtime_put_autosuspend(isp->dev);
+ }
+ 
++/*
++ * R32 nvhost_module_reset() from cdma_timeout_teardown_begin(): the ISP is
++ * reset on a channel timeout (t21_isp(b)_info are RESOURCE_PER_DEVICE, so
++ * nvhost_channel_is_reset_required() is true) and drops the syncpoint
++ * increments it still holds. The timed-out job holds module power. The
++ * reset line is shared, released, with the PMC partition (pd_venc, pd_ve2).
++ */
++static void tegra_isp_engine_reset(void *data)
++{
++	struct tegra_isp *isp = data;
++	int err;
++
++	err = reset_control_acquire(isp->rst);
++	if (!err) {
++		err = reset_control_reset(isp->rst);
++		reset_control_release(isp->rst);
++	}
++	dev_warn(isp->dev, "engine reset after channel timeout: %d\n", err);
++}
++
+ static long tegra_isp_ctrl_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+ 	struct tegra_isp *isp = container_of(file->private_data, struct tegra_isp, ctrl);
+@@ -140,6 +162,7 @@ static int tegra_isp_init(struct host1x_client *client)
+ 		.power_get = tegra_isp_power_get,
+ 		.power_put = tegra_isp_power_put,
+ 		.power_data = isp,
++		.engine_reset = isp->rst ? tegra_isp_engine_reset : NULL,
+ 	};
+ 	int err;
+ 
+@@ -286,6 +309,15 @@ static int tegra_isp_probe(struct platform_device *pdev)
+ 	if (!isp->clk)
+ 		isp->regs = NULL;
+ 
++	isp->rst = devm_reset_control_get_optional_exclusive_released(dev, "isp");
++	if (IS_ERR(isp->rst)) {
++		err = PTR_ERR(isp->rst);
++		if (err == -EPROBE_DEFER)
++			return err;
++		dev_warn(dev, "no reset (%d), no ISP reset on channel timeout\n", err);
++		isp->rst = NULL;
++	}
++
+ 	platform_set_drvdata(pdev, isp);
+ 	INIT_LIST_HEAD(&isp->client.list);
+ 	isp->client.ops = &tegra_isp_client_ops;
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -281,6 +281,7 @@ struct nvhost_chan_dev {
+ 	int (*power_get)(void *data);
+ 	void (*power_put)(void *data);
+ 	void *power_data;
++	void (*engine_reset)(void *data);	/* power_data; NULL: none */
+ };
+ 
+ struct nvhost_chan_fd {
+@@ -588,6 +589,37 @@ static void nvhost_job_release(struct host1x_job *job)
+ 	pm_runtime_put_autosuspend(dev);
+ }
+ 
++/*
++ * A submit the translator refused, as user space gave it (nvhost_trace):
++ * counts, every cmdbuf with its class, syncpoint increments and relocs.
++ */
++static void nvhost_trace_refused(struct nvhost_chan_dev *dev,
++				 const struct nvhost_r32_submit_in *in, int err)
++{
++	const struct nvhost_r32_submit_args *args = in->args;
++	unsigned int i;
++
++	dev_info(dev->client->dev,
++		 "nvhost: refused submit %d: cmdbufs %u relocs %u waitchks %u syncpt_incrs %u flags %#x timeout %u\n",
++		 err, args->num_cmdbufs, args->num_relocs, args->num_waitchks,
++		 args->num_syncpt_incrs, args->flags, args->timeout);
++	for (i = 0; i < args->num_syncpt_incrs && in->syncpt_incrs; i++)
++		dev_info(dev->client->dev, "nvhost: refused syncpt_incr %u id %u incrs %u\n", i,
++			 in->syncpt_incrs[i].syncpt_id, in->syncpt_incrs[i].syncpt_incrs);
++	for (i = 0; i < args->num_cmdbufs && in->cmdbufs; i++)
++		dev_info(dev->client->dev,
++			 "nvhost: refused cmdbuf %u mem %u offset %#x words %u class %#x pre_fence %d\n",
++			 i, in->cmdbufs[i].mem, in->cmdbufs[i].offset, in->cmdbufs[i].words,
++			 in->class_ids ? in->class_ids[i] : 0,
++			 in->cmdbuf_exts ? in->cmdbuf_exts[i].pre_fence : -1);
++	for (i = 0; i < args->num_relocs && in->relocs; i++)
++		dev_info(dev->client->dev,
++			 "nvhost: refused reloc %u cmdbuf %u+%#x -> %u+%#x >> %u\n", i,
++			 in->relocs[i].cmdbuf_mem, in->relocs[i].cmdbuf_offset,
++			 in->relocs[i].target, in->relocs[i].target_offset,
++			 in->reloc_shifts ? in->reloc_shifts[i].shift : 0);
++}
++
+ static void *nvhost_copy_array(u64 uptr, unsigned int n, size_t size, int *err)
+ {
+ 	void *p;
+@@ -612,6 +644,8 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		.fd_timeout_ms = cfd->timeout_ms,
+ 		/* VI and ISP (R32 ISP startCapture submits two syncpoints). */
+ 		.multi_syncpt = dev->r32_moduleid != 0,
++		/* R32 class_ids: host1x-class gathers in camera submits. */
++		.class_gathers = dev->r32_moduleid != 0,
+ 	};
+ 	struct nvhost_bo_table *table;
+ 	struct nvhost_plan *plan;
+@@ -669,6 +703,8 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		if (plan->refusal)
+ 			dev_warn_ratelimited(dev->client->dev, "nvhost: submit refused: %s\n",
+ 					     plan->refusal);
++		if (nvhost_trace)
++			nvhost_trace_refused(dev, &in, err);
+ 		goto free_plan;
+ 	}
+ 	for (i = 0; i < plan->num_gathers; i++) {
+@@ -699,7 +735,15 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 			err = -EINVAL;
+ 			goto put_job;
+ 		}
+-		host1x_job_add_gather(job, &dbo->base, g->words, g->offset);
++		/*
++		 * R32 submit_work(): with a class switch every gather names its
++		 * class, so the engine class is set again after a host1x one.
++		 */
++		if (plan->class_switch)
++			host1x_job_add_gather_class(job, &dbo->base, g->words, g->offset,
++						    g->class_id);
++		else
++			host1x_job_add_gather(job, &dbo->base, g->words, g->offset);
+ 	}
+ 	for (i = 0; i < plan->num_relocs; i++) {
+ 		const struct nvhost_r32_reloc *r = &in.relocs[i];
+@@ -745,6 +789,11 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 	job->syncpt_recovery = true;
+ 	job->timeout = plan->timeout_ms;
+ 	job->user_data = dev->client->dev;
++	/* R32 resets the engine during timeout recovery (ISP). */
++	if (dev->engine_reset) {
++		job->engine_reset = dev->engine_reset;
++		job->engine_reset_data = dev->power_data;
++	}
+ 	/* Further syncpoints of a camera submit; completion waits for all. */
+ 	for (i = 1; i < plan->num_syncpts; i++) {
+ 		struct host1x_syncpt *xsp = host1x_syncpt_get_by_id(host1x, plan->syncpts[i].id);
+@@ -776,6 +825,13 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 			dev_info(dev->client->dev, "nvhost: syncpt %u gather %u %pad words %u\n",
+ 				 plan->syncpt_id, i, &job->gather_addr_phys[i],
+ 				 plan->gathers[i].words);
++		/* Gathers in another class. */
++		for (i = 0; i < plan->num_gathers; i++) {
++			if (plan->gathers[i].class_id == dev->engine_class)
++				continue;
++			dev_info(dev->client->dev, "nvhost: syncpt %u gather %u class %#x\n",
++				 plan->syncpt_id, i, plan->gathers[i].class_id);
++		}
+ 	}
+ 	err = pm_runtime_resume_and_get(dev->client->dev);
+ 	if (err) {
+@@ -1316,6 +1372,7 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ 	dev->power_get = desc->power_get;
+ 	dev->power_put = desc->power_put;
+ 	dev->power_data = desc->power_data;
++	dev->engine_reset = desc->engine_reset;
+ 	mutex_init(&dev->lock);
+ 	INIT_LIST_HEAD(&dev->fds);
+ 	init_waitqueue_head(&dev->drain_wq);
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -26,6 +26,9 @@ struct nvhost_chan_dev;
+  *   channel fd is open (register state written via REGRDWR persists).
+  * - power_get/power_put: module power for REGRDWR and keepalive; NULL uses
+  *   runtime PM of the client device.
++ * - engine_reset: R32 nvhost_module_reset() during channel timeout recovery
++ *   (called with power_data while the timed-out job holds module power);
++ *   NULL: no reset.
+  */
+ struct tegra_nvhost_chan_desc {
+ 	struct host1x_client *client;
+@@ -43,6 +46,7 @@ struct tegra_nvhost_chan_desc {
+ 	int (*power_get)(void *data);
+ 	void (*power_put)(void *data);
+ 	void *power_data;
++	void (*engine_reset)(void *data);
+ };
+ 
+ #if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
+--- a/drivers/gpu/drm/tegra/nvhost_translate.c
++++ b/drivers/gpu/drm/tegra/nvhost_translate.c
+@@ -58,9 +58,17 @@ int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
+ 		    class_id != NVHOST_R32_HOST1X_CLASS)
+ 			return -EINVAL;
+ 		if (class_id != fd->engine_class) {
+-			/* host1x job: one class per job. */
+-			plan->refusal = "host1x-class gather";
+-			return -EINVAL;
++			if (!fd->class_gathers) {
++				/* Other engines: one class per job. */
++				plan->refusal = "host1x-class gather";
++				return -EINVAL;
++			}
++			/*
++			 * Camera channels (R32 ISP startCapture): R32
++			 * submit_work() switches to host1x class for this
++			 * gather; the channel gather filter applies as on R32.
++			 */
++			plan->class_switch = true;
+ 		}
+ 		g->mem = in->cmdbufs[i].mem;
+ 		g->offset = in->cmdbufs[i].offset;
+--- a/drivers/gpu/drm/tegra/nvhost_translate.h
++++ b/drivers/gpu/drm/tegra/nvhost_translate.h
+@@ -114,13 +114,14 @@ struct nvhost_r32_fd_state {
+ 	u32 reserved_syncpts[NVHOST_SHIM_FD_SYNCPTS];	/* from GET_SYNCPOINT; 0 = none */
+ 	u32 fd_timeout_ms;				/* default 10000 */
+ 	bool multi_syncpt;	/* camera channels: R32 multi-syncpoint submits */
++	bool class_gathers;	/* camera channels: R32 host1x-class gathers */
+ };
+ 
+ struct nvhost_plan_gather {
+ 	u32 mem;	/* dma-buf fd */
+ 	u32 offset;	/* bytes */
+ 	u32 words;
+-	u32 class_id;
++	u32 class_id;	/* engine class or, with fd->class_gathers, host1x */
+ 	s32 pre_fence;	/* -1: none */
+ };
+ 
+@@ -140,6 +141,7 @@ struct nvhost_plan {
+ 	u32 syncpt_id;			/* = syncpts[0] */
+ 	u32 syncpt_incrs;
+ 	unsigned int num_syncpts;	/* > 1 only with fd->multi_syncpt */
++	bool class_switch;		/* a gather is not in the engine class */
+ 	struct nvhost_plan_syncpt syncpts[NVHOST_PLAN_MAX_SYNCPTS];
+ 	u32 timeout_ms;
+ 	bool fence_fd;			/* return a sync_fence fd in args.fence */

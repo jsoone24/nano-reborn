@@ -1,0 +1,2 @@
+# /dev/uinput for desktop test automation and the GNOME on-screen keyboard.
+CONFIG_INPUT_UINPUT=m

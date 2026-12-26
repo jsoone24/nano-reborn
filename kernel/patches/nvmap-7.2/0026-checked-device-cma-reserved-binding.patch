@@ -1,0 +1,112 @@
+--- a/nvmap_init.c
++++ b/nvmap_init.c
+@@ -33,6 +33,7 @@
+ #include <asm/dma-contiguous.h>
+ 
+ #include "nvmap_priv.h"
++#include "nvmap-cma-reserved.h"
+ #include "iomap.h"
+ #include "board.h"
+ #include <linux/platform/tegra/common.h>
+@@ -476,10 +477,13 @@
+ 		goto skip_cma;
+ 
+ 	WARN_ON(!rmem->base);
+-	if (dev_get_cma_area(co->cma_dev)) {
+-		pr_info("cma area initialed in legacy way already\n");
++	ret = nvmap_cma_reserved_match(co->cma_dev, rmem->base, rmem->size);
++	if (!ret) {
++		pr_info("matching device-specific CMA area already initialized\n");
+ 		goto finish;
+ 	}
++	if (ret != -ENODEV)
++		goto finish;
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+ 	ret = cma_init_reserved_mem(rmem->base, rmem->size, 0,
+ 					rmem->name, &cma);
+@@ -492,7 +496,9 @@
+ 	}
+ 
+ 	dma_contiguous_early_fixup(rmem->base, rmem->size);
+-	dev_set_cma_area(co->cma_dev, cma);
++	ret = nvmap_cma_reserved_bind(co->cma_dev, cma, rmem->base, rmem->size);
++	if (ret)
++		goto finish;
+ 	pr_debug("tegra-carveouts carveout=%s %pa@%pa\n",
+ 		 rmem->name, &rmem->size, &rmem->base);
+ 	goto finish;
+--- /dev/null
++++ b/nvmap-cma-reserved.h
+@@ -0,0 +1,72 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_CMA_RESERVED_H
++#define NVMAP_CMA_RESERVED_H
++#include <linux/cma.h>
++#include <linux/dma-map-ops.h>
++#include <linux/mm.h>
++/* Early reserved-memory setup only. Device/area lifetime remains owned by
++ * the provider; no global fallback, creation, DMA mapping or VPR protection.
++ */
++static inline struct cma *nvmap_cma_reserved_area(struct device *dev)
++{
++#ifdef CONFIG_DMA_CMA
++    return dev ? dev->cma_area : NULL;
++#else
++    return NULL;
++#endif
++}
++static inline int nvmap_cma_reserved_extent(struct cma *area,
++                                          phys_addr_t base, size_t bytes)
++{
++#ifdef CONFIG_DMA_CMA
++    phys_addr_t actual_base;
++    unsigned long actual_bytes;
++    int error;
++
++    if (!area || !bytes || (base & (PAGE_SIZE-1)) ||
++        (bytes & (PAGE_SIZE-1)))
++        return -EINVAL;
++    if (bytes > (phys_addr_t)~0ULL-base)
++        return -EOVERFLOW;
++    error=cma_get_single_extent(area,&actual_base,&actual_bytes);
++    if (error)
++        return error;
++    return actual_base==base && actual_bytes==bytes ? 0 : -EXDEV;
++#else
++    return -ENOSYS;
++#endif
++}
++static inline int nvmap_cma_reserved_match(struct device *dev,
++                                         phys_addr_t base, size_t bytes)
++{
++#ifdef CONFIG_DMA_CMA
++    struct cma *area;
++    if (!dev)
++        return -EINVAL;
++    area=nvmap_cma_reserved_area(dev);
++    if (!area)
++        return -ENODEV;
++    return nvmap_cma_reserved_extent(area,base,bytes);
++#else
++    return -ENOSYS;
++#endif
++}
++static inline int nvmap_cma_reserved_bind(struct device *dev,struct cma *area,
++                                        phys_addr_t base,size_t bytes)
++{
++#ifdef CONFIG_DMA_CMA
++    int error;
++    if (!dev || !area)
++        return -EINVAL;
++    if (dev->cma_area && dev->cma_area!=area)
++        return -EBUSY;
++    error=nvmap_cma_reserved_extent(area,base,bytes);
++    if (error)
++        return error;
++    dev->cma_area=area;
++    return 0;
++#else
++    return -ENOSYS;
++#endif
++}
++#endif

@@ -1,0 +1,184 @@
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -28,6 +28,8 @@ static inline void tegra_edp_notify_gpu_load(unsigned int load,
+ #include <linux/dma-buf.h>
+ #include <linux/nvmap.h>
+ #include <linux/reset.h>
++#include <linux/interconnect.h>
++#include <linux/moduleparam.h>
+ #if defined(CONFIG_TEGRA_DVFS)
+ #include <linux/tegra_soctherm.h>
+ #endif
+@@ -217,11 +219,28 @@ fail_sgt:
+  * This function returns the minimum emc clock based on gpu frequency
+  */
+ 
++/*
++ * nvgpu 0058: stock reads g->pmu.load_avg, which only nvgpu_pmu_load_update()
++ * refreshes: the GK20A_PM_QOS notifier (not part of this build) and reads of
++ * sysfs "load". Without either it stays 0, and below fmax@vmin the EMC floor is
++ * 0. emc_load_source=1 uses the busy-cycle load of the last devfreq sample (the
++ * same PMU idle counters podgov uses). Default 0: stock.
++ */
++static unsigned int emc_load_source;
++module_param(emc_load_source, uint, 0644);
++MODULE_PARM_DESC(emc_load_source, "GM20B EMC floor load: 0 stock pmu load_avg, 1 devfreq busy-cycle load");
++
+ static unsigned long gk20a_tegra_get_emc_rate(struct gk20a *g,
+ 				struct gk20a_emc_params *emc_params)
+ {
+ 	unsigned long gpu_freq, gpu_fmax_at_vmin;
+ 	unsigned long emc_rate, emc_scale;
++	unsigned long load = g->pmu.load_avg;
++
++	if (READ_ONCE(emc_load_source) == 1 && g->scale_profile &&
++	    g->scale_profile->dev_stat.total_time)
++		load = div_u64((u64)g->scale_profile->dev_stat.busy_time * 1000,
++			       g->scale_profile->dev_stat.total_time);
+ 
+ 	gpu_freq = clk_get_rate(g->clk.tegra_clk);
+ 	gpu_fmax_at_vmin = tegra_dvfs_get_fmax_at_vmin_safe_t(
+@@ -230,7 +249,7 @@ static unsigned long gk20a_tegra_get_emc_rate(struct gk20a *g,
+ 	/* When scaling emc, account for the gpu load when the
+ 	 * gpu frequency is less than or equal to fmax@vmin. */
+ 	if (gpu_freq <= gpu_fmax_at_vmin)
+-		emc_scale = min(g->pmu.load_avg, g->emc3d_ratio);
++		emc_scale = min_t(unsigned long, load, g->emc3d_ratio);
+ 	else
+ 		emc_scale = g->emc3d_ratio;
+ 
+@@ -342,10 +361,33 @@ static void gm20b_tegra_postscale(struct device *dev, unsigned long freq)
+  * EMC floor through the upstream tegra210-emc CCF clock (platform->clk[2],
+  * DT clock "emc"): clk_set_min_rate replaces TEGRA_BWMGR_SET_EMC_FLOOR and
+  * clk_round_rate(ULONG_MAX) replaces tegra_bwmgr_get_max_emc_rate().
++ *
++ * nvgpu 0058: with BSP 0067/0068 the EMC is an interconnect provider and the
++ * GPU node has a "dma-mem" path. The floor is then sent as peak bandwidth
++ * (EMC Hz x 16 bytes per clock on the 2 x 32-bit LPDDR4 Nano, the same
++ * conversion as tegra210-emc), so tegra210-emc lowers the clock again when
++ * the request drops; a CCF minimum on the NOCACHE EMC clock only ever raises
++ * it. Inert by default: nvgpu.emc_icc=1 (module parameter, runtime
++ * writable) selects the path; 0 keeps the 0028 clk_set_min_rate floor.
++ * sysfs emc3d_ratio=0 makes every request 0 (stock semantics).
+  */
++static bool emc_icc;
++module_param(emc_icc, bool, 0644);
++MODULE_PARM_DESC(emc_icc, "GM20B EMC floor through the interconnect path (default 0: 0028 clk minimum)");
++
++static unsigned long emc_floor_last_hz;
++module_param(emc_floor_last_hz, ulong, 0444);
++MODULE_PARM_DESC(emc_floor_last_hz, "last GM20B EMC floor request (Hz, read only)");
++
++static struct icc_path *gm20b_emc_icc_path;
++static bool gm20b_emc_clk_floor_set;
++
++#define GM20B_EMC_BYTES_PER_CLOCK 16
++
+ static void gm20b_emc_floor_set(struct gk20a_platform *platform, unsigned long rate)
+ {
+ 	struct clk *emc = platform->clk[2];
++	bool use_icc = READ_ONCE(emc_icc) && !IS_ERR_OR_NULL(gm20b_emc_icc_path);
+ 	long max;
+ 	int err;
+ 
+@@ -354,9 +396,30 @@ static void gm20b_emc_floor_set(struct gk20a_platform *platform, unsigned long r
+ 	max = clk_round_rate(emc, ULONG_MAX);
+ 	if (max > 0 && rate > (unsigned long)max)
+ 		rate = max;
++	WRITE_ONCE(emc_floor_last_hz, rate);
++
++	if (use_icc) {
++		u64 kbps = div_u64((u64)rate * GM20B_EMC_BYTES_PER_CLOCK, 1000);
++
++		/* Drop a legacy minimum left by a toggle first. */
++		if (gm20b_emc_clk_floor_set) {
++			clk_set_min_rate(emc, 0);
++			gm20b_emc_clk_floor_set = false;
++		}
++		err = icc_set_bw(gm20b_emc_icc_path, 0,
++				 kBps_to_icc(min_t(u64, kbps, U32_MAX)));
++		if (err)
++			nvgpu_err(platform->g, "EMC floor %lu Hz (ICC) failed: %d", rate, err);
++		return;
++	}
++
++	if (!IS_ERR_OR_NULL(gm20b_emc_icc_path))
++		icc_set_bw(gm20b_emc_icc_path, 0, 0);
+ 	err = clk_set_min_rate(emc, rate);
+ 	if (err)
+ 		nvgpu_err(platform->g, "EMC floor %lu Hz failed: %d", rate, err);
++	else
++		gm20b_emc_clk_floor_set = rate != 0;
+ }
+ 
+ static void gm20b_emc_floor_enable(struct gk20a_platform *platform, bool enb)
+@@ -713,6 +776,19 @@ static void gk20a_tegra_scale_init(struct device *dev)
+ 	emc_params->freq_last_set = -1;
+ 	gk20a_tegra_calibrate_emc(dev, emc_params);
+ 
++#ifdef CONFIG_NVGPU_T210_EMC_FLOOR
++	/* nvgpu 0058: optional "dma-mem" path (BSP 0068); NULL without it. */
++	gm20b_emc_icc_path = of_icc_get(dev, "dma-mem");
++	if (IS_ERR(gm20b_emc_icc_path)) {
++		nvgpu_err(g, "EMC interconnect path: %ld, using the clk floor",
++			  PTR_ERR(gm20b_emc_icc_path));
++		gm20b_emc_icc_path = NULL;
++	} else {
++		nvgpu_log_info(g, "EMC floor via %s",
++			       gm20b_emc_icc_path ? "interconnect" : "clk minimum");
++	}
++#endif
++
+ #ifdef CONFIG_TEGRA_BWMGR
+ 	emc_params->bwmgr_cl = tegra_bwmgr_register(TEGRA_BWMGR_CLIENT_GPU);
+ 	if (!emc_params->bwmgr_cl) {
+@@ -737,6 +813,10 @@ static void gk20a_tegra_scale_exit(struct device *dev)
+ #ifdef CONFIG_TEGRA_BWMGR
+ 	tegra_bwmgr_unregister(emc_params->bwmgr_cl);
+ #endif
++#ifdef CONFIG_NVGPU_T210_EMC_FLOOR
++	icc_put(gm20b_emc_icc_path);
++	gm20b_emc_icc_path = NULL;
++#endif
+ 
+ 	nvgpu_kfree(platform->g, profile->private_data);
+ }
+--- a/drivers/gpu/nvgpu/os/linux/scale.c
++++ b/drivers/gpu/nvgpu/os/linux/scale.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include <linux/devfreq.h>
++#include <linux/moduleparam.h>
+ #include <linux/devfreq_cooling.h>
+ #include <linux/export.h>
+ #include <linux/pm_opp.h>
+@@ -147,6 +148,10 @@ static int gk20a_scale_make_freq_table(struct gk20a_scale_profile *profile)
+ 	return 0;
+ }
+ 
++static bool emc_refresh_on_dup;
++module_param(emc_refresh_on_dup, bool, 0644);
++MODULE_PARM_DESC(emc_refresh_on_dup, "re-evaluate the EMC floor on every devfreq target, also at an unchanged GPU clock");
++
+ /*
+  * gk20a_scale_target(dev, *freq, flags)
+  *
+@@ -192,8 +197,16 @@ static int gk20a_scale_target(struct device *dev, unsigned long *freq,
+ 	rounded_rate = platform->clk_round_rate(dev, local_freq);
+ 
+ 	/* Check for duplicate request */
+-	if (rounded_rate == g->last_freq)
++	if (rounded_rate == g->last_freq) {
++		/*
++		 * nvgpu 0058: stock re-evaluates the EMC floor only when the
++		 * GPU clock changes, so a constant clock under a changing load
++		 * keeps the old floor (stock relies on ACTMON there). Optional.
++		 */
++		if (emc_refresh_on_dup && platform->postscale)
++			platform->postscale(dev, rounded_rate);
+ 		return 0;
++	}
+ 
+ 	if (g->ops.clk.get_rate(g, CTRL_CLK_DOMAIN_GPCCLK) == rounded_rate)
+ 		*freq = rounded_rate;

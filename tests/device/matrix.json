@@ -1,0 +1,104 @@
+[
+  {
+    "id": "identity-boot",
+    "objective": "Identity, boot kernel, command line and boot medium",
+    "implementation": "inventory",
+    "prerequisites": "trusted console serial and host key; compare intended Image/DTB hashes, UART boot log"
+  },
+  {
+    "id": "enumeration",
+    "objective": "MMC/USB/PCIe/Ethernet/display/GPU nodes",
+    "implementation": "inventory",
+    "prerequisites": "board revision and all connected peripherals documented"
+  },
+  {
+    "id": "cpu-transport",
+    "objective": "SHA-256 deploy/run/log roundtrip",
+    "implementation": "lab test",
+    "prerequisites": "existing working OS and authenticated SSH"
+  },
+  {
+    "id": "cuda",
+    "objective": "CUDA deviceQuery, HtoD/DtoH, vectorAdd and repeated kernels",
+    "implementation": "tests/device/cuda_probe.py",
+    "prerequisites": "existing compatible libcuda, GM20B sm_53; exact results, no CPU fallback"
+  },
+  {
+    "id": "cudnn",
+    "objective": "cuDNN convolution numerical comparison",
+    "implementation": "tests/device/cudnn_probe.py",
+    "prerequisites": "CUDA and compatible libcudnn; direct cuDNN API, no framework fallback"
+  },
+  {
+    "id": "pytorch",
+    "objective": "CUDA tensor/matmul/autograd numerical comparison",
+    "implementation": "tests/device/pytorch_probe.py",
+    "prerequisites": "ARM64 PyTorch built with sm_53 and compatible CUDA; no CPU execution path"
+  },
+  {
+    "id": "tensorrt",
+    "objective": "Tiny explicit-batch TensorRT inference",
+    "implementation": "tests/device/tensorrt_probe.py",
+    "prerequisites": "Full only; version-matched Python binding and CUDA; compare GPU output"
+  },
+  {
+    "id": "nvenc",
+    "objective": "Hardware video encode and decoded-frame validation",
+    "implementation": "manual-qualified",
+    "prerequisites": "known raw fixture, negotiated resolution/format, verified hardware backend"
+  },
+  {
+    "id": "nvdec",
+    "objective": "Hardware decode output comparison",
+    "implementation": "manual-qualified",
+    "prerequisites": "known encoded fixture with SHA-256; verify hardware backend"
+  },
+  {
+    "id": "display-graphics",
+    "objective": "Monitor modes, EGL/GL/Vulkan render/readback",
+    "implementation": "manual-qualified",
+    "prerequisites": "monitor/cable/mode and APIs enumerated; renderer must be Tegra GPU"
+  },
+  {
+    "id": "camera-csi-isp",
+    "objective": "CSI sensor stream, ISP, V4L2 formats and frames",
+    "implementation": "manual-qualified",
+    "prerequisites": "exact sensor/mode/driver and CSI cable orientation confirmed while powered off"
+  },
+  {
+    "id": "network",
+    "objective": "LAN transfer with full SHA-256 and error counters",
+    "implementation": "manual-qualified",
+    "prerequisites": "known peer, interface and transfer size; avoid internet speed as LAN evidence"
+  },
+  {
+    "id": "storage",
+    "objective": "New-file write/fsync/read/hash and mount diagnostics",
+    "implementation": "manual-qualified",
+    "prerequisites": "confirmed scratch filesystem and space budget; no raw disk writes"
+  },
+  {
+    "id": "thermal-clocks",
+    "objective": "Temperatures/clocks/power limits across bounded GPU load",
+    "implementation": "manual-qualified",
+    "prerequisites": "board-specific limits verified; never disable throttling or change power mode silently"
+  },
+  {
+    "id": "gpio-i2c-spi-uart",
+    "objective": "Safe loopback and device-specific I/O",
+    "implementation": "manual-qualified",
+    "prerequisites": "pin voltage/direction, attached devices and electrical fixture verified; no blind bus writes"
+  },
+  {
+    "id": "reboot-reliability",
+    "objective": "Approved repeated reboot and recovery audit",
+    "implementation": "blocked-policy",
+    "prerequisites": "UART proven, spare boot media/backup restore test, explicit reboot approval"
+  },
+  {
+    "id": "rollback",
+    "objective": "Restore known-good boot path",
+    "implementation": "blocked-policy",
+    "prerequisites": "offline checksum-verified backup, correct medium and explicit destructive-action approval"
+  }
+]

@@ -1,0 +1,75 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JETSON\-IO 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+jetson\-io, config\-by\-hardware.py, config\-by\-pin.py, config\-by\-function.py \- set up the 40\-pin header
+.SH SYNOPSIS
+.B sudo jetson\-io
+.br
+.B sudo /opt/nvidia/jetson\-io/config\-by\-hardware.py \-l
+|
+.B \-n
+.RI """" header = module """..."
+.br
+.B sudo /opt/nvidia/jetson\-io/config\-by\-pin.py
+.RB [ \-l
+|
+.B \-p
+.IR pin ]
+.RB [ \-n
+.IR header ]
+.br
+.B sudo /opt/nvidia/jetson\-io/config\-by\-function.py \-l
+.BR all | enabled
+.br
+.B sudo /opt/nvidia/jetson\-io/config\-by\-function.py \-o
+.BR dtb | dtbo
+.RI """" header = "function function" """..."
+.SH DESCRIPTION
+.B jetson\-io
+shows a menu in the terminal. There you choose the function of the header pins (SPI, I2S, UART, PWM and others) or an add\-on board that is connected. The program then writes a device tree file to
+.I /boot
+and a boot entry with the name JetsonIO, which becomes the default. Restart the board to use it.
+.PP
+The other boot entries stay. If the board does not start with the new entry, choose another one in the boot menu when the board starts.
+.PP
+The three
+.B config\-by
+programs do the same without a menu:
+.TP
+.B config\-by\-hardware.py
+.B \-l
+lists the known add\-on boards,
+.B \-n
+sets them up.
+.TP
+.B config\-by\-pin.py
+Shows the function of all pins, or of one pin
+.RB ( \-p ).
+.B \-l
+lists the headers,
+.B \-n
+chooses one.
+.TP
+.B config\-by\-function.py
+.B \-l
+lists the functions,
+.B \-o
+makes the file for the functions that you name.
+.PP
+These are programs of NVIDIA (MIT licence) with changes by Nano Reborn.
+.SH EXAMPLES
+.nf
+sudo /opt/nvidia/jetson\-io/config\-by\-hardware.py \-l
+sudo /opt/nvidia/jetson\-io/config\-by\-hardware.py \-n "1=FE\-PI Audio V1 and Z V2"
+sudo /opt/nvidia/jetson\-io/config\-by\-function.py \-o dtb "1=spi1"
+.fi
+.SH FILES
+.TP
+.I /usr/share/jetson\-desktop/README\-40pin\-header.txt
+GPIO numbers, add\-on boards and sound on the header.
+.SH SEE ALSO
+.BR nvargus\-daemon (8),
+.BR gpioinfo (1)
+.PP
+https://docs.nvidia.com/jetson/archives/l4t\-archived/l4t\-3276/index.html

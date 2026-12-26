@@ -1,0 +1,13 @@
+#!/bin/sh
+# Nano Reborn first-boot setup: after the dispatcher (success or not).
+# Adapted from NVIDIA nvidia-l4t-oem-config 32.7.6 /etc/systemd/nv-oem-config-post.sh:
+#   SPDX-FileCopyrightText: Copyright (c) 2019-2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#   SPDX-License-Identifier: BSD-3-Clause (full text: /usr/share/doc/nano-reborn/oem-config/NOTICE)
+# Changes: getty/network/USB start is left to graphical.target (started, never isolated, by jnr-oem-config-complete); the
+# setup files stay installed and inert (every unit requires the pending marker).
+[ -r /run/jnr-oem-config.printk ] && cat /run/jnr-oem-config.printk > /proc/sys/kernel/printk
+rm -f /run/jnr-oem-config.printk
+if [ -e /var/lib/nano-reborn/oem-config.pending ]; then
+	echo "System configuration setup wasn't completed. Please reboot the device and try again." > /dev/kmsg
+fi
+exit 0

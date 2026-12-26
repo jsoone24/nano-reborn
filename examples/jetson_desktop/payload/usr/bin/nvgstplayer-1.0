@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: nvgstplayer-1.0 (L4T R32.7.6 application, private NVIDIA binary in
+# /opt/nvidia/jetson-desktop/nvgst) on the edition's R36.4.4 multimedia stack:
+#   decode   nvv4l2decoder (NVDEC) from /opt/nvidia-gfx-r36/current/gst
+#   display  nvvidconv -> glimagesink (GStreamer GL on the NVIDIA EGL/GLES driver; nv3dsink draws in X11 windows only, and
+#            nvoverlaysink needs the downstream tegra_dc display driver, which 7.2.8 replaces with tegra-drm)
+# A --svs/--svd given by the user is passed through unchanged.  Only one NVIDIA generation (R36) is loaded.
+set -u
+BIN=/opt/nvidia/jetson-desktop/nvgst/bin/nvgstplayer-1.0
+export GST_PLUGIN_PATH_1_0="${GST_PLUGIN_PATH_1_0:-/opt/nvidia-gfx-r36/current/gst}"
+# The edition image ranks the R36 elements NONE for autoplugging in every context (one merged value, owned by the
+# image: /etc/environment.d/99-jnr-gst-rank.conf and the other contexts; it also carries the nvjpeg NONE entries).
+# This player is built around NVDEC + nvvidconv, so its own process appends nvv4l2decoder at its native rank
+# (primary+11 = 267; the later entry wins) and keeps every other entry of the inherited value.
+export GST_PLUGIN_FEATURE_RANK="${GST_PLUGIN_FEATURE_RANK:+$GST_PLUGIN_FEATURE_RANK,}nvv4l2decoder:267"
+# Wayland session (without this, nvgstplayer crashed in libgstgl in our test on the Nano):
+# nvgstplayer opens an X display (Xwayland) and hands its X11 window id to the sink through
+# gst_video_overlay_set_window_handle(); glimagesink runs on Wayland and takes that id as a wl_surface pointer.
+# --disable-fullscreen stops nvgstplayer from creating/passing its X window (nvgstplayer.c: the window is only made
+# when the display is open and disable_fullscreen is false), so glimagesink opens its own Wayland window, and
+# GST_GL_WINDOW pins GstGL to Wayland.  Keyboard control of nvgstplayer stays on its terminal (stdin).
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${GST_GL_WINDOW:-wayland}" = wayland ]; then
+  export GST_GL_WINDOW=wayland GST_GL_PLATFORM=egl
+  case " $* " in *" --disable-fullscreen "*) ;; *) set -- --disable-fullscreen "$@" ;; esac
+fi
+case " $* " in
+  *" --svs"*) exec "$BIN" "$@" ;;
+esac
+# nvgstplayer chains are element names separated by "!" (properties after "#"); caps are not allowed in a chain
+# (error: "failed to create element: svs").  nvvidconv and glimagesink negotiate system-memory video.
+exec "$BIN" --svs="nvvidconv ! glimagesink" "$@"

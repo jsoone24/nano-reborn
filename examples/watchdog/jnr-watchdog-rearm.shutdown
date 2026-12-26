@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# systemd system-shutdown hook: re-arm the hardware watchdog that systemd 255 disarms before reboot(2).
+# Install: /usr/lib/systemd/system-shutdown/jnr-watchdog-rearm.shutdown (0755, root).
+#
+# Why: systemd 255 systemd-shutdown calls watchdog_free_device() right before it runs these hooks
+# (src/shutdown/shutdown.c:541-548).  That is watchdog_set_device(NULL) (src/shared/watchdog.h:19-21), which sees a
+# changed device path and calls watchdog_close(disarm=true) (src/shared/watchdog.c:359-366, 470-500):
+# WDIOS_DISABLECARD plus a magic 'V'.  The comment above the call says the opposite ("explicitly not stopped").
+# So nothing guards the final sync, reboot(2) and device_shutdown().
+# Fixed upstream in v256 by 79645d7376a5 (issue 33075).  This hook restores the v256 behaviour on Noble.
+#
+# What: a new open of the watchdog device starts it again with the timeout systemd-shutdown programmed last
+# (RebootWatchdogSec; the watchdog core keeps wdd->timeout).  We write one non-'V' byte (a ping) and close; the
+# kernel prints "watchdog: watchdog0: watchdog did not stop!" (pr_crit, visible on the serial console) and leaves
+# it running.  A hung device_shutdown() is then reset by the hardware ("Power-up reason: ap watchdog timeout").
+# The hook runs before the final sync; RebootWatchdogSec (128 s on the editions) bounds sync + device_shutdown.
+#
+# When: only for verb "reboot" with WATCHDOG_USEC > 0.  systemd itself passes WATCHDOG_USEC=0 for poweroff/halt
+# (src/core/main.c:1530-1548 sets the watchdog only for reboot and kexec), and kexec must not carry a running
+# watchdog into the next kernel.  JNR_WATCHDOG_REARM=0 in the environment disables the hook.
+# Overrides for tests on another computer: JNR_REARM_KMSG (default /dev/kmsg), JNR_REARM_ALLOW_FILE=1 (regular file device).
+verb=${1:-}
+kmsg=${JNR_REARM_KMSG:-/dev/kmsg}
+dev=${WATCHDOG_DEVICE:-/dev/watchdog0}
+usec=${WATCHDOG_USEC:-0}
+say() { printf '<%s>jnr-watchdog-rearm: %s\n' "$1" "$2" > "$kmsg" 2> /dev/null || :; }
+[ "${JNR_WATCHDOG_REARM:-1}" = 0 ] && { say 5 "disabled by JNR_WATCHDOG_REARM=0"; exit 0; }
+case "$usec" in ''|*[!0-9]*) say 4 "WATCHDOG_USEC='$usec' not a number, not re-arming"; exit 0 ;; esac
+[ "$usec" -gt 0 ] || { say 5 "verb=$verb WATCHDOG_USEC=0, systemd did not request a shutdown watchdog"; exit 0; }
+[ "$verb" = reboot ] || { say 5 "verb=$verb, re-arm only for reboot"; exit 0; }
+[ -c "$dev" ] || [ "${JNR_REARM_ALLOW_FILE:-0}" = 1 ] || { say 4 "$dev is not a character device, not re-arming"; exit 0; }
+if printf '1' > "$dev" 2> /dev/null; then
+	say 3 "re-armed $dev for reboot (WATCHDOG_USEC=$usec; systemd 255 disarmed it, upstream 79645d7376a5)"
+else
+	say 3 "could not open/write $dev, the reboot is NOT guarded by the hardware watchdog"
+fi
+exit 0

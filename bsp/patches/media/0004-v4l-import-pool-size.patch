@@ -1,0 +1,23 @@
+--- a/gst-v4l2/gstv4l2bufferpool.c
++++ b/gst-v4l2/gstv4l2bufferpool.c
+@@ -866,6 +866,20 @@
+   if (!V4L2_TYPE_IS_OUTPUT(obj->type))
+     gst_buffer_pool_config_set_params (config, caps, obj->info.width * obj->info.height,
+         min_buffers, max_buffers);
++#endif
++
++#if defined(USE_V4L2_TARGET_NV) && !defined(USE_V4L2_TARGET_NV_X86)
++  /* Import groups are empty placeholders between frames. Their borrowed
++   * memory is cleared by allocator_reset_group() before parent release.
++   * The pool size describes that reusable state, not the image bytes.
++   * Keep MMAP/RW and capture sizing unchanged.
++   */
++  if (obj->mode == GST_V4L2_IO_USERPTR ||
++      obj->mode == GST_V4L2_IO_DMABUF_IMPORT) {
++    gst_buffer_pool_config_set_params (config, caps, 0,
++        min_buffers, max_buffers);
++    GST_DEBUG_OBJECT (pool, "import placeholder pool size 0");
++  }
+ #endif
+ 
+   /* keep a GstVideoInfo with defaults for the when we need to copy */

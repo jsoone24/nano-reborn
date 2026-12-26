@@ -1,0 +1,44 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -370,3 +370,41 @@
+ 		};
+ 	};
+ };
++
++/*
++ * Demand-driven EMC (BSP 0067/0068). The MC and the EMC become interconnect
++ * providers; the ACTMON devfreq node of tegra210.dtsi already requests its
++ * "cpu-read" path through them, the display heads request their plane
++ * bandwidth (isochronous) and nvgpu its EMC floor (nvgpu 0058, "dma-mem").
++ * U-Boot's copy of cboot's EMC node only adds and overwrites properties, so
++ * #interconnect-cells stays. Each head lists the window A/B/C and cursor
++ * memory clients (as tegra124.dtsi).
++ */
++&mc {
++	#interconnect-cells = <1>;
++};
++
++&emc {
++	#interconnect-cells = <0>;
++};
++
++&{/host1x@50000000/dc@54200000} {
++	interconnects = <&mc TEGRA210_MC_DISPLAY0A &emc>,
++			<&mc TEGRA210_MC_DISPLAY0B &emc>,
++			<&mc TEGRA210_MC_DISPLAY0C &emc>,
++			<&mc TEGRA210_MC_DISPLAYHC &emc>;
++	interconnect-names = "wina", "winb", "winc", "cursor";
++};
++
++&{/host1x@50000000/dc@54240000} {
++	interconnects = <&mc TEGRA210_MC_DISPLAY0AB &emc>,
++			<&mc TEGRA210_MC_DISPLAY0BB &emc>,
++			<&mc TEGRA210_MC_DISPLAY0CB &emc>,
++			<&mc TEGRA210_MC_DISPLAYHCB &emc>;
++	interconnect-names = "wina", "winb", "winc", "cursor";
++};
++
++&{/gpu@57000000} {
++	interconnects = <&mc TEGRA210_MC_GPUSRD &emc>;
++	interconnect-names = "dma-mem";
++};

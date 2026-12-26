@@ -1,0 +1,404 @@
+drm/tegra: nvhost: R32 host1x-class syncpoint-wait gathers on every channel
+
+R32 accepts gathers in host1x class on every channel. The translator
+refused them outside the camera channels ("submit refused: host1x-class
+gather", -EINVAL).
+
+The syncpoint wait of host1x04 (hw_host1x04_uclass.h) is a MASK opcode at
+LOAD_SYNCPT_PAYLOAD_32 (host1x04 uclass 0x4e) with mask 0x5, the threshold, and
+the syncpoint id for WAIT_SYNCPT_32 (0x50). Upstream submit_wait() pushes the
+same words for HOST1X_HW >= 2.
+
+R32 bus_client.c submit_add_gathers() accepts class 0, the engine class
+and NV_HOST1X_CLASS_ID on every channel and does not inspect the words;
+the only confinement is the host1x KERNEL_FILTER_GBUFFER gather filter
+that R32 (t124_channel_init_gather_filter) and upstream
+(host1x_enable_gather_filter, HW >= 4) both enable per channel. Upstream's
+DRM UAPI likewise accepts a syncpoint wait on any id
+(DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT -> host1x_job_add_wait()).
+
+With tegra_drm.nvhost_host1x_waits=Y (0644, default Y) a host1x-class
+gather is accepted on every channel when its words are syncpoint waits
+only. The shim maps the gather once, parses it with
+nvhost_r32_parse_host1x_waits() and replaces it with host1x_job_add_wait()
+commands (absolute threshold, next class = the engine class), so the
+kernel emits the wait itself: no user host1x method runs, and a change to
+the buffer after the parse has no effect. Confinement, stricter than R32:
+ - accepted: MASK(0x4e, 0x5) + threshold + id with id < 192 and known to
+   host1x (host1x_syncpt_get_by_id_noref()), and NOP (NONINCR 0, 0).
+ - refused: every other word, e.g. INCR_SYNCPT, WAIT_SYNCPT (legacy),
+   WAIT_SYNCPT_BASE, LOAD/INCR_SYNCPT_BASE, INDOFF, a lone
+   LOAD_SYNCPT_PAYLOAD_32 or WAIT_SYNCPT_32, SETCLASS, GATHER, RESTART, a
+   truncated wait, more than 64 waits per submit, or a relocation that
+   patches a word of the gather.
+A wait only reads a syncpoint, so a channel cannot increment or load
+another client's syncpoints or wait bases through it; a wait that never
+completes ends in the job's own timeout and recovery. A job whose timeout is
+0 (SET_TIMEOUT 0 on the channel) has no timeout, as on R32: nvhost_cdma.c
+starts its timer only "if (job->timeout)". Such a wait holds the channel until
+the syncpoint reaches the value. The hardware gather filter stays enabled for
+the engine-class gathers.
+
+Other engines refuse a non-wait host1x gather ("nvhost: submit refused:
+host1x-class gather <n> word <i> <value> not a syncpoint wait", or "relocation
+in host1x-class gather"), one rate-limited line each. Camera channels (VI,
+ISP) keep the class switch for such a gather and log it the same way. With the
+toggle, the wait gathers of the camera channels also become kernel waits
+instead of the class switch.
+
+The trace output indexes job->gather_addr_phys[] by job command, as
+host1x does, and prints each kernel wait.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -240,6 +240,20 @@ bool tegra_nvhost_trace(void)
+ 	return nvhost_trace;
+ }
+ 
++/*
++ * BSP 0130: a host1x-class gather whose words are syncpoint waits only is
++ * accepted on every channel (R32 bus_client.c submit_add_gathers()). The
++ * words are parsed once and the kernel emits the waits itself
++ * (host1x_job_add_wait), so no user host1x method runs and a later change of
++ * the buffer has no effect. Anything else in such a gather is refused, except
++ * that camera channels keep the class switch for it. N: the behaviour before
++ * (camera channels class switch, others refuse).
++ */
++static bool nvhost_host1x_waits = true;
++module_param(nvhost_host1x_waits, bool, 0644);
++MODULE_PARM_DESC(nvhost_host1x_waits,
++		 "Accept R32 host1x-class gathers of syncpoint waits on every channel (BSP 0130)");
++
+ /*
+  * CLK_RATE moduleid: bits 0..15 select a clock of the engine, 0 or an id
+  * absent from the engine's R32 clock table meaning the engine clock. The
+@@ -853,6 +867,76 @@ static void *nvhost_copy_array(u64 uptr, unsigned int n, size_t size, int *err)
+ 	return p;
+ }
+ 
++/*
++ * BSP 0130: parse the host1x-class gathers the translator marked into
++ * plan->waits. Confinement: only MASK(LOAD_SYNCPT_PAYLOAD_32 | WAIT_SYNCPT_32)
++ * waits on an existing syncpoint and NOPs pass; a gather with any other word is
++ * refused (other engines) or kept as a class switch (camera).
++ */
++static int nvhost_parse_wait_gathers(struct nvhost_chan_dev *dev, struct host1x *host1x,
++				     struct nvhost_bo_table *table, struct nvhost_plan *plan,
++				     bool camera)
++{
++	unsigned int i, w;
++
++	for (i = 0; i < plan->num_gathers; i++) {
++		struct nvhost_plan_gather *g = &plan->gathers[i];
++		unsigned int first = plan->num_waits;
++		struct nvhost_dmabuf_bo *dbo;
++		u32 *vaddr, bad = 0, bad_word = 0;
++		int err;
++
++		if (!g->host1x_wait)
++			continue;
++		dbo = nvhost_bo_lookup(table, g->mem);
++		if (IS_ERR(dbo)) {
++			dev_warn_ratelimited(dev->client->dev, "nvhost: submit gather %u fd %u: %ld\n",
++					     i, g->mem, PTR_ERR(dbo));
++			return PTR_ERR(dbo);
++		}
++		/* R32: the gather must end within its buffer; words are aligned. */
++		if ((g->offset & 3) || (u64)g->offset + (u64)g->words * 4 > dbo->buf->size)
++			return -EINVAL;
++		vaddr = host1x_bo_mmap(&dbo->base);
++		if (IS_ERR_OR_NULL(vaddr)) {
++			dev_warn_ratelimited(dev->client->dev,
++					     "nvhost: submit refused: host1x-class gather %u not mappable\n", i);
++			return vaddr ? PTR_ERR(vaddr) : -ENOMEM;
++		}
++		err = nvhost_r32_parse_host1x_waits(vaddr + g->offset / 4, g->words,
++						    NVHOST_R32_T210_SYNCPTS, plan->waits,
++						    NVHOST_SHIM_MAX_WAITS, &plan->num_waits, &bad);
++		if (err && bad < g->words)
++			bad_word = vaddr[g->offset / 4 + bad];
++		host1x_bo_munmap(&dbo->base, vaddr);
++		/* The host1x driver is the authority on syncpoint ids. */
++		for (w = first; !err && w < plan->num_waits; w++) {
++			if (!host1x_syncpt_get_by_id_noref(host1x, plan->waits[w].id)) {
++				err = -EINVAL;
++				bad = g->words;
++				bad_word = plan->waits[w].id;
++			}
++		}
++		if (err) {
++			plan->num_waits = first;
++			if (camera) {
++				dev_warn_ratelimited(dev->client->dev,
++						     "nvhost: host1x-class gather %u word %u %#010x not a syncpoint wait, class switch\n",
++						     i, bad, bad_word);
++				g->host1x_wait = false;
++				continue;
++			}
++			dev_warn_ratelimited(dev->client->dev,
++					     "nvhost: submit refused: host1x-class gather %u word %u %#010x not a syncpoint wait\n",
++					     i, bad, bad_word);
++			return -EINVAL;
++		}
++		g->first_wait = first;
++		g->num_waits = plan->num_waits - first;
++	}
++	return 0;
++}
++
+ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_submit_args *args)
+ {
+ 	struct nvhost_chan_dev *dev = cfd->dev;
+@@ -865,13 +949,14 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		.multi_syncpt = dev->r32_moduleid != 0,
+ 		/* R32 class_ids: host1x-class gathers in camera submits. */
+ 		.class_gathers = dev->r32_moduleid != 0,
++		.host1x_waits = READ_ONCE(nvhost_host1x_waits),
+ 	};
+ 	struct nvhost_bo_table *table;
+ 	struct nvhost_plan *plan;
+ 	struct host1x_job *job = NULL;
+ 	struct host1x_syncpt *sp;
+ 	u32 fences[NVHOST_PLAN_MAX_SYNCPTS];
+-	unsigned int i;
++	unsigned int i, cmd, num_cmds;
+ 	int err = 0;
+ 
+ 	memcpy(fds.reserved_syncpts, cfd->syncpts, sizeof(fds.reserved_syncpts));
+@@ -936,15 +1021,36 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		}
+ 	}
+ 
+-	job = host1x_job_alloc(dev->channel, plan->num_gathers, plan->num_relocs, true);
++	err = nvhost_parse_wait_gathers(dev, host1x, table, plan, fds.class_gathers);
++	if (err)
++		goto free_plan;
++	/* A wait gather becomes its waits (0130); every other gather one cmd. */
++	num_cmds = plan->num_waits;
++	for (i = 0; i < plan->num_gathers; i++)
++		if (!plan->gathers[i].host1x_wait)
++			num_cmds++;
++
++	job = host1x_job_alloc(dev->channel, num_cmds, plan->num_relocs, true);
+ 	if (!job) {
+ 		err = -ENOMEM;
+ 		goto free_plan;
+ 	}
+ 	for (i = 0; i < plan->num_gathers; i++) {
+ 		const struct nvhost_plan_gather *g = &plan->gathers[i];
+-		struct nvhost_dmabuf_bo *dbo = nvhost_bo_lookup(table, g->mem);
++		struct nvhost_dmabuf_bo *dbo;
++		unsigned int w;
+ 
++		/*
++		 * 0130: the parsed waits, then the engine class again (upstream
++		 * submit_wait() + submit_setclass()), as R32 runs the gather.
++		 */
++		if (g->host1x_wait) {
++			for (w = g->first_wait; w < g->first_wait + g->num_waits; w++)
++				host1x_job_add_wait(job, plan->waits[w].id, plan->waits[w].thresh,
++						    false, dev->engine_class);
++			continue;
++		}
++		dbo = nvhost_bo_lookup(table, g->mem);
+ 		if (IS_ERR(dbo)) {
+ 			err = PTR_ERR(dbo);
+ 			dev_warn_ratelimited(dev->client->dev, "nvhost: submit gather %u fd %u: %d\n",
+@@ -1041,11 +1147,23 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 				 plan->syncpt_id, i, job->relocs[i].cmdbuf.offset,
+ 				 &job->addr_phys[i], job->relocs[i].target.offset,
+ 				 job->relocs[i].shift);
+-		/* The shim adds gathers only (no waits): one address each. */
+-		for (i = 0; i < plan->num_gathers; i++)
+-			dev_info(dev->client->dev, "nvhost: syncpt %u gather %u %pad words %u\n",
+-				 plan->syncpt_id, i, &job->gather_addr_phys[i],
+-				 plan->gathers[i].words);
++		/* gather_addr_phys[] is indexed by job cmd; waits have none. */
++		for (i = 0, cmd = 0; i < plan->num_gathers; i++) {
++			const struct nvhost_plan_gather *g = &plan->gathers[i];
++			unsigned int w;
++
++			if (!g->host1x_wait) {
++				dev_info(dev->client->dev, "nvhost: syncpt %u gather %u %pad words %u\n",
++					 plan->syncpt_id, i, &job->gather_addr_phys[cmd++],
++					 g->words);
++				continue;
++			}
++			for (w = g->first_wait; w < g->first_wait + g->num_waits; w++)
++				dev_info(dev->client->dev,
++					 "nvhost: syncpt %u gather %u host1x wait: syncpt %u >= %u\n",
++					 plan->syncpt_id, i, plan->waits[w].id, plan->waits[w].thresh);
++			cmd += g->num_waits;
++		}
+ 		/* Gathers in another class. */
+ 		for (i = 0; i < plan->num_gathers; i++) {
+ 			if (plan->gathers[i].class_id == dev->engine_class)
+--- a/drivers/gpu/drm/tegra/nvhost_translate.c
++++ b/drivers/gpu/drm/tegra/nvhost_translate.c
+@@ -57,7 +57,18 @@ int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
+ 		if (class_id != fd->engine_class &&
+ 		    class_id != NVHOST_R32_HOST1X_CLASS)
+ 			return -EINVAL;
+-		if (class_id != fd->engine_class) {
++		if (class_id != fd->engine_class && fd->host1x_waits) {
++			/*
++			 * BSP 0130 (R32 bus_client.c submit_add_gathers()):
++			 * a host1x-class gather is accepted when its words are
++			 * syncpoint waits only; the caller parses them and the
++			 * kernel emits the waits itself. Camera channels keep
++			 * the class switch for a gather that does not parse.
++			 */
++			g->host1x_wait = true;
++			if (fd->class_gathers)
++				plan->class_switch = true;
++		} else if (class_id != fd->engine_class) {
+ 			if (!fd->class_gathers) {
+ 				/* Other engines: one class per job. */
+ 				plan->refusal = "host1x-class gather";
+@@ -80,9 +91,31 @@ int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
+ 	plan->num_gathers = args->num_cmdbufs;
+ 
+ 	/* R32 step 5 (relocs) is data only here; alignment is checked now. */
+-	for (i = 0; i < args->num_relocs; i++)
+-		if (in->relocs[i].cmdbuf_offset & 3)
++	for (i = 0; i < args->num_relocs; i++) {
++		const struct nvhost_r32_reloc *r = &in->relocs[i];
++		unsigned int j;
++
++		if (r->cmdbuf_offset & 3)
+ 			return -EINVAL;
++		/*
++		 * BSP 0130: a relocation patches a word of a wait gather, which
++		 * is then no plain syncpoint wait. Other engines refuse it;
++		 * camera channels keep that gather as a class switch.
++		 */
++		for (j = 0; j < plan->num_gathers; j++) {
++			struct nvhost_plan_gather *g = &plan->gathers[j];
++
++			if (!g->host1x_wait || r->cmdbuf_mem != g->mem ||
++			    r->cmdbuf_offset < g->offset ||
++			    (__u64)r->cmdbuf_offset >= (__u64)g->offset + (__u64)g->words * 4)
++				continue;
++			if (!fd->class_gathers) {
++				plan->refusal = "relocation in host1x-class gather";
++				return -EINVAL;
++			}
++			g->host1x_wait = false;
++		}
++	}
+ 	plan->num_relocs = args->num_relocs;
+ 
+ 	/* R32 step 6: waitchks copied; the shim does not insert them yet. */
+@@ -137,3 +170,39 @@ int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
+ 	plan->fences_array = args->fences != 0;
+ 	return 0;
+ }
++
++int nvhost_r32_parse_host1x_waits(const u32 *words, u32 n, u32 nb_pts,
++				  struct nvhost_plan_wait *waits, unsigned int max,
++				  unsigned int *num, u32 *bad)
++{
++	u32 i = 0;
++
++	while (i < n) {
++		if (words[i] == NVHOST_H1X_NOP_WORD) {
++			i++;
++			continue;
++		}
++		/*
++		 * Anything else (INCR_SYNCPT, wait bases, INDOFF, SETCLASS,
++		 * GATHER, other registers or masks) is refused: a channel only
++		 * waits on syncpoints, it never programs one.
++		 */
++		if (words[i] != NVHOST_H1X_WAIT_MASK_WORD) {
++			*bad = i;
++			return -EINVAL;
++		}
++		if (n - i < 3 || *num >= max) {
++			*bad = n;
++			return -EINVAL;
++		}
++		if (words[i + 2] >= nb_pts) {
++			*bad = i + 2;
++			return -EINVAL;
++		}
++		waits[*num].thresh = words[i + 1];
++		waits[*num].id = words[i + 2];
++		(*num)++;
++		i += 3;
++	}
++	return 0;
++}
+--- a/drivers/gpu/drm/tegra/nvhost_translate.h
++++ b/drivers/gpu/drm/tegra/nvhost_translate.h
+@@ -95,6 +95,20 @@ struct nvhost_r32_submit_args {
+ #define NVHOST_SHIM_MAX_RELOCS		1024
+ #define NVHOST_SHIM_MAX_WAITCHKS	64
+ #define NVHOST_SHIM_FD_SYNCPTS		16
++#define NVHOST_SHIM_MAX_WAITS		64	/* host1x-class syncpoint waits */
++#define NVHOST_R32_T210_SYNCPTS		192	/* host1x04 syncpoints */
++
++/*
++ * Host1x class methods (host1x04 uclass) of an R32 host1x-class gather:
++ * a syncpoint wait as upstream submit_wait() pushes it for
++ * HOST1X_HW >= 2: MASK(LOAD_SYNCPT_PAYLOAD_32, BIT(0) | BIT(2)), the
++ * threshold, the syncpoint id (WAIT_SYNCPT_32 = payload + 2), and pads
++ * with NOP (NONINCR(0, 0)).
++ */
++#define NVHOST_H1X_LOAD_SYNCPT_PAYLOAD_32	0x4e
++#define NVHOST_H1X_WAIT_SYNCPT_32		0x50
++#define NVHOST_H1X_WAIT_MASK_WORD	((3u << 28) | (NVHOST_H1X_LOAD_SYNCPT_PAYLOAD_32 << 16) | 0x5)
++#define NVHOST_H1X_NOP_WORD		(2u << 28)
+ 
+ /* Arrays already copied from user space (NULL when the count is 0). */
+ struct nvhost_r32_submit_in {
+@@ -115,6 +129,7 @@ struct nvhost_r32_fd_state {
+ 	u32 fd_timeout_ms;				/* default 10000 */
+ 	bool multi_syncpt;	/* camera channels: R32 multi-syncpoint submits */
+ 	bool class_gathers;	/* camera channels: R32 host1x-class gathers */
++	bool host1x_waits;	/* BSP 0130: host1x-class gathers of waits only */
+ };
+ 
+ struct nvhost_plan_gather {
+@@ -123,6 +138,16 @@ struct nvhost_plan_gather {
+ 	u32 words;
+ 	u32 class_id;	/* engine class or, with fd->class_gathers, host1x */
+ 	s32 pre_fence;	/* -1: none */
++	bool host1x_wait;	/* host1x class, to be parsed as syncpoint waits */
++	/* Filled by the caller's parse: waits[first_wait..+num_waits). */
++	unsigned int first_wait;
++	unsigned int num_waits;
++};
++
++/* A syncpoint wait taken from a host1x-class gather (BSP 0130). */
++struct nvhost_plan_wait {
++	u32 id;
++	u32 thresh;
+ };
+ 
+ /* Syncpoint increments of a plan; [0] is the host1x job syncpoint. */
+@@ -147,6 +172,8 @@ struct nvhost_plan {
+ 	bool fence_fd;			/* return a sync_fence fd in args.fence */
+ 	bool fences_array;		/* write fences[] */
+ 	const char *refusal;		/* why a shim limit refused it, for logs */
++	unsigned int num_waits;		/* BSP 0130, filled by the caller */
++	struct nvhost_plan_wait waits[NVHOST_SHIM_MAX_WAITS];
+ };
+ 
+ /* 0 or a negative R32 error code; on 0 the plan is filled. */
+@@ -154,4 +181,15 @@ int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
+ 				const struct nvhost_r32_fd_state *fd,
+ 				struct nvhost_plan *plan);
+ 
++/*
++ * BSP 0130: parse the words of a host1x-class gather. Only syncpoint waits
++ * (NVHOST_H1X_WAIT_MASK_WORD, threshold, id < nb_pts) and NOPs are accepted;
++ * the waits are appended to waits[*num] (at most max in all). Returns 0, or
++ * -EINVAL with *bad set to the index of the first word refused (n when the
++ * gather ends inside a wait, or the waits exceed max).
++ */
++int nvhost_r32_parse_host1x_waits(const u32 *words, u32 n, u32 nb_pts,
++				  struct nvhost_plan_wait *waits, unsigned int max,
++				  unsigned int *num, u32 *bad);
++
+ #endif

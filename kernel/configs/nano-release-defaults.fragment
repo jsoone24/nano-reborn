@@ -1,0 +1,12 @@
+# Release defaults (BSP 0080): the boot parameters the edition
+# extlinux APPEND used to carry by hand. Each stays overridable on the kernel
+# command line (fallback entry: tegra_smmu.translate=none iova.align_cap_order=0).
+#   tegra_smmu.translate=gpu,vi SMMU stage 1: GPU translated (BSP 0075),
+#                               VI translated like stock (BSP 0082; full-res IMX219 needs it)
+#   iova.align_cap_order=5      128 KiB GPU IOVA alignment cap (BSP 0077; stock parity)
+#   tegra210_emc.max_khz=1600000 offer every Nano LPDDR4 rate (BSP 0009)
+# nvgpu defaults (emc_icc, emc_load_source, emc_refresh_on_dup = 1)
+# are in nvgpu 0062, not in Kconfig.
+CONFIG_TEGRA_IOMMU_SMMU_TRANSLATE="gpu,vi"
+CONFIG_IOMMU_IOVA_ALIGN_CAP_ORDER=5
+CONFIG_TEGRA210_EMC_MAX_KHZ=1600000

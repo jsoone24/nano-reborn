@@ -1,0 +1,31 @@
+{
+ "schema": "nano-reborn-license-waivers-v1",
+ "note": "Files in the image or the SDK payload that carry an NVIDIA proprietary marker and stay. Each names the licence that allows it. A path ending in / covers the directory; * is a glob.",
+ "waivers": [
+  {"path": "/usr/share/doc/nano-reborn/licenses/",
+   "licence": "licence texts",
+   "reason": "The licence folder of the image: the texts themselves (Jetson Linux licence, CUDA EULA for the CUDA static runtime some payload binaries link, third-party texts), not licensed code."},
+  {"path": "/opt/nvidia-gfx-r32/LICENSE", "licence": "licence text (Jetson Linux R32.7.6)",
+   "reason": "Jetson Linux licence beside the driver libraries it covers."},
+  {"path": "/opt/nvidia-gfx-r36/LICENSE", "licence": "licence text (Jetson Linux R36.4.4)",
+   "reason": "Jetson Linux licence beside the driver libraries it covers."},
+  {"path": "/usr/lib/firmware/nvidia/LICENSE.nvidia-l4t", "licence": "licence text (Jetson Linux R32.7.6)",
+   "reason": "Jetson Linux licence beside the firmware it covers."},
+  {"path": "/opt/nano-reborn/sdk-kit/argus-r32/share/doc/LICENSE.libnvcam_imageencoder",
+   "licence": "licence text (Jetson Linux R32.7.6, libnvcam_imageencoder)",
+   "reason": "The licence NVIDIA ships with the camera image encoder library; a text, not code."},
+  {"path": "/usr/lib/firmware/nv-BT-Version", "licence": "LicenseRef-NVIDIA-Jetson-Linux (R32.7.6, nvidia-l4t-firmware)",
+   "reason": "Unmodified Jetson Linux file (byte-identical to the R32.7.6 deb member), redistributed with the board firmware under the Jetson Linux licence."},
+  {"path": "/var/nvidia/nvcam/input/model_frontal.xml", "licence": "LicenseRef-NVIDIA-Jetson-Linux (R32.7.6, nvidia-l4t-camera)",
+   "reason": "Unmodified Jetson Linux camera data file (byte-identical to the R32.7.6 deb member), redistributed under the Jetson Linux licence."},
+  {"path": "/usr/local/lib/python3.12/dist-packages/numba-0.68.1.dist-info/licenses/LICENSES.third-party",
+   "licence": "licence text (numba's third-party notices)",
+   "reason": "A licence notice, not licensed code: it quotes the terms of the CUDA headers numba vendors. The headers themselves are links to the installed CUDA Toolkit (PAYLOAD_FIX in scripts/public_edition/sdk_payload_rules.py)."},
+  {"path": "/usr/local/lib/python3.12/dist-packages/cupy/_core/include/cupy/_cccl/LICENSE",
+   "licence": "licence text (CUDA C++ Core Libraries: Apache-2.0 WITH LLVM-exception, BSD-3-Clause, MIT, NVIDIA Software License)",
+   "reason": "The CCCL licence file that covers the CCCL headers cupy ships. The four headers under the NVIDIA Software License are left out (PAYLOAD_FIX in scripts/public_edition/sdk_payload_rules.py); the text stays for the others."},
+  {"path": "/usr/local/cuda-*/samples/Samples/*/findgleslib.mk",
+   "licence": "BSD-3-Clause (LICENSE of cuda-samples)",
+   "reason": "Makefile part of NVIDIA's cuda-samples repository. Its own notice states ownership and a disclaimer but forbids nothing; the LICENSE of the repository, which ships beside it, gives the permission."}
+ ]
+}

@@ -1,0 +1,139 @@
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -196,6 +196,8 @@
+ };
+ 
+ struct nvmap_handle_info {
++	/* Original owner remains live through complete exporter callback cleanup. */
++	struct nvmap_device *dev;
+ 	struct nvmap_handle *handle;
+ 	struct list_head maps;
+ 	struct mutex maps_lock;
+@@ -301,6 +303,7 @@
+ 	struct mutex	clients_lock;
+ 	wait_queue_head_t clients_wait;
+ 	unsigned int clients_live;
++	unsigned int exporters_live;
+ 	bool clients_closing;
+ 	struct list_head lru_handles;
+ 	spinlock_t	lru_lock;
+@@ -503,6 +506,10 @@
+ 
+ /* Caller retains dev and has withdrawn external client publication. */
+ void nvmap_clients_close_and_drain(struct nvmap_device *dev);
++/* Original exporter constructors and terminal callbacks share admission. */
++int nvmap_exporter_acquire(struct nvmap_device *dev);
++void nvmap_exporter_returned(struct nvmap_device *dev);
++void nvmap_users_close_and_drain(struct nvmap_device *dev);
+ 
+ int nvmap_dmabuf_stash_init(void);
+ 
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -216,6 +216,58 @@
+ 	mutex_unlock(&dev->clients_lock);
+ }
+ 
++/*
++ * A client/caller must already retain dev before attempting exporter admission.
++ * Count constructors before allocation/export; closure is shared with clients.
++ */
++int nvmap_exporter_acquire(struct nvmap_device *dev)
++{
++	int error = 0;
++
++	mutex_lock(&dev->clients_lock);
++	if (dev->clients_closing)
++		error = -ESHUTDOWN;
++	else if (dev->exporters_live == UINT_MAX)
++		error = -EOVERFLOW;
++	else
++		dev->exporters_live++;
++	mutex_unlock(&dev->clients_lock);
++	return error;
++}
++
++void nvmap_exporter_returned(struct nvmap_device *dev)
++{
++	mutex_lock(&dev->clients_lock);
++	if (WARN_ON(!dev->exporters_live)) {
++		mutex_unlock(&dev->clients_lock);
++		return;
++	}
++	dev->exporters_live--;
++	if (!dev->exporters_live)
++		wake_up_all(&dev->clients_wait);
++	mutex_unlock(&dev->clients_lock);
++}
++
++/*
++ * Withdraw external publication before calling, and keep dev/private state
++ * usable until every original constructor/client/exporter has returned.
++ * This does not itself retire retained handles, maps/stash, heaps or providers.
++ */
++void nvmap_users_close_and_drain(struct nvmap_device *dev)
++{
++	mutex_lock(&dev->clients_lock);
++	dev->clients_closing = true;
++	mutex_unlock(&dev->clients_lock);
++
++	wait_event(dev->clients_wait, !READ_ONCE(dev->clients_live) &&
++		   !READ_ONCE(dev->exporters_live));
++
++	/* Join the final callback decrement/wakeup/unlock before owner free. */
++	mutex_lock(&dev->clients_lock);
++	WARN_ON(dev->clients_live || dev->exporters_live);
++	mutex_unlock(&dev->clients_lock);
++}
++
+ struct nvmap_client *__nvmap_create_client(struct nvmap_device *dev,
+ 					   const char *name)
+ {
+--- a/nvmap_dmabuf.c
++++ b/nvmap_dmabuf.c
+@@ -390,6 +390,7 @@
+ {
+ 	struct nvmap_handle_info *info = dmabuf->priv;
+ 	struct nvmap_handle_sgt *nvmap_sgt;
++	struct nvmap_device *dev = info->dev;
+ 
+ 	trace_nvmap_dmabuf_release(info->handle->owner ?
+ 				   info->handle->owner->name : "unknown",
+@@ -413,6 +414,7 @@
+ 
+ 	nvmap_handle_put(info->handle);
+ 	kfree(info);
++	nvmap_exporter_returned(dev);
+ }
+ 
+ #include "nvmap-cpu-map.h"
+@@ -598,12 +600,18 @@
+ 	int err;
+ 	struct dma_buf *dmabuf;
+ 	struct nvmap_handle_info *info;
++	struct nvmap_device *dev = client->dev;
++
++	err = nvmap_exporter_acquire(dev);
++	if (err)
++		goto err_nomem;
+ 
+ 	info = kzalloc(sizeof(*info), GFP_KERNEL);
+ 	if (!info) {
+ 		err = -ENOMEM;
+-		goto err_nomem;
+-	}
++		goto err_owner;
++	}
++	info->dev = dev;
+ 	info->handle = handle;
+ 	INIT_LIST_HEAD(&info->maps);
+ 	mutex_init(&info->maps_lock);
+@@ -620,6 +628,8 @@
+ 
+ err_export:
+ 	kfree(info);
++err_owner:
++	nvmap_exporter_returned(dev);
+ err_nomem:
+ 	return ERR_PTR(err);
+ }

@@ -1,0 +1,192 @@
+--- a/drivers/gpu/drm/tegra/nvjpg.c
++++ b/drivers/gpu/drm/tegra/nvjpg.c
+@@ -48,6 +48,13 @@
+ 	struct nvjpg *nvjpg = to_nvjpg(drm);
+ 	int err;
+ 
++	/*
++	 * NVJPG must sit in the tegra-drm shared domain like VIC/NVDEC/NVENC:
++	 * both paths that program it hand out shared-domain IOVAs (the DRM
++	 * UAPI through tegra_bo_pin() for imported nvmap buffers, the nvhost
++	 * shim through nvhost_dbo_map_shared()), and T210 relocation fields
++	 * are 32 bits wide, which physical addresses above 4 GiB do not fit.
++	 */
+ 	err = host1x_client_iommu_attach(client);
+ 	if (err < 0 && err != -ENODEV) {
+ 		dev_err(nvjpg->dev, "failed to attach to domain: %d\n", err);
+--- a/drivers/gpu/drm/tegra/gem.c
++++ b/drivers/gpu/drm/tegra/gem.c
+@@ -56,6 +56,13 @@
+ 	drm_gem_object_put(&obj->gem);
+ }
+ 
++static bool tegra_bo_dev_in_shared_domain(struct tegra_bo *obj, struct device *dev)
++{
++	struct tegra_drm *tegra = obj->gem.dev->dev_private;
++
++	return tegra->domain && iommu_get_domain_for_dev(dev) == tegra->domain;
++}
++
+ static struct host1x_bo_mapping *tegra_bo_pin(struct device *dev, struct host1x_bo *bo,
+ 					      enum dma_data_direction direction)
+ {
+@@ -80,15 +87,11 @@
+ 	 * DMA-API mapping in an unmanaged domain, which exporters such as
+ 	 * nvmap cannot provide (-EOPNOTSUPP).
+ 	 */
+-	if (obj->dma_buf && obj->mm) {
+-		struct tegra_drm *tegra = gem->dev->dev_private;
+-
+-		if (tegra->domain && iommu_get_domain_for_dev(dev) == tegra->domain) {
+-			map->phys = obj->iova;
+-			map->chunks = 1;
+-			map->size = gem->size;
+-			return map;
+-		}
++	if (obj->dma_buf && obj->mm && tegra_bo_dev_in_shared_domain(obj, dev)) {
++		map->phys = obj->iova;
++		map->chunks = 1;
++		map->size = gem->size;
++		return map;
+ 	}
+ 
+ 	/*
+@@ -154,14 +157,17 @@
+ out:
+ 	/*
+ 	 * If we've manually mapped the buffer object through the IOMMU, make sure to return the
+-	 * existing IOVA address of our mapping.
++	 * existing IOVA address of our mapping, but only to a device that translates through
++	 * that domain. A device left in its own (on tegra-smmu: identity) domain would use the
++	 * shared IOVA as a bus address and access unrelated memory or MMIO; it gets the
++	 * address of its own DMA-API mapping instead.
+ 	 */
+-	if (!obj->mm) {
+-		map->phys = sg_dma_address(map->sgt->sgl);
+-		map->chunks = err;
+-	} else {
++	if (obj->mm && tegra_bo_dev_in_shared_domain(obj, dev)) {
+ 		map->phys = obj->iova;
+ 		map->chunks = 1;
++	} else {
++		map->phys = sg_dma_address(map->sgt->sgl);
++		map->chunks = err;
+ 	}
+ 
+ 	map->size = gem->size;
+--- a/drivers/gpu/drm/tegra/uapi.h
++++ b/drivers/gpu/drm/tegra/uapi.h
+@@ -54,4 +54,6 @@
+ void tegra_drm_uapi_close_file(struct tegra_drm_file *file);
+ void tegra_drm_mapping_put(struct tegra_drm_mapping *mapping);
+ 
++extern bool tegra_drm_submit_trace;
++
+ #endif
+--- a/drivers/gpu/drm/tegra/uapi.c
++++ b/drivers/gpu/drm/tegra/uapi.c
+@@ -10,8 +10,13 @@
+ #include <drm/drm_utils.h>
+ 
+ #include "drm.h"
++#include "gem.h"
+ #include "uapi.h"
+ 
++bool tegra_drm_submit_trace;
++module_param_named(submit_trace, tegra_drm_submit_trace, bool, 0644);
++MODULE_PARM_DESC(submit_trace, "Log every channel mapping and relocation of the new UAPI");
++
+ static void tegra_drm_mapping_release(struct kref *ref)
+ {
+ 	struct tegra_drm_mapping *mapping =
+@@ -249,9 +254,35 @@
+ 		goto put_gem;
+ 	}
+ 
++	/*
++	 * Engines address a mapping as one linear range from its base, as
++	 * host1x_job_pin() requires for relocations; a scattered DMA-API
++	 * mapping would send the engine through unrelated memory.
++	 */
++	if (mapping->map->chunks != 1) {
++		dev_warn_ratelimited(context->client->base.dev,
++				     "%s: channel map: %u DMA chunks, engine needs 1\n",
++				     current->comm, mapping->map->chunks);
++		err = -EINVAL;
++		goto unpin;
++	}
++
+ 	mapping->iova = mapping->map->phys;
+ 	mapping->iova_end = mapping->iova + host1x_to_tegra_bo(mapping->bo)->gem.size;
+ 
++	if (tegra_drm_submit_trace) {
++		struct tegra_drm *tegra = drm->dev_private;
++		struct tegra_bo *tbo = host1x_to_tegra_bo(mapping->bo);
++		bool shared = tegra->domain &&
++			      iommu_get_domain_for_dev(mapping_dev) == tegra->domain;
++
++		dev_info(context->client->base.dev,
++			 "%s: map ctx %u class %#x handle %u: iova %pad..%pad size %zu bo-in-shared %d (mapped %zu) dev-in-shared %d imported %d dir %d\n",
++			 current->comm, args->context, context->client->base.class, args->handle,
++			 &mapping->iova, &mapping->iova_end, tbo->gem.size, tbo->mm ? 1 : 0,
++			 tbo->size, shared, !!tbo->dma_buf, direction);
++	}
++
+ 	err = xa_alloc(&context->mappings, &args->mapping, mapping, XA_LIMIT(1, U32_MAX),
+ 		       GFP_KERNEL);
+ 	if (err < 0)
+--- a/drivers/gpu/drm/tegra/submit.c
++++ b/drivers/gpu/drm/tegra/submit.c
+@@ -243,8 +243,23 @@
+ 		iova |= BIT_ULL(39);
+ #endif
+ 
++	/* A wider address would be silently truncated into a wild one. */
++	if (buf->reloc.shift >= 64 || (iova >> buf->reloc.shift) > U32_MAX) {
++		SUBMIT_ERR(context, "relocation %pad >> %u does not fit 32 bits",
++			   &iova, buf->reloc.shift);
++		return -EINVAL;
++	}
++
+ 	written_ptr = iova >> buf->reloc.shift;
+ 
++	if (tegra_drm_submit_trace)
++		dev_info(context->client->base.dev,
++			 "%s: reloc class %#x mapping %u: %pad (base %pad..%pad +%#llx) >> %u flags %#x -> word %u = %#x\n",
++			 current->comm, context->client->base.class, buf->mapping, &iova,
++			 &mapping->iova, &mapping->iova_end,
++			 (unsigned long long)buf->reloc.target_offset, buf->reloc.shift,
++			 buf->flags, buf->reloc.gather_offset_words, written_ptr);
++
+ 	if (buf->reloc.gather_offset_words >= bo->gather_data_words) {
+ 		SUBMIT_ERR(context,
+ 			   "relocation has too large gather offset (%u vs gather length %zu)",
+--- a/drivers/gpu/host1x/job.c
++++ b/drivers/gpu/host1x/job.c
+@@ -287,14 +287,24 @@
+ 	/* pin & patch the relocs for one gather */
+ 	for (i = 0; i < job->num_relocs; i++) {
+ 		struct host1x_reloc *reloc = &job->relocs[i];
+-		u32 reloc_addr = (job->reloc_addr_phys[i] +
+-				  reloc->target.offset) >> reloc->shift;
++		dma_addr_t addr = job->reloc_addr_phys[i] + reloc->target.offset;
++		u32 reloc_addr;
+ 		u32 *target;
+ 
+ 		/* skip all other gathers */
+ 		if (cmdbuf != reloc->cmdbuf.bo)
+ 			continue;
+ 
++		/* A wider address would be silently truncated into a wild one. */
++		if (reloc->shift >= 64 || (addr >> reloc->shift) > U32_MAX) {
++			pr_err_ratelimited("host1x: relocation %pad >> %lu does not fit 32 bits\n",
++					   &addr, reloc->shift);
++			if (cmdbuf_addr)
++				host1x_bo_munmap(cmdbuf, cmdbuf_addr);
++			return -EINVAL;
++		}
++		reloc_addr = addr >> reloc->shift;
++
+ 		if (job->enable_firewall) {
+ 			target = (u32 *)job->gather_copy_mapped +
+ 					reloc->cmdbuf.offset / sizeof(u32) +

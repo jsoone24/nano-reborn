@@ -1,0 +1,102 @@
+--- a/drivers/pci/controller/pci-tegra.c
++++ b/drivers/pci/controller/pci-tegra.c
+@@ -435,6 +435,40 @@ static unsigned int tegra_pcie_conf_offset(u8 bus, unsigned int devfn,
+ 	       (PCI_FUNC(devfn) << 8) | (where & 0xff);
+ }
+ 
++/*
++ * Fail-safe for endpoint config access (bus > 0): when the root port above
++ * the bus reports no active data link, do not issue the request. The access
++ * then fails as PCIBIOS_DEVICE_NOT_FOUND and reads as all-ones instead of
++ * stalling the CPU into an asynchronous SError, so a failed retrain costs
++ * the endpoint, not the system.
++ */
++static bool cfg_linkdown_failsafe = true;
++module_param(cfg_linkdown_failsafe, bool, 0644);
++MODULE_PARM_DESC(cfg_linkdown_failsafe,
++		 "Refuse endpoint config access while the root port link is down (default true)");
++
++static bool tegra_pcie_bus_link_down(struct tegra_pcie *pcie,
++				     struct pci_bus *bus)
++{
++	struct tegra_pcie_port *port;
++	struct pci_bus *child = bus;
++	unsigned int slot;
++
++	/* walk up to the bus directly below the root bus */
++	while (child->parent && child->parent->number != 0)
++		child = child->parent;
++	if (!child->self)
++		return false;
++	slot = PCI_SLOT(child->self->devfn);
++
++	list_for_each_entry(port, &pcie->ports, list)
++		if (port->index + 1 == slot)
++			return !(readl(port->base + RP_LINK_CONTROL_STATUS) &
++				 RP_LINK_CONTROL_STATUS_DL_LINK_ACTIVE);
++
++	return true;	/* no live root port above this bus */
++}
++
+ static void __iomem *tegra_pcie_map_bus(struct pci_bus *bus,
+ 					unsigned int devfn,
+ 					int where)
+@@ -456,6 +490,10 @@ static void __iomem *tegra_pcie_map_bus(struct pci_bus *bus,
+ 		unsigned int offset;
+ 		u32 base;
+ 
++		if (READ_ONCE(cfg_linkdown_failsafe) &&
++		    tegra_pcie_bus_link_down(pcie, bus))
++			return NULL;
++
+ 		offset = tegra_pcie_conf_offset(bus->number, devfn, where);
+ 
+ 		/* move 4 KiB window to offset within the FPCI region */
+@@ -1112,12 +1150,47 @@ module_param(t210_rp0_war, bool, 0644);
+ MODULE_PARM_DESC(t210_rp0_war,
+ 		 "Tegra210: keep link-down root ports for the RP0 MBIST workaround (default true)");
+ 
++/*
++ * Tegra210 MSELECT: like L4T R32 (tegra_pcie_enable_wrap), stop MSELECT from
++ * turning a timed-out or aborted PCIe (slave 1) transaction into an error
++ * response, which the CPU takes as an asynchronous SError. Applied at every
++ * controller enable (probe and resume) while the parameter is set.
++ */
++#define TEGRA210_MSELECT_CONFIG			0x50060000
++#define  MSELECT_CONFIG_ERR_RESP_EN_SLAVE1	BIT(24)
++
++static bool mselect_no_err_resp = true;
++module_param(mselect_no_err_resp, bool, 0644);
++MODULE_PARM_DESC(mselect_no_err_resp,
++		 "Tegra210: clear MSELECT ERR_RESP_EN_SLAVE1 as L4T does (default true)");
++
++static void tegra_pcie_mselect_no_err_resp(struct tegra_pcie *pcie)
++{
++	void __iomem *msel;
++	u32 old, val;
++
++	if (!READ_ONCE(mselect_no_err_resp) || !pcie->soc->force_pca_enable)
++		return;
++
++	msel = ioremap(TEGRA210_MSELECT_CONFIG, 4);
++	if (!msel)
++		return;
++	old = readl(msel);
++	val = old & ~MSELECT_CONFIG_ERR_RESP_EN_SLAVE1;
++	if (val != old)
++		writel(val, msel);
++	iounmap(msel);
++	dev_dbg(pcie->dev, "MSELECT_CONFIG %#x -> %#x\n", old, val);
++}
++
+ static void tegra_pcie_enable_controller(struct tegra_pcie *pcie)
+ {
+ 	const struct tegra_pcie_soc *soc = pcie->soc;
+ 	struct tegra_pcie_port *port;
+ 	unsigned long value;
+ 
++	tegra_pcie_mselect_no_err_resp(pcie);
++
+ 	/* enable PLL power down */
+ 	if (pcie->phy) {
+ 		value = afi_readl(pcie, AFI_PLLE_CONTROL);

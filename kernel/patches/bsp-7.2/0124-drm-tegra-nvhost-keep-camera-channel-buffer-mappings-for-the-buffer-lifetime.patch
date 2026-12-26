@@ -1,0 +1,380 @@
+drm/tegra: nvhost: keep camera channel buffer mappings for the buffer's lifetime
+
+The shim mapped each reloc for one job and unmapped it when the job's
+syncpoint completed. R32 does not unmap there: nvmap sets
+DMABUF_CAN_DEFER_UNMAP on its dma-bufs (nvmap_dmabuf.c), and the kernel-4.9
+drivers/dma-buf/dma-buf.c then returns the existing attachment of a device
+from dma_buf_attach() and leaves the mapping in place in
+dma_buf_unmap_attachment() and dma_buf_detach() until the buffer is freed
+(CONFIG_DMABUF_DEFERRED_UNMAPPING, default y). With per-job mappings a write
+after the syncpoint finds no PTE, and a later job could reuse the IOVA for a
+different buffer, which would turn the fault into silent corruption.
+
+For the camera channels (devices with an R32 module id: VI, ISP A/B), pin
+a relocation target on the engine device once per dma-buf, read and write,
+at a fixed IOVA, and keep it in a per-channel cache that holds a dma-buf
+reference. Jobs take a reference on the entry. The cache drops an entry
+when only the cache still references the buffer (no fd, no exporter or job
+reference: user space freed it, as R32 unmaps on free), when the channel's
+last fd closes and at unregister; at most 256 entries, then the job gets
+its own mapping as before, with a warning. Gathers (host1x domain) and the
+DRM engine channels are unchanged. CPU cache maintenance stays with user
+space, as in R32.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -255,6 +255,46 @@ u32 nvhost_get_syncpt_host_managed(struct platform_device *pdev, u32 param,
+ u32 nvhost_get_syncpt_client_managed(struct platform_device *pdev, const char *syncpt_name);
+ void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id);
+ 
++/*
++ * Buffer mappings of the camera channels (VI, ISP) that outlive a job.
++ *
++ * Stock R32 maps an nvmap buffer into an engine's IOVA space once and keeps
++ * that mapping until the buffer is freed (nvmap_dmabuf.c stashes it per
++ * device); unpinning a finished job only drops a reference. The ISP can still
++ * write relocated surfaces after the syncpoint of their submit has completed. A
++ * mapping per job would be gone at job completion, and a later job could reuse
++ * the IOVA for another buffer.
++ *
++ * So relocations on a camera channel's own device are mapped once per
++ * dma-buf, read/write, at a fixed IOVA, and the cache holds a dma-buf
++ * reference. An entry is dropped when nothing but the cache refers to the
++ * buffer (no fd, no exporter or job reference: the user freed it, as R32
++ * unmaps on free), when the channel's last fd closes, and at unregister.
++ * Jobs hold their own reference on the entry. CPU cache maintenance stays
++ * with user space (NVMAP_IOC_CACHE), as in R32.
++ */
++#define NVHOST_PERSIST_MAX	256	/* entries per channel; then per-job maps */
++
++struct nvhost_persist_cache {
++	struct mutex lock;		/* list, count, entry creation */
++	struct list_head list;
++	unsigned int count;
++	struct device *dev;		/* engine device; NULL: no caching */
++};
++
++struct nvhost_persist {
++	struct list_head entry;		/* in nvhost_persist_cache.list */
++	struct kref ref;		/* the cache's, plus one per job mapping */
++	struct dma_buf *buf;		/* reference held */
++	struct dma_buf_attachment *attach;
++	struct sg_table *sgt;
++	dma_addr_t phys;
++	unsigned int chunks;
++	struct tegra_drm *tegra;	/* non-NULL: mapped into tegra->domain */
++	struct drm_mm_node node;
++	size_t mapped;
++};
++
+ struct nvhost_chan_dev {
+ 	struct miscdevice misc;
+ 	char name[32];
+@@ -282,6 +322,7 @@ struct nvhost_chan_dev {
+ 	void (*power_put)(void *data);
+ 	void *power_data;
+ 	void (*engine_reset)(void *data);	/* power_data; NULL: none */
++	struct nvhost_persist_cache persist;	/* camera channels */
+ };
+ 
+ struct nvhost_chan_fd {
+@@ -307,6 +348,8 @@ struct nvhost_dmabuf_bo {
+ 	 */
+ 	struct device *import_dev;
+ 	struct tegra_drm *tegra;
++	/* Camera channel: relocs on persist->dev use the persistent cache. */
++	struct nvhost_persist_cache *persist;
+ 	struct kref ref;
+ 	struct iosys_map vmap;
+ 	unsigned int vmap_count;
+@@ -360,6 +403,7 @@ struct nvhost_dbo_mapping {
+ 	struct tegra_drm *tegra;	/* non-NULL: mapped into tegra->domain */
+ 	struct drm_mm_node node;
+ 	size_t mapped;
++	struct nvhost_persist *persist;	/* non-NULL: backed by a cache entry */
+ };
+ 
+ /*
+@@ -411,6 +455,140 @@ unlock:
+ 	return err;
+ }
+ 
++static void nvhost_persist_release(struct kref *ref)
++{
++	struct nvhost_persist *p = container_of(ref, struct nvhost_persist, ref);
++
++	if (p->tegra) {
++		mutex_lock(&p->tegra->mm_lock);
++		iommu_unmap(p->tegra->domain, p->node.start, p->mapped);
++		drm_mm_remove_node(&p->node);
++		mutex_unlock(&p->tegra->mm_lock);
++	}
++	dma_buf_unmap_attachment_unlocked(p->attach, p->sgt, DMA_BIDIRECTIONAL);
++	dma_buf_detach(p->buf, p->attach);
++	dma_buf_put(p->buf);
++	kfree(p);
++}
++
++/*
++ * Drop the cache's reference of entries no job uses and whose buffer only
++ * the cache still holds (@all: of every entry). Caller holds c->lock.
++ */
++static void nvhost_persist_drop_locked(struct nvhost_persist_cache *c, bool all)
++{
++	struct nvhost_persist *p, *n;
++
++	list_for_each_entry_safe(p, n, &c->list, entry) {
++		if (!all && (kref_read(&p->ref) != 1 || file_count(p->buf->file) != 1))
++			continue;
++		list_del(&p->entry);
++		c->count--;
++		kref_put(&p->ref, nvhost_persist_release);
++	}
++}
++
++static void nvhost_persist_drop(struct nvhost_persist_cache *c, bool all)
++{
++	if (!c->dev)
++		return;
++	mutex_lock(&c->lock);
++	nvhost_persist_drop_locked(c, all);
++	mutex_unlock(&c->lock);
++}
++
++static int nvhost_persist_map(struct nvhost_persist *p, struct device *attach_dev,
++			      struct tegra_drm *tegra)
++{
++	ssize_t size;
++	int err;
++
++	p->attach = dma_buf_attach(p->buf, attach_dev);
++	if (IS_ERR(p->attach))
++		return PTR_ERR(p->attach);
++	p->sgt = dma_buf_map_attachment_unlocked(p->attach, DMA_BIDIRECTIONAL);
++	if (IS_ERR(p->sgt)) {
++		err = PTR_ERR(p->sgt);
++		goto detach;
++	}
++	p->chunks = nvhost_sgt_chunks(p->sgt);
++	p->phys = sg_dma_address(p->sgt->sgl);
++	if (!tegra)
++		return 0;
++
++	mutex_lock(&tegra->mm_lock);
++	err = drm_mm_insert_node_in_range(&tegra->mm, &p->node, p->buf->size, PAGE_SIZE, 0,
++					  NVHOST_SHARED_IOVA_MIN, U64_MAX, DRM_MM_INSERT_HIGH);
++	if (!err) {
++		size = iommu_map_sgtable(tegra->domain, p->node.start, p->sgt,
++					 IOMMU_READ | IOMMU_WRITE);
++		if (size < 0) {
++			err = size;
++			drm_mm_remove_node(&p->node);
++		} else {
++			p->mapped = size;
++			p->tegra = tegra;
++			p->phys = p->node.start;
++			p->chunks = 1;
++		}
++	}
++	mutex_unlock(&tegra->mm_lock);
++	if (!err)
++		return 0;
++	dma_buf_unmap_attachment_unlocked(p->attach, p->sgt, DMA_BIDIRECTIONAL);
++detach:
++	dma_buf_detach(p->buf, p->attach);
++	return err;
++}
++
++/*
++ * The persistent entry of @dbo's buffer, with a reference for the caller;
++ * NULL when the cache is full (the caller maps for the job only).
++ */
++static struct nvhost_persist *nvhost_persist_get(struct nvhost_persist_cache *c,
++						 struct nvhost_dmabuf_bo *dbo,
++						 struct device *attach_dev,
++						 struct tegra_drm *tegra)
++{
++	struct nvhost_persist *p;
++	int err;
++
++	mutex_lock(&c->lock);
++	list_for_each_entry(p, &c->list, entry) {
++		if (p->buf == dbo->buf) {
++			kref_get(&p->ref);
++			list_move(&p->entry, &c->list);
++			goto unlock;
++		}
++	}
++	/* A new buffer: first forget the ones user space has freed. */
++	nvhost_persist_drop_locked(c, false);
++	p = NULL;
++	if (c->count >= NVHOST_PERSIST_MAX)
++		goto unlock;
++	p = kzalloc(sizeof(*p), GFP_KERNEL);
++	if (!p) {
++		p = ERR_PTR(-ENOMEM);
++		goto unlock;
++	}
++	get_dma_buf(dbo->buf);
++	p->buf = dbo->buf;
++	err = nvhost_persist_map(p, attach_dev, tegra);
++	if (err) {
++		dma_buf_put(p->buf);
++		kfree(p);
++		p = ERR_PTR(err);
++		goto unlock;
++	}
++	kref_init(&p->ref);		/* the cache's */
++	kref_get(&p->ref);		/* the caller's */
++	list_add(&p->entry, &c->list);
++	c->count++;
++unlock:
++	mutex_unlock(&c->lock);
++	return p;
++}
++
+ static struct host1x_bo_mapping *nvhost_dbo_pin(struct device *dev, struct host1x_bo *bo,
+ 						enum dma_data_direction dir)
+ {
+@@ -435,6 +613,37 @@ static struct host1x_bo_mapping *nvhost_dbo_pin(struct device *dev, struct host1
+ 	map->bo = host1x_bo_get(bo);
+ 	map->direction = dir;
+ 	map->dev = dev;
++
++	/* Camera channel relocation: the buffer's mapping outlives the job. */
++	if (dbo->persist && dev == dbo->persist->dev) {
++		struct tegra_drm *tegra = NULL;
++		struct nvhost_persist *p;
++
++		if (unmanaged && dbo->tegra && dbo->tegra->domain &&
++		    iommu_get_domain_for_dev(dev) == dbo->tegra->domain)
++			tegra = dbo->tegra;
++		p = nvhost_persist_get(dbo->persist, dbo, attach_dev, tegra);
++		if (IS_ERR(p)) {
++			err = PTR_ERR(p);
++			goto put;
++		}
++		if (p) {
++			m->persist = p;
++			map->attach = p->attach;
++			map->sgt = p->sgt;
++			map->chunks = p->chunks;
++			map->phys = p->phys;
++			map->size = dbo->buf->size;
++			if (!p->tegra && map->chunks > 1)
++				dev_warn_ratelimited(dev, "nvhost: %zu-byte dma-buf in %u DMA chunks (%s)\n",
++						     map->size, map->chunks,
++						     iommu_get_domain_for_dev(dev) ? "IOMMU" : "no IOMMU");
++			return map;
++		}
++		dev_warn_ratelimited(dev, "nvhost: %u buffer mappings kept, mapping for the job only\n",
++				     NVHOST_PERSIST_MAX);
++	}
++
+ 	map->attach = dma_buf_attach(dbo->buf, attach_dev);
+ 	if (IS_ERR(map->attach)) {
+ 		err = PTR_ERR(map->attach);
+@@ -479,6 +688,13 @@ static void nvhost_dbo_unpin(struct host1x_bo_mapping *map)
+ 	struct nvhost_dbo_mapping *m = container_of(map, struct nvhost_dbo_mapping, base);
+ 	struct nvhost_dmabuf_bo *dbo = to_dbo(map->bo);
+ 
++	if (m->persist) {
++		/* The cache (or the last job) unmaps when the buffer goes. */
++		kref_put(&m->persist->ref, nvhost_persist_release);
++		host1x_bo_put(map->bo);
++		kfree(m);
++		return;
++	}
+ 	if (m->tegra) {
+ 		mutex_lock(&m->tegra->mm_lock);
+ 		iommu_unmap(m->tegra->domain, m->node.start, m->mapped);
+@@ -525,7 +741,8 @@ static const struct host1x_bo_ops nvhost_dbo_ops = {
+ };
+ 
+ static struct nvhost_dmabuf_bo *nvhost_dbo_from_fd(int fd, struct device *import_dev,
+-						 struct tegra_drm *tegra)
++						 struct tegra_drm *tegra,
++						 struct nvhost_persist_cache *persist)
+ {
+ 	struct nvhost_dmabuf_bo *dbo;
+ 	struct dma_buf *buf = dma_buf_get(fd);
+@@ -541,6 +758,7 @@ static struct nvhost_dmabuf_bo *nvhost_dbo_from_fd(int fd, struct device *import
+ 	dbo->buf = buf;
+ 	dbo->import_dev = import_dev;
+ 	dbo->tegra = tegra;
++	dbo->persist = persist;
+ 	kref_init(&dbo->ref);
+ 	mutex_init(&dbo->vmap_lock);
+ 	return dbo;
+@@ -550,6 +768,7 @@ static struct nvhost_dmabuf_bo *nvhost_dbo_from_fd(int fd, struct device *import
+ struct nvhost_bo_table {
+ 	struct device *import_dev;	/* DRM device: dma-buf pages without IOMMU */
+ 	struct tegra_drm *tegra;
++	struct nvhost_persist_cache *persist;	/* camera channels */
+ 	unsigned int count;
+ 	int fds[NVHOST_SHIM_MAX_CMDBUFS + 2 * NVHOST_SHIM_MAX_RELOCS];
+ 	struct nvhost_dmabuf_bo *bos[NVHOST_SHIM_MAX_CMDBUFS + 2 * NVHOST_SHIM_MAX_RELOCS];
+@@ -565,7 +784,7 @@ static struct nvhost_dmabuf_bo *nvhost_bo_lookup(struct nvhost_bo_table *t, int
+ 			return t->bos[i];
+ 	if (t->count == ARRAY_SIZE(t->fds))
+ 		return ERR_PTR(-EINVAL);
+-	dbo = nvhost_dbo_from_fd(fd, t->import_dev, t->tegra);
++	dbo = nvhost_dbo_from_fd(fd, t->import_dev, t->tegra, t->persist);
+ 	if (IS_ERR(dbo))
+ 		return dbo;
+ 	t->fds[t->count] = fd;
+@@ -698,6 +917,8 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 	table->import_dev = dev->client->host;
+ 	if (dev->drm)
+ 		table->tegra = ((struct drm_device *)dev_get_drvdata(dev->client->host))->dev_private;
++	if (dev->persist.dev)
++		table->persist = &dev->persist;
+ 	err = nvhost_r32_translate_submit(&in, &fds, plan);
+ 	if (err) {
+ 		if (plan->refusal)
+@@ -1210,7 +1431,10 @@ static long nvhost_chan_ioctl(struct file *file, unsigned int cmd, unsigned long
+ 
+ static void nvhost_chan_dev_release(struct kref *ref)
+ {
+-	kfree(container_of(ref, struct nvhost_chan_dev, ref));
++	struct nvhost_chan_dev *dev = container_of(ref, struct nvhost_chan_dev, ref);
++
++	WARN_ON(!list_empty(&dev->persist.list));
++	kfree(dev);
+ }
+ 
+ /* Return the fd's syncpoints; caller holds dev->lock. */
+@@ -1287,6 +1511,12 @@ static void nvhost_chan_fd_free(struct nvhost_chan_fd *cfd)
+ 	if (cfd->powered)
+ 		nvhost_chan_power_put(dev);
+ 	cfd->powered = false;
++	/*
++	 * Last fd: no fd can name a buffer any more (under dev->lock, so no
++	 * new fd submits meanwhile); running jobs keep their entries.
++	 */
++	if (list_empty(&dev->fds))
++		nvhost_persist_drop(&dev->persist, true);
+ 	mutex_unlock(&dev->lock);
+ 	kfree(cfd);
+ 	kref_put(&dev->ref, nvhost_chan_dev_release);
+@@ -1376,6 +1606,11 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvh
+ 	mutex_init(&dev->lock);
+ 	INIT_LIST_HEAD(&dev->fds);
+ 	init_waitqueue_head(&dev->drain_wq);
++	mutex_init(&dev->persist.lock);
++	INIT_LIST_HEAD(&dev->persist.list);
++	/* Camera channels (R32 module id): relocs keep their mapping. */
++	if (dev->r32_moduleid)
++		dev->persist.dev = client->dev;
+ 	dev->misc.minor = MISC_DYNAMIC_MINOR;
+ 	dev->misc.name = dev->name;
+ 	dev->misc.fops = &nvhost_chan_fops;
+@@ -1428,6 +1663,8 @@ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev)
+ 	dev->dying = true;
+ 	mutex_unlock(&dev->lock);
+ 	wait_event(dev->drain_wq, !READ_ONCE(dev->inflight));
++	/* No submit runs or starts; jobs still running keep their entries. */
++	nvhost_persist_drop(&dev->persist, true);
+ 	mutex_lock(&dev->lock);
+ 	list_for_each_entry(cfd, &dev->fds, node) {
+ 		nvhost_chan_fd_put_syncpts(cfd);

@@ -1,0 +1,891 @@
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -192,7 +192,8 @@ nvgpu-$(CONFIG_COMMON_CLK) += \
+ 	os/linux/clk.o
+ 
+ nvgpu-$(CONFIG_GK20A_DEVFREQ) += \
+-	os/linux/scale.o
++	os/linux/scale.o \
++	os/linux/t210/governor_pod_scaling.o
+ 
+ nvgpu-$(CONFIG_NVGPU_SUPPORT_CDE) += \
+ 	os/linux/cde.o \
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -1641,13 +1641,23 @@ static int __init gk20a_init(void)
+ 	if (ret)
+ 		return ret;
+ 
+-	return platform_driver_register(&gk20a_driver);
++	/* Before the driver: devfreq looks the governor up at power-on. */
++	ret = nvgpu_podgov_register();
++	if (ret)
++		return ret;
++
++	ret = platform_driver_register(&gk20a_driver);
++	if (ret)
++		nvgpu_podgov_unregister();
++	return ret;
+ }
+ 
+ static void __exit gk20a_exit(void)
+ {
+ 	nvgpu_pci_exit();
+ 	platform_driver_unregister(&gk20a_driver);
++	/* After every GPU removed its devfreq device. */
++	nvgpu_podgov_unregister();
+ 	class_unregister(&nvgpu_class);
+ }
+ 
+--- a/drivers/gpu/nvgpu/os/linux/scale.c
++++ b/drivers/gpu/nvgpu/os/linux/scale.c
+@@ -18,10 +18,19 @@
+ 
+ #include <linux/devfreq.h>
+ #include <linux/export.h>
++#include <linux/pm_opp.h>
++#include <linux/version.h>
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+ #include <soc/tegra/chip-id.h>
++#endif
+ #include <linux/pm_qos.h>
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++/* The governor API is public upstream (was drivers/devfreq/governor.h). */
++#include <linux/devfreq-governor.h>
++#else
+ #include <governor.h>
++#endif
+ 
+ #include <nvgpu/kmem.h>
+ #include <nvgpu/log.h>
+@@ -148,10 +157,10 @@ static int gk20a_scale_target(struct device *dev, unsigned long *freq,
+ {
+ 	struct gk20a_platform *platform = dev_get_drvdata(dev);
+ 	struct gk20a *g = platform->g;
+-	struct gk20a_scale_profile *profile = g->scale_profile;
+ 	unsigned long local_freq = *freq;
+ 	unsigned long rounded_rate;
+ #ifdef CONFIG_GK20A_PM_QOS
++	struct gk20a_scale_profile *profile = g->scale_profile;
+ 	unsigned long min_freq = 0, max_freq = 0;
+ #endif
+ 
+@@ -313,6 +322,23 @@ static int get_cur_freq(struct device *dev, unsigned long *freq)
+ }
+ 
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++static int gk20a_scale_add_opps(struct device *dev, struct gk20a_scale_profile *profile)
++{
++	unsigned int i;
++	int err;
++
++	for (i = 0; i < profile->devfreq_profile.max_state; i++) {
++		err = dev_pm_opp_add(dev, profile->devfreq_profile.freq_table[i], 0);
++		if (err) {
++			dev_pm_opp_remove_all_dynamic(dev);
++			return err;
++		}
++	}
++	return 0;
++}
++#endif
++
+ /*
+  * gk20a_scale_init(dev)
+  */
+@@ -336,7 +362,6 @@ void gk20a_scale_init(struct device *dev)
+ 		return;
+ 
+ 	profile->dev = dev;
+-	profile->dev_stat.busy = false;
+ 
+ 	/* Create frequency table */
+ 	err = gk20a_scale_make_freq_table(profile);
+@@ -350,7 +375,8 @@ void gk20a_scale_init(struct device *dev)
+ 	 * init needs that */
+ 	g->scale_profile = profile;
+ 
+-	if (platform->devfreq_governor) {
++	/* "" is the L4T "board does not support scaling" marker. */
++	if (platform->devfreq_governor && *platform->devfreq_governor) {
+ 		struct devfreq *devfreq;
+ 
+ 		profile->devfreq_profile.initial_freq =
+@@ -361,12 +387,36 @@ void gk20a_scale_init(struct device *dev)
+ 		profile->devfreq_profile.get_cur_freq = get_cur_freq;
+ 		profile->devfreq_profile.polling_ms = 25;
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++		/*
++		 * Upstream devfreq takes its min/max from the device OPP table;
++		 * the GPU has none, so publish the DVFS frequency table as
++		 * dynamic OPPs. Removed with the devfreq device in
++		 * gk20a_scale_exit(): a devm devfreq would outlive the profile
++		 * freed there.
++		 */
++		err = gk20a_scale_add_opps(dev, profile);
++		if (err) {
++			nvgpu_err(g, "devfreq OPPs: %d, scaling disabled", err);
++			devfreq = NULL;
++		} else {
++			devfreq = devfreq_add_device(dev, &profile->devfreq_profile,
++						     platform->devfreq_governor, NULL);
++			if (IS_ERR_OR_NULL(devfreq)) {
++				nvgpu_err(g, "devfreq %s: %ld, scaling disabled",
++					  platform->devfreq_governor, PTR_ERR(devfreq));
++				dev_pm_opp_remove_all_dynamic(dev);
++				devfreq = NULL;
++			}
++		}
++#else
+ 		devfreq = devm_devfreq_add_device(dev,
+ 					&profile->devfreq_profile,
+ 					platform->devfreq_governor, NULL);
+ 
+ 		if (IS_ERR_OR_NULL(devfreq))
+ 			devfreq = NULL;
++#endif
+ 
+ 		l->devfreq = devfreq;
+ 	}
+@@ -394,6 +444,19 @@ void gk20a_scale_exit(struct device *dev)
+ {
+ 	struct gk20a_platform *platform = dev_get_drvdata(dev);
+ 	struct gk20a *g = platform->g;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++	struct nvgpu_os_linux *l = nvgpu_os_linux_from_gk20a(g);
++
++	if (!g->scale_profile)
++		return;
++
++	/* Governor stop (monitor drained) before the profile goes. */
++	if (l->devfreq) {
++		devfreq_remove_device(l->devfreq);
++		l->devfreq = NULL;
++		dev_pm_opp_remove_all_dynamic(dev);
++	}
++#endif
+ 
+ #ifdef CONFIG_GK20A_PM_QOS
+ 	if (platform->qos_notify) {
+@@ -404,6 +467,14 @@ void gk20a_scale_exit(struct device *dev)
+ 	}
+ #endif
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++	/*
++	 * The platform remove that would free it (gk20a_tegra_scale_exit) runs
++	 * after this and sees no profile; T210 private data is plain EMC
++	 * parameters (no BWMGR client upstream).
++	 */
++	nvgpu_kfree(g, g->scale_profile->private_data);
++#endif
+ 	nvgpu_kfree(g, g->scale_profile);
+ 	g->scale_profile = NULL;
+ }
+--- a/drivers/gpu/nvgpu/os/linux/scale.h
++++ b/drivers/gpu/nvgpu/os/linux/scale.h
+@@ -51,6 +51,9 @@ void gk20a_scale_suspend(struct device *);
+ void gk20a_scale_resume(struct device *);
+ int gk20a_scale_qos_notify(struct notifier_block *nb,
+ 			unsigned long n, void *p);
++/* L4T nvhost_podgov devfreq governor (t210/governor_pod_scaling.c) */
++int nvgpu_podgov_register(void);
++void nvgpu_podgov_unregister(void);
+ #else
+ static inline void gk20a_scale_notify_busy(struct device *dev) {}
+ static inline void gk20a_scale_notify_idle(struct device *dev) {}
+@@ -61,6 +64,8 @@ static inline int gk20a_scale_qos_notify(struct notifier_block *nb,
+ {
+ 	return -ENOSYS;
+ }
++static inline int nvgpu_podgov_register(void) { return 0; }
++static inline void nvgpu_podgov_unregister(void) {}
+ #endif
+ 
+ #endif
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/t210/governor_pod_scaling.c
+@@ -0,0 +1,680 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T R32 "nvhost_podgov" devfreq governor on the public upstream devfreq
++ * governor API (<linux/devfreq-governor.h>), registered by nvgpu.
++ *
++ * Port of R32 kernel/nvidia/drivers/devfreq/governor_pod_scaling.c
++ * (Copyright (c) 2012-2018, NVIDIA CORPORATION). The scaling arithmetic,
++ * parameter defaults (load_max 900, load_target 700, bias 80, smooth 10,
++ * damp 7, block_window 50 ms, history 100) and the sysfs (enable_3d_scaling,
++ * user, freq_request on the GPU device) and debugfs (<dev>_scaling/) knobs
++ * are unchanged. Upstream adaptations:
++ *  - devfreq min/max: devfreq_get_freq_range() (devfreq table, OPP and
++ *    dev_pm_qos limits) replaces the removed df->min_freq/df->max_freq; the
++ *    governor no longer overwrites them.
++ *  - "don't scale" returns 0 with the current frequency: a positive return
++ *    is an error for devfreq_update_target().
++ *  - suspend: one final update_devfreq() under df->lock (R32 toggled the
++ *    removed df->suspended flag around it).
++ *  - DEVFREQ_GOV_UPDATE_INTERVAL/devfreq_update_interval(), void debugfs
++ *    helpers, no podgov tracepoints, no panic on a debugfs failure.
++ */
++#include <linux/debugfs.h>
++#include <linux/devfreq.h>
++#include <linux/devfreq-governor.h>
++#include <linux/kernel.h>
++#include <linux/ktime.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/slab.h>
++#include <linux/sysfs.h>
++
++#include "../scale.h"
++
++/* Stock R32 Nano: CONFIG_DEVFREQ_GOV_POD_SCALING_HISTORY_BUFFER_SIZE_MAX=100 */
++#define MAX_HISTORY_BUF_SIZE	100
++
++struct podgov_info_rec {
++	int			enable;
++	int			suspended;
++
++	ktime_t			last_scale;
++
++	unsigned int		p_block_window;
++	unsigned int		p_smooth;
++	int			p_damp;
++	int			p_load_max;
++	int			p_load_target;
++	int			p_bias;
++	unsigned int		p_user;
++	unsigned int		p_freq_request;
++
++	unsigned long		cycles_norm;
++	unsigned long		cycles_avg;
++
++	unsigned long		*cycles_history_buf;
++	int			p_history_buf_size;
++	int			history_next;
++	int			history_count;
++	unsigned long		recent_high;
++
++	unsigned long		rt_load;
++
++	int			adjustment_type;
++	unsigned long		adjustment_frequency;
++
++	struct devfreq		*power_manager;
++	struct dentry		*debugdir;
++
++	unsigned long		*freqlist;
++	int			freq_count;
++
++	int			freq_avg;
++
++	struct kobj_attribute	enable_3d_scaling_attr;
++	struct kobj_attribute	user_attr;
++	struct kobj_attribute	freq_request_attr;
++
++	struct mutex		lock;
++};
++
++/*
++ * ADJUSTMENT_LOCAL: re-estimation requested by the governor itself (sysfs
++ * enable/user/freq_request); ADJUSTMENT_DEVICE_REQ: periodic or device
++ * initiated.
++ */
++enum podgov_adjustment_type {
++	ADJUSTMENT_LOCAL = 0,
++	ADJUSTMENT_DEVICE_REQ = 1
++};
++
++/* Caller holds df->lock. */
++static void scaling_limit(struct devfreq *df, unsigned long *freq)
++{
++	unsigned long min_freq, max_freq;
++
++	devfreq_get_freq_range(df, &min_freq, &max_freq);
++	if (*freq < min_freq)
++		*freq = min_freq;
++	else if (*freq > max_freq)
++		*freq = max_freq;
++}
++
++/*
++ * Enable (1) or disable (0) automatic scaling; disabled means the maximum
++ * frequency.
++ */
++static void podgov_enable(struct devfreq *df, int enable)
++{
++	struct device *dev = df->dev.parent;
++	struct podgov_info_rec *podgov = df->data;
++	unsigned long min_freq, max_freq;
++	bool polling;
++
++	/* make sure the device is alive before doing any scaling */
++	pm_runtime_get_noresume(dev);
++
++	mutex_lock(&podgov->lock);
++	mutex_lock(&df->lock);
++
++	/* bad configuration. quit. */
++	devfreq_get_freq_range(df, &min_freq, &max_freq);
++	if (min_freq == max_freq) {
++		mutex_unlock(&df->lock);
++		mutex_unlock(&podgov->lock);
++		pm_runtime_put(dev);
++		return;
++	}
++
++	podgov->enable = enable;
++
++	/* skip local adjustment if we are enabling or the device is suspended */
++	if (!enable && pm_runtime_active(dev)) {
++		/* full speed */
++		podgov->adjustment_frequency = max_freq;
++		podgov->adjustment_type = ADJUSTMENT_LOCAL;
++		update_devfreq(df);
++	}
++
++	polling = podgov->enable && !podgov->p_user;
++
++	/* devfreq_monitor_suspend/resume() take df->lock themselves */
++	mutex_unlock(&df->lock);
++
++	if (polling)
++		devfreq_monitor_resume(df);
++	else
++		devfreq_monitor_suspend(df);
++
++	mutex_unlock(&podgov->lock);
++	pm_runtime_put(dev);
++}
++
++/*
++ * User control: when enabled, freq_request sets the frequency and the
++ * load-based scaling is off.
++ */
++static void podgov_set_user_ctl(struct devfreq *df, int user)
++{
++	struct device *dev = df->dev.parent;
++	struct podgov_info_rec *podgov = df->data;
++	int old_user;
++	bool polling;
++
++	pm_runtime_get_noresume(dev);
++
++	mutex_lock(&podgov->lock);
++	mutex_lock(&df->lock);
++
++	old_user = podgov->p_user;
++	podgov->p_user = user;
++
++	/* skip if scaling (or the whole device) is off or already user mode */
++	if (pm_runtime_active(dev) && podgov->enable && user && !old_user) {
++		podgov->adjustment_frequency = podgov->p_freq_request;
++		podgov->adjustment_type = ADJUSTMENT_LOCAL;
++		update_devfreq(df);
++	}
++
++	polling = podgov->enable && !podgov->p_user;
++
++	mutex_unlock(&df->lock);
++
++	if (polling)
++		devfreq_monitor_resume(df);
++	else
++		devfreq_monitor_suspend(df);
++
++	mutex_unlock(&podgov->lock);
++	pm_runtime_put(dev);
++}
++
++/* Applied when scaling is enabled, in user mode and the device is on. */
++static void podgov_set_freq_request(struct devfreq *df, int freq_request)
++{
++	struct device *dev = df->dev.parent;
++	struct podgov_info_rec *podgov;
++
++	pm_runtime_get_noresume(dev);
++
++	mutex_lock(&df->lock);
++
++	podgov = df->data;
++	podgov->p_freq_request = freq_request;
++
++	if (podgov->enable && podgov->p_user && pm_runtime_active(dev)) {
++		podgov->adjustment_frequency = freq_request;
++		podgov->adjustment_type = ADJUSTMENT_LOCAL;
++		update_devfreq(df);
++	}
++
++	mutex_unlock(&df->lock);
++	pm_runtime_put(dev);
++}
++
++/*
++ * Desired frequency for the clock, or 0 when no immediate change is needed.
++ * Caller holds df->lock.
++ */
++static unsigned long scaling_state_check(struct devfreq *df, ktime_t time)
++{
++	struct podgov_info_rec *pg = df->data;
++	struct devfreq_dev_status *ds = &df->last_status;
++	unsigned long dt, busyness, rt_load = pg->rt_load;
++	unsigned long min_freq, max_freq, limited;
++	long max_boost, damp, freq, boost, res;
++
++	dt = (unsigned long)ktime_us_delta(time, pg->last_scale);
++	if (dt < pg->p_block_window || df->previous_freq == 0)
++		return 0;
++
++	devfreq_get_freq_range(df, &min_freq, &max_freq);
++
++	/* convert to mhz to avoid overflow */
++	freq = df->previous_freq / 1000000;
++	max_boost = (max_freq / 3) / 1000000;
++
++	/* calculate load */
++	busyness = 1000ULL * pg->cycles_avg / ds->current_frequency;
++
++	/* consider recent high load if required */
++	if (pg->p_history_buf_size && pg->history_count)
++		busyness = 1000ULL * pg->recent_high / ds->current_frequency;
++
++	damp = pg->p_damp;
++
++	if (rt_load > pg->p_load_max) {
++		/* if too busy, scale up max/3, do not damp */
++		boost = max_boost;
++		damp = 10;
++	} else {
++		/* boost = bias * freq * (busyness - target)/target */
++		boost = busyness - pg->p_load_target;
++		boost *= (pg->p_bias * freq);
++		boost /= (100 * pg->p_load_target);
++
++		/* clamp to max boost */
++		boost = (boost < max_boost) ? boost : max_boost;
++	}
++
++	/* calculate new request */
++	res = freq + boost;
++
++	/* Maintain average request */
++	pg->freq_avg = (pg->freq_avg * pg->p_smooth) + res;
++	pg->freq_avg /= (pg->p_smooth + 1);
++
++	/* Applying damping to frequencies */
++	res = ((damp * res) + ((10 - damp) * pg->freq_avg)) / 10;
++
++	/* Convert to hz, limit, and apply */
++	limited = res > 0 ? (unsigned long)res * 1000000 : 0;
++	scaling_limit(df, &limited);
++	return limited;
++}
++
++/* The frequency "steps" table steps above the first entry >= target. */
++static unsigned long freqlist_up(struct podgov_info_rec *podgov, unsigned long target,
++				 int steps)
++{
++	int i, pos;
++
++	for (i = 0; i < podgov->freq_count; i++)
++		if (podgov->freqlist[i] >= target)
++			break;
++
++	pos = min(podgov->freq_count - 1, i + steps);
++	return podgov->freqlist[pos];
++}
++
++#ifdef CONFIG_DEBUG_FS
++static void podgov_debug_init(struct devfreq *df)
++{
++	struct podgov_info_rec *podgov = df->data;
++	char dirname[128];
++
++	snprintf(dirname, sizeof(dirname), "%s_scaling",
++		 to_platform_device(df->dev.parent)->name);
++
++	podgov->debugdir = debugfs_create_dir(dirname, NULL);
++	if (IS_ERR(podgov->debugdir)) {
++		dev_warn(df->dev.parent, "podgov: no debugfs %s: %ld\n", dirname,
++			 PTR_ERR(podgov->debugdir));
++		podgov->debugdir = NULL;
++		return;
++	}
++
++#define CREATE_PODGOV_FILE(fname) \
++	debugfs_create_u32(#fname, 0644, podgov->debugdir, (u32 *)&podgov->p_##fname)
++
++	CREATE_PODGOV_FILE(block_window);
++	CREATE_PODGOV_FILE(load_max);
++	CREATE_PODGOV_FILE(load_target);
++	CREATE_PODGOV_FILE(bias);
++	CREATE_PODGOV_FILE(damp);
++	CREATE_PODGOV_FILE(smooth);
++#undef CREATE_PODGOV_FILE
++}
++
++static void podgov_debug_deinit(struct devfreq *df)
++{
++	struct podgov_info_rec *podgov = df->data;
++
++	debugfs_remove_recursive(podgov->debugdir);
++}
++#else
++static void podgov_debug_init(struct devfreq *df)
++{
++}
++
++static void podgov_debug_deinit(struct devfreq *df)
++{
++}
++#endif
++
++static ssize_t enable_3d_scaling_show(struct kobject *kobj,
++				      struct kobj_attribute *attr, char *buf)
++{
++	struct podgov_info_rec *podgov = container_of(attr, struct podgov_info_rec,
++						      enable_3d_scaling_attr);
++
++	return sysfs_emit(buf, "%d\n", podgov->enable);
++}
++
++static ssize_t enable_3d_scaling_store(struct kobject *kobj,
++				       struct kobj_attribute *attr,
++				       const char *buf, size_t count)
++{
++	struct podgov_info_rec *podgov = container_of(attr, struct podgov_info_rec,
++						      enable_3d_scaling_attr);
++	unsigned long val = 0;
++
++	if (kstrtoul(buf, 10, &val) < 0)
++		return -EINVAL;
++
++	podgov_enable(podgov->power_manager, val);
++
++	return count;
++}
++
++static ssize_t user_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
++{
++	struct podgov_info_rec *podgov = container_of(attr, struct podgov_info_rec, user_attr);
++
++	return sysfs_emit(buf, "%d\n", podgov->p_user);
++}
++
++static ssize_t user_store(struct kobject *kobj, struct kobj_attribute *attr,
++			  const char *buf, size_t count)
++{
++	struct podgov_info_rec *podgov = container_of(attr, struct podgov_info_rec, user_attr);
++	unsigned long val = 0;
++
++	if (kstrtoul(buf, 10, &val) < 0)
++		return -EINVAL;
++
++	podgov_set_user_ctl(podgov->power_manager, val);
++
++	return count;
++}
++
++static ssize_t freq_request_show(struct kobject *kobj, struct kobj_attribute *attr,
++				 char *buf)
++{
++	struct podgov_info_rec *podgov = container_of(attr, struct podgov_info_rec,
++						      freq_request_attr);
++
++	return sysfs_emit(buf, "%d\n", podgov->p_freq_request);
++}
++
++static ssize_t freq_request_store(struct kobject *kobj, struct kobj_attribute *attr,
++				  const char *buf, size_t count)
++{
++	struct podgov_info_rec *podgov = container_of(attr, struct podgov_info_rec,
++						      freq_request_attr);
++	unsigned long val = 0;
++
++	if (kstrtoul(buf, 10, &val) < 0)
++		return -EINVAL;
++
++	podgov_set_freq_request(podgov->power_manager, val);
++
++	return count;
++}
++
++/*
++ * Re-estimate the frequency: an internal request (sysfs) is applied
++ * directly, otherwise the load since the last call decides. Called by the
++ * devfreq core with df->lock held.
++ */
++static int nvhost_pod_estimate_freq(struct devfreq *df, unsigned long *freq)
++{
++	struct podgov_info_rec *pg = df->data;
++	struct devfreq_dev_status *ds;
++	unsigned long min_freq, max_freq;
++	int err, i;
++	int buf_size = pg->p_history_buf_size;
++	int buf_next = pg->history_next;
++	int buf_count = pg->history_count;
++	unsigned long *cycles_buffer = pg->cycles_history_buf;
++	ktime_t now;
++	unsigned long long norm_load;
++
++	devfreq_get_freq_range(df, &min_freq, &max_freq);
++
++	/* Suspended: clear the history and use the minimum frequency. */
++	if (pg->suspended) {
++		*freq = min_freq;
++		pg->last_scale = ktime_get();
++		for (i = 0; i < MAX_HISTORY_BUF_SIZE; i++)
++			pg->cycles_history_buf[i] = 0;
++		pg->history_count = 0;
++		pg->history_next = 0;
++		pg->recent_high = 0;
++		pg->freq_avg = 0;
++		return 0;
++	}
++
++	/* Ensure maximal clock when scaling is disabled */
++	if (!pg->enable) {
++		*freq = max_freq;
++		return 0;
++	}
++
++	if (pg->p_user) {
++		*freq = pg->p_freq_request;
++		return 0;
++	}
++
++	err = devfreq_update_stats(df);
++	if (err)
++		return err;
++
++	ds = &df->last_status;
++
++	if (ds->total_time == 0) {
++		*freq = ds->current_frequency;
++		return 0;
++	}
++
++	now = ktime_get();
++
++	/* Local adjustments (requests from sysfs) are handled here */
++	if (pg->adjustment_type == ADJUSTMENT_LOCAL) {
++		pg->adjustment_type = ADJUSTMENT_DEVICE_REQ;
++
++		scaling_limit(df, &pg->adjustment_frequency);
++		*freq = pg->adjustment_frequency;
++		return 0;
++	}
++
++	/* Sustain local variables */
++	norm_load = (u64)ds->current_frequency * ds->busy_time / ds->total_time;
++	pg->cycles_norm = norm_load;
++	pg->cycles_avg = ((u64)pg->cycles_avg * pg->p_smooth + norm_load) /
++		(pg->p_smooth + 1);
++	pg->rt_load = 1000ULL * ds->busy_time / ds->total_time;
++
++	/* Update history of normalized cycle counts and recent highest count */
++	if (buf_size) {
++		if (buf_count == buf_size) {
++			pg->recent_high = 0;
++			i = (buf_next + 1) % buf_size;
++			for (; i != buf_next; i = (i + 1) % buf_size) {
++				if (cycles_buffer[i] > pg->recent_high)
++					pg->recent_high = cycles_buffer[i];
++			}
++		}
++		cycles_buffer[buf_next] = norm_load;
++		pg->history_next = (buf_next + 1) % buf_size;
++		if (buf_count < buf_size)
++			pg->history_count += 1;
++		if (norm_load > pg->recent_high)
++			pg->recent_high = norm_load;
++	}
++
++	*freq = scaling_state_check(df, now);
++
++	if (!(*freq)) {
++		*freq = ds->current_frequency;
++		return 0;
++	}
++
++	*freq = freqlist_up(pg, *freq, 0);
++	if (*freq == ds->current_frequency)
++		return 0;
++
++	pg->last_scale = now;
++
++	return 0;
++}
++
++static int podgov_create_attr(struct devfreq *df, struct kobj_attribute *attr,
++			      const char *name,
++			      ssize_t (*show)(struct kobject *, struct kobj_attribute *, char *),
++			      ssize_t (*store)(struct kobject *, struct kobj_attribute *,
++					       const char *, size_t))
++{
++	attr->attr.name = name;
++	attr->attr.mode = 0644;
++	attr->show = show;
++	attr->store = store;
++	sysfs_attr_init(&attr->attr);
++	return sysfs_create_file(&df->dev.parent->kobj, &attr->attr);
++}
++
++static int nvhost_pod_init(struct devfreq *df)
++{
++	struct podgov_info_rec *podgov;
++	int err;
++
++	if (!df->profile->max_state || !df->profile->freq_table)
++		return -EINVAL;
++
++	podgov = kzalloc(sizeof(*podgov), GFP_KERNEL);
++	if (!podgov)
++		return -ENOMEM;
++
++	podgov->cycles_history_buf = kcalloc(MAX_HISTORY_BUF_SIZE, sizeof(unsigned long),
++					     GFP_KERNEL);
++	if (!podgov->cycles_history_buf) {
++		kfree(podgov);
++		return -ENOMEM;
++	}
++
++	podgov->p_history_buf_size = MAX_HISTORY_BUF_SIZE;
++
++	/* Set scaling parameter defaults */
++	podgov->enable = 1;
++	podgov->p_load_max = 900;
++	podgov->p_load_target = 700;
++	podgov->p_bias = 80;
++	podgov->p_smooth = 10;
++	podgov->p_damp = 7;
++	podgov->p_block_window = 50000;
++	podgov->adjustment_type = ADJUSTMENT_DEVICE_REQ;
++	podgov->last_scale = ktime_get();
++	podgov->power_manager = df;
++	podgov->freq_count = df->profile->max_state;
++	podgov->freqlist = df->profile->freq_table;
++	podgov->p_freq_request = podgov->freqlist[podgov->freq_count - 1];
++	mutex_init(&podgov->lock);
++
++	df->data = podgov;
++
++	err = podgov_create_attr(df, &podgov->enable_3d_scaling_attr, "enable_3d_scaling",
++				 enable_3d_scaling_show, enable_3d_scaling_store);
++	if (err)
++		goto err_enable;
++	err = podgov_create_attr(df, &podgov->freq_request_attr, "freq_request",
++				 freq_request_show, freq_request_store);
++	if (err)
++		goto err_request;
++	err = podgov_create_attr(df, &podgov->user_attr, "user", user_show, user_store);
++	if (err)
++		goto err_user;
++
++	podgov_debug_init(df);
++
++	devfreq_monitor_start(df);
++
++	return 0;
++
++err_user:
++	sysfs_remove_file(&df->dev.parent->kobj, &podgov->freq_request_attr.attr);
++err_request:
++	sysfs_remove_file(&df->dev.parent->kobj, &podgov->enable_3d_scaling_attr.attr);
++err_enable:
++	dev_err(df->dev.parent, "podgov: failed to create sysfs attributes: %d\n", err);
++	df->data = NULL;
++	kfree(podgov->cycles_history_buf);
++	kfree(podgov);
++	return err;
++}
++
++static void nvhost_pod_exit(struct devfreq *df)
++{
++	struct podgov_info_rec *podgov = df->data;
++
++	devfreq_monitor_stop(df);
++
++	sysfs_remove_file(&df->dev.parent->kobj, &podgov->user_attr.attr);
++	sysfs_remove_file(&df->dev.parent->kobj, &podgov->freq_request_attr.attr);
++	sysfs_remove_file(&df->dev.parent->kobj, &podgov->enable_3d_scaling_attr.attr);
++
++	podgov_debug_deinit(df);
++	df->data = NULL;
++	kfree(podgov->cycles_history_buf);
++	kfree(podgov);
++}
++
++static void nvhost_pod_suspend(struct devfreq *df)
++{
++	struct podgov_info_rec *pg = df->data;
++
++	pg->suspended = 1;
++
++	/* Update the frequency for the final time before suspension. */
++	mutex_lock(&df->lock);
++	update_devfreq(df);
++	mutex_unlock(&df->lock);
++	devfreq_monitor_suspend(df);
++}
++
++static void nvhost_pod_resume(struct devfreq *df)
++{
++	struct podgov_info_rec *pg = df->data;
++
++	pg->suspended = 0;
++
++	devfreq_monitor_resume(df);
++}
++
++static int nvhost_pod_event_handler(struct devfreq *df, unsigned int event, void *data)
++{
++	int ret = 0;
++
++	switch (event) {
++	case DEVFREQ_GOV_START:
++		ret = nvhost_pod_init(df);
++		break;
++	case DEVFREQ_GOV_STOP:
++		nvhost_pod_exit(df);
++		break;
++	case DEVFREQ_GOV_UPDATE_INTERVAL:
++		devfreq_update_interval(df, (unsigned int *)data);
++		break;
++	case DEVFREQ_GOV_SUSPEND:
++		nvhost_pod_suspend(df);
++		break;
++	case DEVFREQ_GOV_RESUME:
++		nvhost_pod_resume(df);
++		break;
++	default:
++		break;
++	}
++
++	return ret;
++}
++
++static struct devfreq_governor nvhost_podgov = {
++	.name = "nvhost_podgov",
++	.attrs = DEVFREQ_GOV_ATTR_POLLING_INTERVAL,
++	.get_target_freq = nvhost_pod_estimate_freq,
++	.event_handler = nvhost_pod_event_handler,
++};
++
++/* Registered before the GPU driver so devfreq can find it at power-on. */
++int nvgpu_podgov_register(void)
++{
++	return devfreq_add_governor(&nvhost_podgov);
++}
++
++void nvgpu_podgov_unregister(void)
++{
++	int err = devfreq_remove_governor(&nvhost_podgov);
++
++	if (err)
++		pr_err("nvgpu: nvhost_podgov removal failed: %d\n", err);
++}

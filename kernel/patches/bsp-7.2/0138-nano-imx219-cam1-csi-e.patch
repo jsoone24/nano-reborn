@@ -1,0 +1,379 @@
+arm64: dts: tegra210-p3450: second IMX219 on CAM1 (CSI-E)
+
+Both shipped DTBs describe CAM0 only (DT 0020/0021: /cam_i2cmux/i2c@0/
+camera@10, bus 7, CSI-A, "imx219 7-0010"). Describe CAM1 (J49 port 1) as the
+stock L4T B01 DT does (tegra210-porg-camera-rbpcv2-dual-imx219.dtsi,
+tegra210-camera-rbpcv2-dual-imx219.dtsi):
+
+- tegra210-p3450-0000-nvgpu.dts: cam_i2cmux i2c@1 (mux GPIO PI0 = 1) with
+  alias i2c8, so the sensor is "imx219 8-0010" (stock devname); an upstream
+  sony,imx219 node at 0x10 with reset-gpios PT0 active high (stock CAM2_PWDN),
+  its own 24 MHz fixed clock and fixed 2.8/1.8/1.2 V supplies as CAM0; VI
+  port@4 and CSI channel@4 (MIPI pads CSIE, 0x010) with 2 data lanes, as the
+  stock port-index 4 / bus-width 2 and the OV5647 DT 0008 that bound on CSI-E
+  on 7.2.8. The CAM0 nodes are unchanged; only their comment no longer says
+  CAM1 is absent.
+- tegra210-p3450-0000-nvgpu-argus.dts: tegra-camera-platform module1
+  (badge porg_rear_RBPCV2, position rear, devname "imx219 8-0010") and
+  num_csi_lanes 4 as the stock dual-camera DT; the CAM0 sensor and mode
+  properties copied to the CAM1 node with tegra_sinterface "serial_e" and
+  devnode "video1", as the stock rbpcv2_imx219_e@10.
+
+The new alias i2c8 moves the dynamically numbered buses (DPAUX DDC) up by one.
+The video node number follows sensor bind order: with the single sensor on
+CAM1, CAM1 is /dev/video0 ("54080000.vi-output-4").
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu-argus.dts
+@@ -16,8 +16,11 @@
+  * - the stock I2C bus numbers of tegra210-p3450-0000-nvgpu.dts (BSP 0132), with
+  *   the CAM0 mux channel as bus 7, so the sensor subdev is "imx219 7-0010" as
+  *   the stock devname expects.
+- * - both ISP units (BSP 0086 /dev/nvhost-isp, /dev/nvhost-isp.1) with the R32
+- *   partitions: ISPA in VENC (R32 pd_venc clocks/resets), ISPB in VE2.
++ * - both ISP units (BSP 0086 /dev/nvhost-isp, /dev/nvhost-isp.1) with the
++ *   R32 partitions: ISPA in VENC (R32 pd_venc clocks/resets), ISPB in VE2.
++ * - CAM1 (BSP 0138): module1 (badge porg_rear_RBPCV2, devname "imx219 8-0010")
++ *   and the same four modes on CSI-E (serial_e, devnode video1), with the stock
++ *   dual-camera num_csi_lanes 4, as tegra210-camera-rbpcv2-dual-imx219.dtsi.
+  *   Alternative DTB; the default DTB and the raw /dev/video0 path are not
+  *   changed.
+  */
+@@ -34,7 +37,7 @@
+ 
+ 	tegra-camera-platform {
+ 		compatible = "nvidia, tegra-camera-platform";
+-		num_csi_lanes = <2>;
++		num_csi_lanes = <4>;	/* stock dual RBPCV2: 2 lanes on each of CAM0 and CAM1 */
+ 		max_lane_speed = <1500000>;
+ 		min_bits_per_pixel = <10>;
+ 		vi_peak_byte_per_pixel = <2>;
+@@ -58,6 +61,21 @@
+ 					proc-device-tree = "/proc/device-tree/lens_imx219@RBPCV2/";
+ 				};
+ 			};
++
++			module1 {
++				badge = "porg_rear_RBPCV2";
++				position = "rear";
++				orientation = "1";
++				drivernode0 {
++					pcl_id = "v4l2_sensor";
++					devname = "imx219 8-0010";
++					proc-device-tree = "/proc/device-tree/cam_i2cmux/i2c@1/camera@10";
++				};
++				drivernode1 {
++					pcl_id = "v4l2_lens";
++					proc-device-tree = "/proc/device-tree/lens_imx219@RBPCV2/";
++				};
++			};
+ 		};
+ 	};
+ };
+@@ -226,6 +244,174 @@
+ 	};
+ };
+ 
++/*
++ * CAM1 (BSP 0138): the CAM0 sensor properties and modes on CSI-E, as the
++ * stock rbpcv2_imx219_e@10 (tegra_sinterface serial_e, devnode video1).
++ */
++&{/cam_i2cmux/i2c@1/camera@10} {
++	devnode = "video1";
++	physical_w = "3.680";
++	physical_h = "2.760";
++	sensor_model = "imx219";
++	use_sensor_mode_id = "true";
++
++	mode0 { /* upstream imx219 3280x2464, up to 15 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_e";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "3280";
++		active_h = "2464";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3448";
++		inherent_gain = "1";
++		mclk_multiplier = "7.60";
++		pix_clk_hz = "182400000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "15000000"; /* 15.0 fps */
++		step_framerate = "1";
++		default_framerate = "15000000"; /* 15.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++
++	mode1 { /* upstream imx219 1920x1080, up to 30 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_e";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "1920";
++		active_h = "1080";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3448";
++		inherent_gain = "1";
++		mclk_multiplier = "7.60";
++		pix_clk_hz = "182400000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "30000000"; /* 30.0 fps */
++		step_framerate = "1";
++		default_framerate = "30000000"; /* 30.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++
++	mode2 { /* upstream imx219 1640x1232, up to 60 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_e";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "1640";
++		active_h = "1232";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3560";
++		inherent_gain = "1";
++		mclk_multiplier = "15.20";
++		pix_clk_hz = "364800000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "60000000"; /* 60.0 fps */
++		step_framerate = "1";
++		default_framerate = "60000000"; /* 60.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++
++	mode3 { /* upstream imx219 640x480, up to 60 fps */
++		mclk_khz = "24000";
++		num_lanes = "2";
++		tegra_sinterface = "serial_e";
++		phy_mode = "DPHY";
++		discontinuous_clk = "yes";
++		dpcm_enable = "false";
++		cil_settletime = "0";
++
++		active_w = "640";
++		active_h = "480";
++		pixel_t = "bayer_rggb";
++		readout_orientation = "90";
++		line_length = "3560";
++		inherent_gain = "1";
++		mclk_multiplier = "15.20";
++		pix_clk_hz = "364800000";
++
++		gain_factor = "16";
++		framerate_factor = "1000000";
++		exposure_factor = "1000000";
++		min_gain_val = "16"; /* 1.00x */
++		max_gain_val = "170"; /* 10.66x */
++		step_gain_val = "1";
++		default_gain = "16"; /* 1.00x */
++		min_hdr_ratio = "1";
++		max_hdr_ratio = "1";
++		min_framerate = "2000000"; /* 2.0 fps */
++		max_framerate = "60000000"; /* 60.0 fps */
++		step_framerate = "1";
++		default_framerate = "60000000"; /* 60.0 fps */
++		min_exp_time = "13"; /* us */
++		max_exp_time = "683709"; /* us */
++		step_exp_time = "1";
++		default_exp_time = "2495"; /* us */
++
++		embedded_metadata_height = "2";
++	};
++};
++
+ &tegra_pmc {
+ 	powergates {
+ 		pd_ve2: ve2 {
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -403,7 +403,7 @@
+  * PI0 = 0) on the VI I2C controller -> CSI-A (port 0). The connector
+  * enable PS7 is the sensor XCLR, active high (stock reset-gpios PS7
+  * GPIO_ACTIVE_HIGH; upstream imx219 drives logical 1 = powered). CAM1/CSI-E
+- * is empty and not described. Upstream imx219 requires a clocks phandle
++ * is in BSP 0138 below. Upstream imx219 requires a clocks phandle
+  * (devm_v4l2_sensor_clk_get returns -ENOENT on OF without one) at exactly
+  * 24 MHz and all three supplies; the module generates both itself, so they
+  * are described as a fixed clock and fixed regulators below VDD_3V3_SYS.
+@@ -553,3 +553,120 @@
+ 	status = "okay";
+ 	clock-frequency = <100000>;
+ };
++
++/*
++ * Second Raspberry Pi Camera Module v2 (IMX219) on CAM1 (J49 port 1), wired
++ * like the stock L4T B01 DT (tegra210-porg-camera-rbpcv2-dual-imx219.dtsi,
++ * tegra210-camera-rbpcv2-dual-imx219.dtsi): cam_i2cmux i2c@1 (GPIO PI0 = 1) ->
++ * bus 8 ("imx219 8-0010", the stock devname) -> CSI-E (port 4, 2 lanes, MIPI
++ * pads CSIE). The connector enable PT0 is the sensor XCLR, active high (stock
++ * CAM2_PWDN reset-gpios PT0 GPIO_ACTIVE_HIGH). Clock and supplies as CAM0 (the
++ * module generates them itself). VI port 4 is its own tegra-video channel
++ * ("54080000.vi-output-4"); the video node number follows sensor bind order, so
++ * a CAM1-only fixture gets /dev/video0. CAM0 above is unchanged. An empty
++ * connector only costs an imx219 probe error.
++ */
++/ {
++	aliases {
++		i2c8 = &{/cam_i2cmux/i2c@1};
++	};
++
++	cam1_xclk: cam1-xclk-24m {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <24000000>;
++		clock-output-names = "cam1_xclk";
++	};
++
++	cam1_vana: regulator-cam1-vana-2v8 {
++		compatible = "regulator-fixed";
++		regulator-name = "CAM1_VANA_2V8";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		regulator-always-on;
++		regulator-boot-on;
++		vin-supply = <&vdd_3v3_sys>;
++	};
++
++	cam1_vdig: regulator-cam1-vdig-1v8 {
++		compatible = "regulator-fixed";
++		regulator-name = "CAM1_VDIG_1V8";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		regulator-always-on;
++		regulator-boot-on;
++		vin-supply = <&vdd_3v3_sys>;
++	};
++
++	cam1_vddl: regulator-cam1-vddl-1v2 {
++		compatible = "regulator-fixed";
++		regulator-name = "CAM1_VDDL_1V2";
++		regulator-min-microvolt = <1200000>;
++		regulator-max-microvolt = <1200000>;
++		regulator-always-on;
++		regulator-boot-on;
++		vin-supply = <&vdd_3v3_sys>;
++	};
++
++	cam_i2cmux {
++		i2c@1 {
++			reg = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			camera@10 {
++				compatible = "sony,imx219";
++				reg = <0x10>;
++				clocks = <&cam1_xclk>;
++				VANA-supply = <&cam1_vana>;
++				VDIG-supply = <&cam1_vdig>;
++				VDDL-supply = <&cam1_vddl>;
++				reset-gpios = <&gpio TEGRA_GPIO(T, 0) GPIO_ACTIVE_HIGH>;
++
++				port {
++					cam1_out: endpoint {
++						remote-endpoint = <&csi_e_in>;
++						clock-noncontinuous;
++						data-lanes = <1 2>;
++						link-frequencies = /bits/ 64 <456000000>;
++					};
++				};
++			};
++		};
++	};
++};
++
++&{/host1x@50000000/vi@54080000} {
++	ports {
++		port@4 {
++			reg = <4>;
++			vi_e_in: endpoint {
++				remote-endpoint = <&csi_e_out>;
++			};
++		};
++	};
++};
++
++&{/host1x@50000000/vi@54080000/csi@838} {
++	channel@4 {
++		reg = <4>;
++		nvidia,mipi-calibrate = <&mipi 0x010>;	/* CSIE pads */
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@0 {
++			reg = <0>;
++			csi_e_in: endpoint {
++				data-lanes = <1 2>;
++				remote-endpoint = <&cam1_out>;
++			};
++		};
++
++		port@1 {
++			reg = <1>;
++			csi_e_out: endpoint {
++				remote-endpoint = <&vi_e_in>;
++			};
++		};
++	};
++};

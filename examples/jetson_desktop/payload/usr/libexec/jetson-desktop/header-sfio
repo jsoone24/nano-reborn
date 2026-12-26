@@ -1,0 +1,77 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: put the 40-pin header pads that carry a special function into SFIO mode (jnr-header-sfio.service).
+#
+# On Linux 7.2.8 the header pads stay in tegra-gpio GPIO mode (CNF=1) as the bootloader left them, so a pinmux
+# function change alone (Jetson-IO overlay, pinmux-select) does not route the function to the pins (in our
+# test on the Nano, SPI1 RX read all zeros).  Requesting and freeing the line once makes gpio-tegra clear CNF (tegra_gpio_free ->
+# tegra_gpio_disable), i.e. SFIO; afterwards the SPI loopback was byte-exact at 1 and 10 MHz.
+#
+# For every pad of Jetson-IO's header definition (/usr/share/jetson-desktop/header-pads.tsv) this does a sysfs
+# export + unexport on the tegra-gpio chip (gpiochip1 on 7.2.8; gpiochip0 is the max77620 PMIC) only when:
+#   - pinctrl reports a special mux function for the pin (not gpio/rsvd*; pinmux-pins "function F group G"),
+#   - no GPIO owner holds the line (pinmux-pins "(GPIO UNCLAIMED)"), it is not sysfs-exported already, and
+#   - tegra_gpio debugfs shows the pad in GPIO mode (CNF bit set; when unreadable the pad is treated as GPIO mode).
+# Every pin is logged with its decision.  Exit status 1 only when a pad could not be switched.
+#
+# An SPI chip driver that was loaded before the pads were switched could not reach its chip, and the kernel does not
+# try again.  So every SPI device that has no driver is offered to the drivers once more at the end.
+set -u
+DBG=${JNR_SFIO_DEBUGFS:-/sys/kernel/debug}
+GP=${JNR_SFIO_SYSFS_GPIO:-/sys/class/gpio}
+PADS=${JNR_SFIO_PADS:-/usr/share/jetson-desktop/header-pads.tsv}
+SPI=${JNR_SFIO_SYSFS_SPI:-/sys/bus/spi}
+PM=$DBG/pinctrl/700008d4.pinmux/pinmux-pins
+TG=$DBG/tegra_gpio
+log() { echo "jnr-header-sfio: $*"; }
+if [ ! -r "$PM" ] && [ -z "${JNR_SFIO_DEBUGFS:-}" ]; then mount -t debugfs debugfs /sys/kernel/debug 2> /dev/null; fi
+[ -r "$PM" ] || { log "cannot read $PM; nothing changed"; exit 1; }
+[ -r "$PADS" ] || { log "cannot read $PADS; nothing changed"; exit 1; }
+chip=""
+for c in "$GP"/gpiochip*; do [ "$(cat "$c/label" 2> /dev/null)" = tegra-gpio ] && chip=$c; done
+[ -n "$chip" ] || { log "no tegra-gpio chip in $GP (GPIO sysfs); nothing changed"; exit 1; }
+base=$(cat "$chip/base")
+log "tegra-gpio is ${chip##*/} base=$base ngpio=$(cat "$chip/ngpio" 2> /dev/null)"
+cnf() { # offset -> 1 GPIO mode, 0 SFIO, ? unknown (tegra_gpio debugfs: "bank:port CNF OE OUT IN ...")
+	[ -r "$TG" ] || { echo '?'; return 0; }
+	v=$(awk -v k="$(($1 / 32)):$((($1 / 8) % 4))" '$1 == k {print $2; exit}' "$TG")
+	[ -n "$v" ] || { echo '?'; return 0; }
+	echo $(((0x$v >> ($1 % 8)) & 1))
+}
+touched=0 already=0 inuse=0 notsf=0 failed=0
+tab=$(printf '\t')
+while IFS="$tab" read -r pin pad off; do
+	case "$pin" in ''|\#*) continue ;; esac
+	g=$((base + off))
+	line=$(grep "^pin $off (" "$PM" | head -n 1)
+	fn=$(printf '%s\n' "$line" | sed -n 's/.* function \([^ ]*\) group .*/\1/p')
+	case "$fn" in
+	''|gpio|rsvd*) log "pin $pin $pad (line $off): function ${fn:-none recorded}: no special function, left alone"; notsf=$((notsf + 1)); continue ;;
+	esac
+	case "$line" in
+	*': GPIO '*) log "pin $pin $pad (line $off): GPIO in use ($line), skipped"; inuse=$((inuse + 1)); continue ;;
+	*'(GPIO UNCLAIMED)'*|*': device '*) ;;
+	*) log "pin $pin $pad (line $off): GPIO claimed or owner unknown ($line), skipped"; inuse=$((inuse + 1)); continue ;;
+	esac
+	if [ -e "$GP/gpio$g" ]; then log "pin $pin $pad: gpio$g is exported by someone, skipped"; inuse=$((inuse + 1)); continue; fi
+	c=$(cnf "$off")
+	if [ "$c" = 0 ]; then log "pin $pin $pad (line $off): function $fn, already SFIO"; already=$((already + 1)); continue; fi
+	if echo "$g" > "$GP/export" 2> /dev/null && echo "$g" > "$GP/unexport" 2> /dev/null; then
+		a=$(cnf "$off")
+		# the kernel clears CNF inside the unexport write; the bounded re-read only matters for an asynchronous
+		# fake sysfs in a test; it never runs on the Nano
+		n=0
+		while [ "$a" = 1 ] && [ $n -lt 20 ]; do sleep 0.05; a=$(cnf "$off"); n=$((n + 1)); done
+		if [ "$a" = 1 ]; then log "pin $pin $pad (line $off): function $fn: still GPIO mode after export/unexport of gpio$g"; failed=$((failed + 1))
+		else log "pin $pin $pad (line $off): function $fn: GPIO mode ($c) -> SFIO ($a) by export/unexport of gpio$g"; touched=$((touched + 1)); fi
+	else
+		log "pin $pin $pad (line $off): export/unexport of gpio$g failed"; failed=$((failed + 1))
+	fi
+done < "$PADS"
+for d in "$SPI"/devices/spi*; do
+	[ -e "$d" ] && [ ! -e "$d/driver" ] || continue
+	if echo "${d##*/}" > "$SPI/drivers_probe" 2> /dev/null; then log "${d##*/}: had no driver, probed again"
+	else log "${d##*/}: has no driver"; fi
+done
+log "summary touched=$touched already_sfio=$already skipped_in_use=$inuse no_special_function=$notsf failed=$failed"
+[ "$failed" = 0 ]

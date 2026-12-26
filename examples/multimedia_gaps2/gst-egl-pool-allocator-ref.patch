@@ -1,0 +1,14 @@
+--- a/gst-egl/ext/eglgles/gsteglglessink.c
++++ b/gst-egl/ext/eglgles/gsteglglessink.c
+@@ -384,6 +384,11 @@
+   if (!gst_buffer_pool_config_get_allocator (config, &pool->allocator,
+           &pool->params))
+     return FALSE;
++  /* JNR: the getter is transfer-none; take the reference that set_config and
++   * finalize drop (otherwise the default sysmem allocator is over-released at
++   * teardown: "The default memory allocator was freed!") */
++  if (pool->allocator)
++    gst_object_ref (pool->allocator);
+ 
+   pool->add_metavideo =
+       gst_buffer_pool_config_has_option (config,

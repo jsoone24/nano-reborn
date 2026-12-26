@@ -1,0 +1,33 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH GST\-INSTALL 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+gst\-install \- build another GStreamer version into its own folder
+.SH SYNOPSIS
+.B gst\-install [\-\-prefix=DIR] [\-\-version=VERSION] [\-\-jobs=N] [\-\-keep] [\-\-no\-packages]
+.SH DESCRIPTION
+Downloads the sources of a GStreamer version from gstreamer.freedesktop.org, checks them and builds them. The GStreamer of the system is not changed. At the end the program prints the variables that make other programs use the new version.
+.PP
+The build needs several GB of space and a long time. The bad, ugly and FFmpeg modules of an old version may not build with the libraries of Ubuntu 24.04; the program then goes on and names them at the end.
+.SH OPTIONS
+.TP
+.B \-\-prefix=DIR
+Folder to install into. Default: gst\-VERSION in the home folder.
+.TP
+.B \-\-version=VERSION
+1.16 or newer. Default: the version of the system.
+.TP
+.B \-\-jobs=N
+Programs compiled at the same time. Default: 2. Each one can take 500 MB of memory.
+.TP
+.B \-\-keep
+Keep the source and build folder.
+.TP
+.B \-\-no\-packages
+Do not install the packages that the build needs.
+.SH EXAMPLES
+.nf
+gst\-install \-\-prefix=/home/user/gst\-1.16.2 \-\-version=1.16.2
+.fi
+.SH SEE ALSO
+.BR nvgstplayer\-1.0 (1)

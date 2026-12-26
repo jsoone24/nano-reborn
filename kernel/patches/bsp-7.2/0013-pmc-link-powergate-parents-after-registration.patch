@@ -1,0 +1,20 @@
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -1550,6 +1550,17 @@
+ 		err = tegra_powergate_add(pmc, child);
+ 		if (err < 0)
+ 			break;
++	}
++
++	/*
++	 * Link parents only after every powergate is registered: a parent may
++	 * follow its child in the device tree (Tegra210 NVDEC needs the NVJPG
++	 * partition powered first, as the L4T tegra210_pg_nvdec_unpowergate
++	 * does, and pd_nvjpg is the last powergate node).
++	 */
++	for_each_child_of_node_scoped(np, child) {
++		if (err < 0)
++			break;
+ 
+ 		if (of_parse_phandle_with_args(child, "power-domains",
+ 					       "#power-domain-cells",

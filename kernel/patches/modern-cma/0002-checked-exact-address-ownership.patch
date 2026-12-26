@@ -1,0 +1,90 @@
+--- a/include/linux/cma.h
++++ b/include/linux/cma.h
+@@ -26,6 +26,9 @@
+ extern phys_addr_t cma_get_base(const struct cma *cma);
+ extern unsigned long cma_get_size(const struct cma *cma);
+ int cma_get_single_extent(const struct cma *cma, phys_addr_t *base, unsigned long *size);
++int cma_alloc_single_extent_at(struct cma *cma, unsigned long count,
++                              unsigned int align, phys_addr_t address,
++                              struct page **pagep);
+ extern const char *cma_get_name(const struct cma *cma);
+ 
+ extern int __init cma_declare_contiguous_nid(phys_addr_t base,
+--- a/mm/cma.c
++++ b/mm/cma.c
+@@ -977,6 +977,75 @@
+ }
+ EXPORT_SYMBOL_GPL(cma_alloc);
+ 
++/* Fixed-address ownership only; no attribute remap or protected-region setup. */
++int cma_alloc_single_extent_at(struct cma *cma, unsigned long count,
++                               unsigned int align, phys_addr_t address,
++                               struct page **pagep)
++{
++    struct cma_memrange *cmr;
++    struct page *page;
++    phys_addr_t base;
++    unsigned long bytes,pfn,offset,bit,nbits,maxbits,flags,i;
++    int error;
++
++    if (!cma || !pagep || !count || (address & (PAGE_SIZE-1)) ||
++        align >= BITS_PER_LONG)
++        return -EINVAL;
++    error=cma_get_single_extent(cma,&base,&bytes);
++    if (error)
++        return error;
++    if (!test_bit(CMA_ACTIVATED,&cma->flags) ||
++        !test_bit(CMA_ZONES_VALID,&cma->flags))
++        return -ENODEV;
++    cmr=&cma->ranges[0];pfn=PHYS_PFN(address);
++    if (pfn<cmr->base_pfn)
++        return -ERANGE;
++    offset=pfn-cmr->base_pfn;
++    if (offset>=cmr->count || count>cmr->count-offset)
++        return -ERANGE;
++    if (cma->order_per_bit>=BITS_PER_LONG ||
++        (pfn&((1UL<<align)-1)) ||
++        (offset&((1UL<<cma->order_per_bit)-1)))
++        return -EINVAL;
++    if (count>ULONG_MAX-((1UL<<cma->order_per_bit)-1))
++        return -EOVERFLOW;
++    bit=offset>>cma->order_per_bit;
++    nbits=cma_bitmap_pages_to_bits(cma,count);maxbits=cma_bitmap_maxno(cma,cmr);
++    if (!cmr->bitmap || bit>=maxbits || nbits>maxbits-bit)
++        return -EINVAL;
++    page=pfn_to_page(pfn);
++    if (!page_range_contiguous(page,count))
++        return -EOPNOTSUPP;
++    spin_lock_irqsave(&cma->lock,flags);
++    if (find_next_bit(cmr->bitmap,bit+nbits,bit)<bit+nbits) {
++        spin_unlock_irqrestore(&cma->lock,flags);
++        return -EBUSY;
++    }
++    if (count>cma->available_count) {
++        spin_unlock_irqrestore(&cma->lock,flags);
++        return -ENOSPC;
++    }
++    bitmap_set(cmr->bitmap,bit,nbits);cma->available_count-=count;
++    spin_unlock_irqrestore(&cma->lock,flags);
++    trace_cma_alloc_start(cma->name,count,cma->available_count,cma->count,align);
++    mutex_lock(&cma->alloc_mutex);
++    error=alloc_contig_frozen_range(pfn,pfn+count,ACR_FLAGS_CMA,GFP_KERNEL|__GFP_NOWARN);
++    mutex_unlock(&cma->alloc_mutex);
++    if (error) {
++        cma_clear_bitmap(cma,cmr,pfn,count);
++        count_vm_event(CMA_ALLOC_FAIL);cma_sysfs_account_fail_pages(cma,count);
++        trace_cma_alloc_finish(cma->name,0,NULL,count,align,error);
++        return error;
++    }
++    for (i=0;i<count;i++)page_kasan_tag_reset(page+i);
++    set_pages_refcounted(page,count);
++    count_vm_event(CMA_ALLOC_SUCCESS);cma_sysfs_account_success_pages(cma,count);
++    trace_cma_alloc_finish(cma->name,pfn,page,count,align,0);
++    *pagep=page;
++    return 0;
++}
++EXPORT_SYMBOL_GPL(cma_alloc_single_extent_at);
++
+ static struct cma_memrange *find_cma_memrange(struct cma *cma,
+ 		const struct page *pages, unsigned long count)
+ {

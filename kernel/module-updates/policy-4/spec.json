@@ -1,0 +1,59 @@
+{
+ "kind": "policy",
+ "name": "policy-4",
+ "note": "Module options and load order for two modules of the kernels. tegra-drm is loaded by udev through the soft dependency of host1x, before systemd-modules-load runs, so the display bandwidth module is also inserted by a soft dependency of tegra_drm.",
+ "files": [
+  {
+   "path": "/etc/modprobe.d/jnr-g07-emc.conf",
+   "conffile": true,
+   "content": "# Nano Reborn: the Nano EMC has only the rates 204 and 1600 MHz, so every CPU-frequency EMC floor of the driver is rounded up to 1600 MHz.\n# cpu_emc_min_cpu_khz=1400000 keeps only the row CPU >= 1.4 GHz -> highest EMC rate, and cpu_emc_dependency_khz=64000 applies it\n# only while the activity monitor sees memory traffic of the CPU.\n# 0 restores the behaviour of the unchanged driver (modprobe -r tegra30_devfreq; modprobe tegra30_devfreq).\noptions tegra30_devfreq cpu_emc_min_cpu_khz=1400000 cpu_emc_dependency_khz=64000\n"
+  },
+  {
+   "path": "/etc/modprobe.d/jnr-disp-ptsa.conf",
+   "conffile": true,
+   "content": "# Nano Reborn: program the T210 display/VI PTSA (DIS/DISB/VE/RING1) as the L4T R32 kernel does,\n# so the display keeps its share of the memory bandwidth while the EMC idles at 204 MHz.\n# ring1_mode=1: RING1 CPU share from the largest MPCORER/FTOP rates seen, static as in R32.\n# enable=0 restores the values found at load; to stop loading it at boot: ln -s /dev/null /etc/modules-load.d/jnr-disp-ptsa.conf\noptions jnr_t210_disp_ptsa enable=1 ring1_mode=1\n"
+  },
+  {
+   "path": "/usr/lib/modules-load.d/jnr-disp-ptsa.conf",
+   "conffile": false,
+   "content": "# Nano Reborn: display PTSA programming; options in /etc/modprobe.d/jnr-disp-ptsa.conf\n# The fallback kernel does not have the module: there\n# systemd-modules-load logs \"Failed to find module\" and continues.\njnr_t210_disp_ptsa\n"
+  },
+  {
+   "path": "/etc/modprobe.d/jnr-disp-ptsa-early.conf",
+   "conffile": true,
+   "content": "# Nano Reborn: every modprobe of tegra_drm (udev, the host1x 'post: tegra-drm' soft dependency, or the dependency of tegra_video)\n# first inserts jnr_t210_disp_ptsa, so its EMC hold and the PTSA values are in place before the first display mode is set.\n# modules-load.d alone comes later than that mode set. kmod skips a soft dependency that is not installed and ignores its load\n# error, so tegra_drm still loads. To disable: comment out the softdep line. Only the first softdep line of a module counts.\nsoftdep tegra_drm pre: jnr_t210_disp_ptsa\n"
+  }
+ ],
+ "boot_load": [
+  {
+   "module": "jnr_t210_disp_ptsa",
+   "modules_load": "/usr/lib/modules-load.d/jnr-disp-ptsa.conf",
+   "options_file": "/etc/modprobe.d/jnr-disp-ptsa.conf",
+   "options": {
+    "enable": "1",
+    "ring1_mode": "1"
+   }
+  }
+ ],
+ "softdeps": [
+  {
+   "module": "tegra_drm",
+   "pre": [
+    "jnr_t210_disp_ptsa"
+   ],
+   "file": "/etc/modprobe.d/jnr-disp-ptsa-early.conf"
+  }
+ ],
+ "deb": {
+  "package": "jnr-kernel-policy",
+  "version": "1.3",
+  "architecture": "arm64",
+  "epoch": 1791590400,
+  "section": "kernel",
+  "maintainer": "Nano Reborn <jnr@localhost>",
+  "depends": "python3",
+  "replaces": "jnr-kernel-update-7.2.8-jnr103 (<< 103.4~), jnr-kernel-update-7.2.8-jnr104 (<< 104.2~), jnr-kernel-update-7.2.8-jnr105 (<< 105.2~), jnr-kernel-update-7.2.8-jnr106 (<< 106.2~)",
+  "summary": "Kernel module options of Nano Reborn (Jetson Nano)",
+  "description": "Options for two kernel modules, the same for every kernel release: tegra30_devfreq raises the memory clock because\nof the CPU clock only when the CPU runs at 1.4 GHz or more and uses the memory (/etc/modprobe.d/jnr-g07-emc.conf), and jnr_t210_disp_ptsa sets the memory\nbandwidth share of the display (/etc/modprobe.d/jnr-disp-ptsa.conf, /usr/lib/modules-load.d/jnr-disp-ptsa.conf).\njnr_t210_disp_ptsa is inserted before tegra_drm (/etc/modprobe.d/jnr-disp-ptsa-early.conf), so it is in place before\nthe first display mode is set. On a kernel without the module, systemd-modules-load skips the entry and continues."
+ }
+}

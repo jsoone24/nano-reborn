@@ -1,0 +1,87 @@
+{
+  "layer": "gst-core",
+  "provenance": "Versions, sizes and SHA-256 from Ubuntu's signed arm64 package indexes. The packages are unpacked, not installed.",
+  "packages": [
+    {
+      "package": "libgstreamer1.0-0",
+      "version": "1.24.2-1ubuntu0.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.24.2-1ubuntu0.1_arm64.deb",
+      "filename": "libgstreamer1.0-0_1.24.2-1ubuntu0.1_arm64.deb",
+      "bytes": 1147146,
+      "sha256": "48c930493054b261621ca7ea887ee4c49488bb216f0a42d8572189e5a3e291f0"
+    },
+    {
+      "package": "libdw1t64",
+      "version": "0.190-1.1ubuntu0.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/e/elfutils/libdw1t64_0.190-1.1ubuntu0.1_arm64.deb",
+      "filename": "libdw1t64_0.190-1.1ubuntu0.1_arm64.deb",
+      "bytes": 257842,
+      "sha256": "c6810b73985d5613fb5905c7930d7fe723c934d587e4e0db374fadb7a5afb719"
+    },
+    {
+      "package": "libelf1t64",
+      "version": "0.190-1.1ubuntu0.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/e/elfutils/libelf1t64_0.190-1.1ubuntu0.1_arm64.deb",
+      "filename": "libelf1t64_0.190-1.1ubuntu0.1_arm64.deb",
+      "bytes": 58420,
+      "sha256": "ba200bd93e3a1ade40e2c71540f55e7016c60f11e1b9fe1a76ef975de99b87f5"
+    },
+    {
+      "package": "libunwind8",
+      "version": "1.6.2-3build1.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libu/libunwind/libunwind8_1.6.2-3build1.1_arm64.deb",
+      "filename": "libunwind8_1.6.2-3build1.1_arm64.deb",
+      "bytes": 53616,
+      "sha256": "26f2bf9c0d9b42d8230aa2c070076054b0ed06519bb9141c05a9c3164732fef1"
+    },
+    {
+      "package": "libcap2",
+      "version": "1:2.66-5ubuntu2.4",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libc/libcap2/libcap2_2.66-5ubuntu2.4_arm64.deb",
+      "filename": "libcap2_2.66-5ubuntu2.4_arm64.deb",
+      "bytes": 30676,
+      "sha256": "3c4459762b9ee61c773209bc45db1ca7cf34e1254cc047260d309a8db11b3490"
+    },
+    {
+      "package": "liblzma5",
+      "version": "5.6.1+really5.4.5-1ubuntu0.3",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1ubuntu0.3_arm64.deb",
+      "filename": "liblzma5_5.6.1+really5.4.5-1ubuntu0.3_arm64.deb",
+      "bytes": 125976,
+      "sha256": "2f58fd7de725efd0dbebe9d4442049fdacd7c2e8242f4288a13a688d50507245"
+    },
+    {
+      "package": "libzstd1",
+      "version": "1.5.5+dfsg2-2build1.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libz/libzstd/libzstd1_1.5.5+dfsg2-2build1.1_arm64.deb",
+      "filename": "libzstd1_1.5.5+dfsg2-2build1.1_arm64.deb",
+      "bytes": 271278,
+      "sha256": "ea7d6e9fde577ea14dbf07fdfb74d6287eb09c6cba4a9d63abdcb87b0ec54bcc"
+    },
+    {
+      "package": "zlib1g",
+      "version": "1:1.3.dfsg-3.1ubuntu2.2",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.2_arm64.deb",
+      "filename": "zlib1g_1.3.dfsg-3.1ubuntu2.2_arm64.deb",
+      "bytes": 61898,
+      "sha256": "e55ab3b4fb7b6edc4a628e28ec13f8780b08abe427d33ae148f030d8586d0e9a"
+    },
+    {
+      "package": "libbz2-1.0",
+      "version": "1.0.8-5.1ubuntu0.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/b/bzip2/libbz2-1.0_1.0.8-5.1ubuntu0.1_arm64.deb",
+      "filename": "libbz2-1.0_1.0.8-5.1ubuntu0.1_arm64.deb",
+      "bytes": 35936,
+      "sha256": "1a92811105f89bf948a629de99715ef23941ef93c901e0942883029069db3f94"
+    }
+  ]
+}

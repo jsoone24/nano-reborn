@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# jnr-argus-exit: the ExecStopPost=- helper of nvargus-daemon
+# (56-jnr-argus-exit.conf). systemd 255 runs it after every stop of the main process, before a restart is scheduled,
+# with SERVICE_RESULT, EXIT_CODE, EXIT_STATUS (a number for code=exited, else the signal name) and INVOCATION_ID (the
+# stopped invocation) set. It writes one line on its stdout, the unit's journal stream (identifier jnr-argus-exit,
+# _SYSTEMD_UNIT nvargus-daemon.service), which jnr-argus-watchdog follows with -u under either PID1 log target.
+# After a crash (result signal or core-dump) it also leaves the line as a file in pending/: jnr-camera-report.path then
+# starts the report, beside the restart of the daemon.
+# Builtins only (no fork): the restart timer starts after this helper exits. A value that is empty is "none"; one
+# with a character outside [A-Za-z0-9_.+-] or longer than 64 is "invalid". Always exits 0.
+r=${SERVICE_RESULT-}
+c=${EXIT_CODE-}
+s=${EXIT_STATUS-}
+i=${INVOCATION_ID-}
+case $r in '') r=none ;; *[!A-Za-z0-9_.+-]*) r=invalid ;; esac
+case $c in '') c=none ;; *[!A-Za-z0-9_.+-]*) c=invalid ;; esac
+case $s in '') s=none ;; *[!A-Za-z0-9_.+-]*) s=invalid ;; esac
+case $i in '') i=none ;; *[!A-Za-z0-9_.+-]*) i=invalid ;; esac
+[ ${#r} -le 64 ] || r=invalid
+[ ${#c} -le 64 ] || c=invalid
+[ ${#s} -le 64 ] || s=invalid
+[ ${#i} -le 64 ] || i=invalid
+printf 'JNR_ARGUS_EXIT v=1 result=%s code=%s status=%s inv=%s\n' "$r" "$c" "$s" "$i"
+d=${JNR_ARGUS_PENDING-/var/lib/jnr-argus-watchdog/pending}
+case $r in
+signal | core-dump)
+	if [ -d "$d" ] && [ -w "$d" ]; then
+		printf 'JNR_ARGUS_EXIT v=1 result=%s code=%s status=%s inv=%s\n' "$r" "$c" "$s" "$i" 2> /dev/null > "$d/$i"
+	fi
+	;;
+esac
+exit 0

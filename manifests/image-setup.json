@@ -1,0 +1,154 @@
+{
+ "schema": "nano-reborn-image-setup-v1",
+ "note": "Files that scripts/image/steps.py installs. first_boot: the setup of the first start, from files_dir. containers: units and the udev rule that write the container device list (CDI).",
+ "first_boot": {
+  "files_dir": "examples/oem_config",
+  "files": [
+   {
+    "src": "jnr-oem-config.target",
+    "install": "/etc/systemd/system/jnr-oem-config.target",
+    "mode": "0644"
+   },
+   {
+    "src": "jnr-oem-config.service",
+    "install": "/etc/systemd/system/jnr-oem-config.service",
+    "mode": "0644"
+   },
+   {
+    "src": "jnr-oem-config-console",
+    "install": "/usr/lib/nano-reborn/oem-config/jnr-oem-config-console",
+    "mode": "0755"
+   },
+   {
+    "src": "jnr-ssl-cert-firstboot",
+    "install": "/usr/lib/nano-reborn/oem-config/jnr-ssl-cert-firstboot",
+    "mode": "0755"
+   },
+   {
+    "src": "ssl-cert-firstboot.conf",
+    "install": "/etc/systemd/system/ssl-cert.service.d/40-jnr-firstboot.conf",
+    "mode": "0644"
+   },
+   {
+    "src": "getty-oem-config.conf",
+    "install": "/etc/systemd/system/getty@.service.d/40-jnr-oem-config.conf",
+    "mode": "0644"
+   },
+   {
+    "src": "serial-getty-oem-config.conf",
+    "install": "/etc/systemd/system/serial-getty@.service.d/40-jnr-oem-config.conf",
+    "mode": "0644"
+   },
+   {
+    "src": "jnr-oem-config-complete.path",
+    "install": "/etc/systemd/system/jnr-oem-config-complete.path",
+    "mode": "0644"
+   },
+   {
+    "src": "jnr-oem-config-complete.service",
+    "install": "/etc/systemd/system/jnr-oem-config-complete.service",
+    "mode": "0644"
+   },
+   {
+    "src": "jnr-oem-config-dispatch",
+    "install": "/usr/lib/nano-reborn/oem-config/jnr-oem-config-dispatch",
+    "mode": "0755"
+   },
+   {
+    "src": "jnr-oem-config-post",
+    "install": "/usr/lib/nano-reborn/oem-config/jnr-oem-config-post",
+    "mode": "0755"
+   },
+   {
+    "src": "jnr-oem-config-firstboot",
+    "install": "/usr/lib/nano-reborn/oem-config/jnr-oem-config-firstboot",
+    "mode": "0755"
+   },
+   {
+    "src": "jnr-oem-config-complete",
+    "install": "/usr/lib/nano-reborn/oem-config/jnr-oem-config-complete",
+    "mode": "0755"
+   },
+   {
+    "src": "jnr-oem-config.preseed",
+    "install": "/usr/lib/nano-reborn/oem-config/jnr-oem-config.preseed",
+    "mode": "0644"
+   },
+   {
+    "src": "jnrlicense-debconf",
+    "install": "/usr/lib/nano-reborn/oem-config/jnrlicense-debconf",
+    "mode": "0755"
+   },
+   {
+    "src": "jnrlicense-templates",
+    "install": "/usr/lib/nano-reborn/oem-config/jnrlicense-templates",
+    "mode": "0755"
+   },
+   {
+    "src": "jnr-oem-config.conf",
+    "install": "/etc/nano-reborn/oem-config.conf",
+    "mode": "0644"
+   },
+   {
+    "src": "jnrlicense.py",
+    "install": "/usr/lib/ubiquity/plugins/jnrlicense.py",
+    "mode": "0644"
+   },
+   {
+    "src": "jnrinstallsteps.py",
+    "install": "/usr/lib/ubiquity/plugins/jnrinstallsteps.py",
+    "mode": "0644"
+   },
+   {
+    "src": "Nano-Reborn-notice.txt",
+    "install": "/usr/share/doc/nano-reborn/licenses/Nano-Reborn-notice.txt",
+    "mode": "0644",
+    "edition_override": {
+     "modern": {
+      "src": "Nano-Reborn-notice-modern.txt"
+     }
+    }
+   },
+   {
+    "src": "NOTICE",
+    "install": "/usr/share/doc/nano-reborn/oem-config/NOTICE",
+    "mode": "0644"
+   },
+   {
+    "src": "README",
+    "install": "/usr/share/doc/nano-reborn/README",
+    "mode": "0644",
+    "edition_override": {
+     "modern": {
+      "src": "README-modern"
+     }
+    }
+   },
+   {
+    "src": "gdm-oem-config-guard.conf",
+    "install": [
+     "/etc/systemd/system/gdm.service.d/40-jnr-oem-config-guard.conf",
+     "/etc/systemd/system/jnr-gdm-launch.service.d/40-jnr-oem-config-guard.conf"
+    ],
+    "mode": "0644",
+    "variants": [
+     "gnome"
+    ]
+   }
+  ]
+ },
+ "containers": {
+  "cdi_unit": {
+   "install": "/etc/systemd/system/jnr-cdi-gen.service",
+   "content": "[Unit]\nDescription=Nano Reborn: CDI spec of this edition's GPU stack (live /dev) for docker --runtime nvidia\nAfter=systemd-udev-settle.service systemd-tmpfiles-setup-dev.service\nBefore=docker.service\nConditionPathExists=/opt/nano-reborn/sdk-kit/bin/jsdk-cdi-gen\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/flock /run/jnr-cdi-gen.lock /opt/nano-reborn/sdk-kit/bin/jsdk-cdi-gen\n\n[Install]\nWantedBy=multi-user.target\n"
+  },
+  "cdi_refresh_unit": {
+   "install": "/etc/systemd/system/jnr-cdi-refresh.service",
+   "content": "[Unit]\nDescription=Nano Reborn: regenerate the CDI spec when nvgpu device nodes appear (udev)\nAfter=systemd-tmpfiles-setup-dev.service jnr-cdi-gen.service\nConditionPathExists=/opt/nano-reborn/sdk-kit/bin/jsdk-cdi-gen\n\n[Service]\nType=oneshot\nExecStartPre=-/usr/bin/udevadm settle --timeout=30\nExecStart=/usr/bin/flock /run/jnr-cdi-gen.lock /opt/nano-reborn/sdk-kit/bin/jsdk-cdi-gen\n"
+  },
+  "cdi_udev_rule": {
+   "install": "/etc/udev/rules.d/91-jnr-cdi-refresh.rules",
+   "content": "# Nano Reborn: the GPU driver can make its device nodes after the CDI spec was written at boot. Each new node\n# starts jnr-cdi-refresh.service, which writes the spec again.\nACTION==\"add\", KERNEL==\"nvhost-ctrl-gpu|nvhost-dbg-gpu|nvhost-prof-gpu\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}+=\"jnr-cdi-refresh.service\"\n"
+  }
+ }
+}

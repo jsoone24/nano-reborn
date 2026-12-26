@@ -1,0 +1,1459 @@
+{
+ "schema": "nano-reborn-sdk-archives-v1",
+ "note": "NVIDIA archives that nano-reborn-sdk downloads on the board after the user accepts NVIDIA's licences. 'place' lists, per edition, where a folder or file of the archive goes; symbolic links in a placed folder are placed as links. Files without a rule are placed only when compute-libraries.json or kit211-installer-rows.tsv names them. 'fat16_files' names files inside a FAT16 image that the archive holds, by their 8.3 names. 'unpack_to' unpacks the whole archive below that folder. 'documents' marks an archive without programs: alone it does not set up the GPU software. 'optional' marks an archive that is installed only when --component names it. 'links' are links that no archive holds.",
+ "archives": [
+  {
+   "name": "jetson-linux-readme",
+   "version": "32.7.6-20241104234540",
+   "licence": "jetson-linux-r32.7.6",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/t210/pool/main/n/nvidia-l4t-init/nvidia-l4t-init_32.7.6-20241104234540_arm64.deb",
+   "size": 74848,
+   "sha256": "256b73c87f325ea94600a94f37a7e8fa1c69b8f7b299a616b3876a61738a3472",
+   "documents": true,
+   "place": {
+    "full": [["opt/nvidia/l4t-usb-device-mode/LICENSE.filesystem.img", "/usr/share/doc/nano-reborn/L4T-README/original-L4T-R32.7.6/LICENSE.filesystem.img"]],
+    "modern": [["opt/nvidia/l4t-usb-device-mode/LICENSE.filesystem.img", "/usr/share/doc/nano-reborn/L4T-README/original-L4T-R32.7.6/LICENSE.filesystem.img"]]
+   },
+   "fat16_files": {
+    "image": "opt/nvidia/l4t-usb-device-mode/filesystem.img",
+    "to": "/usr/share/doc/nano-reborn/L4T-README/original-L4T-R32.7.6",
+    "files": [
+     ["INDEX.TXT", "INDEX.txt", 1104, "5595bafd714eba12657eb069b0a2605fff49c6e1bf75aada3b4dd88fffe55370"],
+     ["README~1.TXT", "README-usb-dev-mode.txt", 10291, "6113ac9fc504bd1533667051251d3bbbe6eaa115da87de7cb33b3a2cc44e83b1"],
+     ["README~2.TXT", "README-vnc.txt", 3590, "540e4346e7113e5ec3cc7d8c5431e39bacc4cd6750b1f6e9919d8da48c4cbc22"],
+     ["README~3.TXT", "README-wifi.txt", 1940, "a7633814fcb2d1b417798f369f37cdc21aed54f22f026c09b63795d79303806b"],
+     ["L4T-SE~1.INF", "l4t-serial.inf", 4132, "57505189ac76964bce1a0fac3c3d8360be555302041e1b26975161249922eded"]
+    ]
+   }
+  },
+  {
+   "name": "cuda-release-notes",
+   "version": "11.8.86",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_documentation/linux-sbsa/cuda_documentation-linux-sbsa-11.8.86-archive.tar.xz",
+   "size": 67076,
+   "sha256": "41958cbfc53e170ed60140d2501a6fa00a0c2c6aa5496594ee6ee76c93b2da75",
+   "documents": true,
+   "place": {
+    "full": [
+     ["cuda_documentation-linux-sbsa-11.8.86-archive/CUDA_Toolkit_Release_Notes.txt", "/usr/local/cuda-11.8/CUDA_Toolkit_Release_Notes.txt"],
+     ["cuda_documentation-linux-sbsa-11.8.86-archive/EULA.txt", "/usr/local/cuda-11.8/EULA.txt"],
+     ["cuda_documentation-linux-sbsa-11.8.86-archive/tools", "/usr/local/cuda-11.8/tools"]
+    ]
+   }
+  },
+  {
+   "name": "cuda-release-notes",
+   "version": "12.9.88",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_documentation/linux-sbsa/cuda_documentation-linux-sbsa-12.9.88-archive.tar.xz",
+   "size": 67924,
+   "sha256": "e1c47f32279a827baf8b4339c1737d7bd8e54c73388835e5fae3e2db83db2479",
+   "documents": true,
+   "place": {
+    "modern": [
+     ["cuda_documentation-linux-sbsa-12.9.88-archive/CUDA_Toolkit_Release_Notes.txt", "/usr/local/cuda-12.9/CUDA_Toolkit_Release_Notes.txt"],
+     ["cuda_documentation-linux-sbsa-12.9.88-archive/EULA.txt", "/usr/local/cuda-12.9/EULA.txt"],
+     ["cuda_documentation-linux-sbsa-12.9.88-archive/tools", "/usr/local/cuda-12.9/tools"]
+    ]
+   }
+  },
+  {
+   "name": "cuda-documentation-10.2",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-documentation/cuda-documentation-10-2_10.2.300-1_arm64.deb",
+   "size": 56901010,
+   "sha256": "d8e8c62156516d5eb2dea0ba49abd1b5cecae010872e0e71650e97a1ccd2e005",
+   "documents": true,
+   "optional": true,
+   "unpack_to": "/opt/nano-reborn/sdk/cuda-documentation-10.2"
+  },
+  {
+   "name": "tensorrt-documentation-8.2",
+   "version": "8.2.1-1",
+   "licence": "tensorrt-8.2",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvinfer-doc_8.2.1-1+cuda10.2_all.deb",
+   "size": 4810424,
+   "sha256": "eff5b370cd9fcaa9cc77a2a7b84acf9e8511e52f1cbc8cf61b111f51687d2abf",
+   "documents": true,
+   "optional": true,
+   "unpack_to": "/opt/nano-reborn/sdk/tensorrt-documentation-8.2"
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_cccl",
+   "version": "11.8.89",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cccl/linux-aarch64/cuda_cccl-linux-aarch64-11.8.89-archive.tar.xz",
+   "size": 1006656,
+   "sha256": "454c6f6e30176e82590b130971b8d49931db4d16c8cd127eb7bc225e348114bd",
+   "place": {
+    "full": [
+     ["cuda_cccl-linux-aarch64-11.8.89-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_cccl/LICENSE"],
+     ["cuda_cccl-linux-aarch64-11.8.89-archive/include", "/usr/local/cuda-11.8/targets/aarch64-linux/include"],
+     ["cuda_cccl-linux-aarch64-11.8.89-archive/lib", "/usr/local/cuda-11.8/targets/aarch64-linux/lib"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_cudart",
+   "version": "11.8.89",
+   "licence": "cuda",
+   "editions": ["full", "modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-aarch64/cuda_cudart-linux-aarch64-11.8.89-archive.tar.xz",
+   "size": 819640,
+   "sha256": "e7622a46261df6424e8cd892e1631ef3bbfae90d0aace4a63fd35cdcffa9c788",
+   "place": {
+    "full": [
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_cudart/LICENSE"],
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/include", "/usr/local/cuda-11.8/targets/aarch64-linux/include"],
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/lib", "/usr/local/cuda-11.8/targets/aarch64-linux/lib"],
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/pkg-config", "/usr/local/cuda-11.8/pkgconfig"],
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/include/cuda_fp16.h", "/usr/local/lib/python3.12/dist-packages/cupy/_core/include/cupy/_cuda/cuda-11/cuda_fp16.h"],
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/include/cuda_fp16.hpp", "/usr/local/lib/python3.12/dist-packages/cupy/_core/include/cupy/_cuda/cuda-11/cuda_fp16.hpp"]
+    ],
+    "modern": [
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/include/cuda_fp16.h", "/usr/local/lib/python3.12/dist-packages/cupy/_core/include/cupy/_cuda/cuda-11/cuda_fp16.h"],
+     ["cuda_cudart-linux-aarch64-11.8.89-archive/include/cuda_fp16.hpp", "/usr/local/lib/python3.12/dist-packages/cupy/_core/include/cupy/_cuda/cuda-11/cuda_fp16.hpp"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_cuobjdump",
+   "version": "11.8.86",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cuobjdump/linux-aarch64/cuda_cuobjdump-linux-aarch64-11.8.86-archive.tar.xz",
+   "size": 170944,
+   "sha256": "9ef1314c2e9b0149c3ffb07559cf1226bfd716515c92e6dbaf400863b3f4d44c",
+   "place": {
+    "full": [
+     ["cuda_cuobjdump-linux-aarch64-11.8.86-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_cuobjdump/LICENSE"],
+     ["cuda_cuobjdump-linux-aarch64-11.8.86-archive/bin", "/usr/local/cuda-11.8/bin"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_nvcc",
+   "version": "11.8.89",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-aarch64/cuda_nvcc-linux-aarch64-11.8.89-archive.tar.xz",
+   "size": 39063696,
+   "sha256": "e6cd1a039b5318cabc848840f0e660c4e0971186ae84ff0b2a56246b898ace1e",
+   "place": {
+    "full": [
+     ["cuda_nvcc-linux-aarch64-11.8.89-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_nvcc/LICENSE"],
+     ["cuda_nvcc-linux-aarch64-11.8.89-archive/bin", "/usr/local/cuda-11.8/bin"],
+     ["cuda_nvcc-linux-aarch64-11.8.89-archive/include", "/usr/local/cuda-11.8/targets/aarch64-linux/include"],
+     ["cuda_nvcc-linux-aarch64-11.8.89-archive/lib", "/usr/local/cuda-11.8/targets/aarch64-linux/lib"],
+     ["cuda_nvcc-linux-aarch64-11.8.89-archive/nvvm", "/usr/local/cuda-11.8/nvvm"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_nvdisasm",
+   "version": "11.8.86",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvdisasm/linux-aarch64/cuda_nvdisasm-linux-aarch64-11.8.86-archive.tar.xz",
+   "size": 50697028,
+   "sha256": "578604e16d2c687a41fe1beb9eff44a72ad7e0ae9acc147fe28c37e1d3962f8a",
+   "place": {
+    "full": [
+     ["cuda_nvdisasm-linux-aarch64-11.8.86-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_nvdisasm/LICENSE"],
+     ["cuda_nvdisasm-linux-aarch64-11.8.86-archive/bin", "/usr/local/cuda-11.8/bin"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_nvprune",
+   "version": "11.8.86",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvprune/linux-aarch64/cuda_nvprune-linux-aarch64-11.8.86-archive.tar.xz",
+   "size": 47924,
+   "sha256": "090030bc5e4b65cb2d64cdb10964ae555b1db2f3a1c9446db17bf901c303b3f1",
+   "place": {
+    "full": [
+     ["cuda_nvprune-linux-aarch64-11.8.86-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_nvprune/LICENSE"],
+     ["cuda_nvprune-linux-aarch64-11.8.86-archive/bin", "/usr/local/cuda-11.8/bin"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_nvtx",
+   "version": "11.8.86",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvtx/linux-aarch64/cuda_nvtx-linux-aarch64-11.8.86-archive.tar.xz",
+   "size": 48092,
+   "sha256": "780c37fd80f25f15efb72827d7d439d70618b3ead5ea6ff99727b9656ef3d6ef",
+   "place": {
+    "full": [
+     ["cuda_nvtx-linux-aarch64-11.8.86-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_nvtx/LICENSE"],
+     ["cuda_nvtx-linux-aarch64-11.8.86-archive/include", "/usr/local/cuda-11.8/targets/aarch64-linux/include"],
+     ["cuda_nvtx-linux-aarch64-11.8.86-archive/lib", "/usr/local/cuda-11.8/targets/aarch64-linux/lib"],
+     ["cuda_nvtx-linux-aarch64-11.8.86-archive/pkg-config", "/usr/local/cuda-11.8/pkgconfig"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 11.8 toolkit cuda_profiler_api",
+   "version": "11.8.86",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_profiler_api/linux-aarch64/cuda_profiler_api-linux-aarch64-11.8.86-archive.tar.xz",
+   "size": 16144,
+   "sha256": "567818017d8eed04c7ea5bd3d7aacadc3008e32d33773feef55260c6473f9920",
+   "place": {
+    "full": [
+     ["cuda_profiler_api-linux-aarch64-11.8.86-archive/LICENSE", "/usr/local/cuda-11.8/share/licenses/cuda_profiler_api/LICENSE"],
+     ["cuda_profiler_api-linux-aarch64-11.8.86-archive/include", "/usr/local/cuda-11.8/targets/aarch64-linux/include"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_cccl",
+   "version": "12.9.27",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cccl/linux-aarch64/cuda_cccl-linux-aarch64-12.9.27-archive.tar.xz",
+   "size": 998228,
+   "sha256": "8c87c2db67130108861609eacd40d30ee109656a7765e5172eab71dd6da4c453",
+   "place": {
+    "modern": [
+     ["cuda_cccl-linux-aarch64-12.9.27-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_cccl/LICENSE"],
+     ["cuda_cccl-linux-aarch64-12.9.27-archive/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"],
+     ["cuda_cccl-linux-aarch64-12.9.27-archive/lib", "/usr/local/cuda-12.9/targets/aarch64-linux/lib"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_cudart",
+   "version": "12.9.79",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-aarch64/cuda_cudart-linux-aarch64-12.9.79-archive.tar.xz",
+   "size": 1223440,
+   "sha256": "f893e2c72be81b0d0e3bc33827c785a96db15fd5aafdc51cc187f3df6fdbb657",
+   "place": {
+    "modern": [
+     ["cuda_cudart-linux-aarch64-12.9.79-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_cudart/LICENSE"],
+     ["cuda_cudart-linux-aarch64-12.9.79-archive/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"],
+     ["cuda_cudart-linux-aarch64-12.9.79-archive/lib", "/usr/local/cuda-12.9/targets/aarch64-linux/lib"],
+     ["cuda_cudart-linux-aarch64-12.9.79-archive/pkg-config", "/usr/local/cuda-12.9/pkgconfig"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_cuobjdump",
+   "version": "12.9.82",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cuobjdump/linux-aarch64/cuda_cuobjdump-linux-aarch64-12.9.82-archive.tar.xz",
+   "size": 197604,
+   "sha256": "91a9ae2935b411d136c2c61ccbbc0df3a83f17cce122d12d262be202217163ee",
+   "place": {
+    "modern": [
+     ["cuda_cuobjdump-linux-aarch64-12.9.82-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_cuobjdump/LICENSE"],
+     ["cuda_cuobjdump-linux-aarch64-12.9.82-archive/bin", "/usr/local/cuda-12.9/bin"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_nvcc",
+   "version": "12.9.86",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-aarch64/cuda_nvcc-linux-aarch64-12.9.86-archive.tar.xz",
+   "size": 77162776,
+   "sha256": "2432ef8a7c12d0a9ce3332a8af42b123c07f256390b3390802b1b2c6254c6c74",
+   "place": {
+    "modern": [
+     ["cuda_nvcc-linux-aarch64-12.9.86-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_nvcc/LICENSE"],
+     ["cuda_nvcc-linux-aarch64-12.9.86-archive/bin", "/usr/local/cuda-12.9/bin"],
+     ["cuda_nvcc-linux-aarch64-12.9.86-archive/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"],
+     ["cuda_nvcc-linux-aarch64-12.9.86-archive/lib", "/usr/local/cuda-12.9/targets/aarch64-linux/lib"],
+     ["cuda_nvcc-linux-aarch64-12.9.86-archive/nvvm", "/usr/local/cuda-12.9/nvvm"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_nvdisasm",
+   "version": "12.9.88",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvdisasm/linux-aarch64/cuda_nvdisasm-linux-aarch64-12.9.88-archive.tar.xz",
+   "size": 5416148,
+   "sha256": "99bf70149423c42c8dc2649f76f8983101dcf9879d355cfb2582b2adbed84614",
+   "place": {
+    "modern": [
+     ["cuda_nvdisasm-linux-aarch64-12.9.88-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_nvdisasm/LICENSE"],
+     ["cuda_nvdisasm-linux-aarch64-12.9.88-archive/bin", "/usr/local/cuda-12.9/bin"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_nvprune",
+   "version": "12.9.82",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvprune/linux-aarch64/cuda_nvprune-linux-aarch64-12.9.82-archive.tar.xz",
+   "size": 52876,
+   "sha256": "69fa4cf2cede678825e0c8032ccd629e17de1b9d8667b05b6702d873fd2fb926",
+   "place": {
+    "modern": [
+     ["cuda_nvprune-linux-aarch64-12.9.82-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_nvprune/LICENSE"],
+     ["cuda_nvprune-linux-aarch64-12.9.82-archive/bin", "/usr/local/cuda-12.9/bin"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_nvtx",
+   "version": "12.9.79",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvtx/linux-aarch64/cuda_nvtx-linux-aarch64-12.9.79-archive.tar.xz",
+   "size": 65396,
+   "sha256": "f1a4366e45dbfd0a4e6210a5a4b9b51501aaebb6b58845d3f1b271ec3d7f3e15",
+   "place": {
+    "modern": [
+     ["cuda_nvtx-linux-aarch64-12.9.79-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_nvtx/LICENSE"],
+     ["cuda_nvtx-linux-aarch64-12.9.79-archive/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"],
+     ["cuda_nvtx-linux-aarch64-12.9.79-archive/lib", "/usr/local/cuda-12.9/targets/aarch64-linux/lib"]
+    ]
+   }
+  },
+  {
+   "name": "CUDA 12.9 toolkit cuda_profiler_api",
+   "version": "12.9.79",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_profiler_api/linux-aarch64/cuda_profiler_api-linux-aarch64-12.9.79-archive.tar.xz",
+   "size": 16308,
+   "sha256": "e26d82b4ce994dc445dc0191b1a5fe68dacc7290bfb9c2133b4979fe90e05433",
+   "place": {
+    "modern": [
+     ["cuda_profiler_api-linux-aarch64-12.9.79-archive/LICENSE", "/usr/local/cuda-12.9/share/licenses/cuda_profiler_api/LICENSE"],
+     ["cuda_profiler_api-linux-aarch64-12.9.79-archive/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"]
+    ]
+   }
+  },
+  {
+   "name": "cuda-cudart-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-cudart/cuda-cudart-10-2_10.2.300-1_arm64.deb",
+   "size": 125174,
+   "sha256": "e3cd683965f7b2e4a13b27c58754443185dcc545d0f989e52c224840cfde48d1"
+  },
+  {
+   "name": "cuda-cudart-dev-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-cudart/cuda-cudart-dev-10-2_10.2.300-1_arm64.deb",
+   "size": 1543164,
+   "sha256": "d37a94a3fb858db2cf41cde1bcbe1042b9a66d4fd3fd30882805a478523acb18"
+  },
+  {
+   "name": "cuda-cuobjdump-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-cuobjdump/cuda-cuobjdump-10-2_10.2.300-1_arm64.deb",
+   "size": 90958,
+   "sha256": "1a6c02ae2786fadeac0888e8998d47e28282319b36909b6cdc3c0a546afa578a"
+  },
+  {
+   "name": "cuda-driver-dev-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-cudart/cuda-driver-dev-10-2_10.2.300-1_arm64.deb",
+   "size": 23200,
+   "sha256": "5ea760773de2685acfac3931bcdc2eff3a18eceb28fc86f80061e215e9e81456"
+  },
+  {
+   "name": "cuda-gdb 12.6.77",
+   "version": "12.6.77",
+   "licence": "cuda",
+   "editions": ["full", "modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_gdb/linux-aarch64/cuda_gdb-linux-aarch64-12.6.77-archive.tar.xz",
+   "size": 43422588,
+   "sha256": "2cd9a9e949ccd1c5f3aea55fb023eb7fc87d4c1d9ac5bd2ba6301e1aed7631a1"
+  },
+  {
+   "name": "cuda-gdb-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-gdb/cuda-gdb-10-2_10.2.300-1_arm64.deb",
+   "size": 2146176,
+   "sha256": "662c7e43a4cce180f187cf5f2b00d8634d9276a6ecb415eeca638778e27c215f"
+  },
+  {
+   "name": "cuda-memcheck-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-memcheck/cuda-memcheck-10-2_10.2.300-1_arm64.deb",
+   "size": 121082,
+   "sha256": "2027d40d3302ecfbfa42790b365f8c097726d5a8b05fb7087971dec7e6bc1f35"
+  },
+  {
+   "name": "cuda-nvcc-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-nvcc/cuda-nvcc-10-2_10.2.300-1_arm64.deb",
+   "size": 15301944,
+   "sha256": "86c138d6903fa35bb512414bbb98dfd519d3e5ee743dc846e9fb1aa42f7e0391"
+  },
+  {
+   "name": "cuda-nvdisasm-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-nvdisasm/cuda-nvdisasm-10-2_10.2.300-1_arm64.deb",
+   "size": 22107590,
+   "sha256": "6b9a6f123bc46d525abf351e8720fa6da5573fd9caeebe312590105bef71a146"
+  },
+  {
+   "name": "cuda-samples-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-samples/cuda-samples-10-2_10.2.300-1_arm64.deb",
+   "size": 62220688,
+   "sha256": "bb7726194bac9252863da80ae13e4fdd7e69a657314cb8ff6edf8ba1cd789e2d",
+   "place": {
+    "full": [
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/cuSolverSp_LowlevelCholesky/cuSolverSp_LowlevelCholesky.cpp", "/usr/local/cuda-11.8/samples/Samples/4_CUDA_Libraries/cuSolverSp_LowlevelCholesky/cuSolverSp_LowlevelCholesky.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/particles/particleSystem.cpp", "/usr/local/cuda-11.8/samples/Samples/2_Concepts_and_Techniques/particles/particleSystem.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/fluidsGLES/fluidsGLES.cpp", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/fluidsGLES/fluidsGLES.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/fluidsGLES/fluidsGLES_kernels.h", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/fluidsGLES/fluidsGLES_kernels.h"],
+     ["usr/local/cuda-10.2/samples/2_Graphics/volumeFiltering/volumeFiltering.cpp", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/volumeFiltering/volumeFiltering.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvMath.h", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/smokeParticles/nvMath.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvMatrix.h", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/smokeParticles/nvMatrix.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvQuaternion.h", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/smokeParticles/nvQuaternion.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvVector.h", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/smokeParticles/nvVector.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/renderbuffer.cpp", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/smokeParticles/renderbuffer.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/renderbuffer.h", "/usr/local/cuda-11.8/samples/Samples/5_Domain_Specific/smokeParticles/renderbuffer.h"],
+     ["usr/local/cuda-10.2/samples/common", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/common"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/common", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/common"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/BiCGStab", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/BiCGStab"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/boundSegmentsNPP", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/boundSegmentsNPP"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/jpegNPP", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/jpegNPP"],
+     ["usr/share/doc/cuda-samples-10-2/copyright", "/usr/share/doc/cuda-samples-10-2/copyright"]
+    ],
+    "modern": [
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/cuSolverSp_LowlevelCholesky/cuSolverSp_LowlevelCholesky.cpp", "/usr/local/cuda-12.9/samples/Samples/4_CUDA_Libraries/cuSolverSp_LowlevelCholesky/cuSolverSp_LowlevelCholesky.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/particles/particleSystem.cpp", "/usr/local/cuda-12.9/samples/Samples/2_Concepts_and_Techniques/particles/particleSystem.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/fluidsGLES/fluidsGLES.cpp", "/usr/local/cuda-12.9/samples/Samples/8_Platform_Specific/Tegra/fluidsGLES/fluidsGLES.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/fluidsGLES/fluidsGLES_kernels.h", "/usr/local/cuda-12.9/samples/Samples/8_Platform_Specific/Tegra/fluidsGLES/fluidsGLES_kernels.h"],
+     ["usr/local/cuda-10.2/samples/2_Graphics/volumeFiltering/volumeFiltering.cpp", "/usr/local/cuda-12.9/samples/Samples/5_Domain_Specific/volumeFiltering/volumeFiltering.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvMath.h", "/usr/local/cuda-12.9/samples/Samples/5_Domain_Specific/smokeParticles/nvMath.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvMatrix.h", "/usr/local/cuda-12.9/samples/Samples/5_Domain_Specific/smokeParticles/nvMatrix.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvQuaternion.h", "/usr/local/cuda-12.9/samples/Samples/5_Domain_Specific/smokeParticles/nvQuaternion.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/nvVector.h", "/usr/local/cuda-12.9/samples/Samples/5_Domain_Specific/smokeParticles/nvVector.h"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/renderbuffer.cpp", "/usr/local/cuda-12.9/samples/Samples/5_Domain_Specific/smokeParticles/renderbuffer.cpp"],
+     ["usr/local/cuda-10.2/samples/5_Simulations/smokeParticles/renderbuffer.h", "/usr/local/cuda-12.9/samples/Samples/5_Domain_Specific/smokeParticles/renderbuffer.h"],
+     ["usr/local/cuda-10.2/samples/common", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/common"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/common", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/common"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/BiCGStab", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/BiCGStab"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/boundSegmentsNPP", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/boundSegmentsNPP"],
+     ["usr/local/cuda-10.2/samples/7_CUDALibraries/jpegNPP", "/opt/nano-reborn/sdk-kit/cuda-10.2-samples/7_CUDALibraries/jpegNPP"],
+     ["usr/share/doc/cuda-samples-10-2/copyright", "/usr/share/doc/cuda-samples-10-2/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "cuDNN 9.10.2.21",
+   "version": "9.10.2.21",
+   "licence": "cudnn9",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/linux-aarch64/cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+   "size": 1056713544,
+   "sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9"
+  },
+  {
+   "name": "CUPTI 11.8.87",
+   "version": "11.8.87",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cupti/linux-aarch64/cuda_cupti-linux-aarch64-11.8.87-archive.tar.xz",
+   "size": 6976012,
+   "sha256": "a7d2b993dcfdec7bf24cd8e7cee292679bc351d95bc58e99e3394593f708fa80"
+  },
+  {
+   "name": "CUPTI 12.9.79",
+   "version": "12.9.79",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cupti/linux-aarch64/cuda_cupti-linux-aarch64-12.9.79-archive.tar.xz",
+   "size": 4781260,
+   "sha256": "74a884691b2c7e5c8db8bd2a38143fc82f7502f0dd484051809df7953f7ae719"
+  },
+  {
+   "name": "libcublas-11-4 11.6.6.84-1",
+   "version": "11.6.6.84-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcublas/libcublas-11-4_11.6.6.84-1_arm64.deb",
+   "size": 224904386,
+   "sha256": "53de2203b45dc2e47472c9a48e2dd6c5d11b78a9ee94a1d8e5707e11feffe703"
+  },
+  {
+   "name": "libcublas-12-2 12.2.5.6-1",
+   "version": "12.2.5.6-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcublas/libcublas-12-2_12.2.5.6-1_arm64.deb",
+   "size": 227287744,
+   "sha256": "0c49c8ee2198b33e39d15422f0dd2f50671057c26c84c19a5e4876864d9a0b4d"
+  },
+  {
+   "name": "libcublas-dev 10.2.3.300-1",
+   "version": "10.2.3.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcublas/libcublas-dev_10.2.3.300-1_arm64.deb",
+   "size": 46059272,
+   "sha256": "f2575fd6c86c9aa8eed0e782d68122d9ba3d1422ebd6e6c06c71bea096c169db",
+   "place": {
+    "full": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libcublas_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libcublas_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libcublasLt_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libcublasLt_static.a"]
+    ],
+    "modern": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libcublas_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libcublas_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libcublasLt_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libcublasLt_static.a"]
+    ]
+   }
+  },
+  {
+   "name": "libcublas-dev-11-4 11.6.6.84-1",
+   "version": "11.6.6.84-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcublas/libcublas-dev-11-4_11.6.6.84-1_arm64.deb",
+   "size": 233244478,
+   "sha256": "8db159ef73ccaa926f327d324704dcea157d734e0a70c3df0e12d6367ca2d48a"
+  },
+  {
+   "name": "libcublas-dev-12-2 12.2.5.6-1",
+   "version": "12.2.5.6-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcublas/libcublas-dev-12-2_12.2.5.6-1_arm64.deb",
+   "size": 240854480,
+   "sha256": "2aab163635732dfeb5c37d8aba1f46d49b3999c684fb7d3cd717c2a49b0137d2"
+  },
+  {
+   "name": "libcudnn8 8.6.0.166-1+cuda11.4",
+   "version": "8.6.0.166-1+cuda11.4",
+   "licence": "cudnn8",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cudnn/libcudnn8_8.6.0.166-1+cuda11.4_arm64.deb",
+   "size": 394124518,
+   "sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee"
+  },
+  {
+   "name": "libcudnn8-dev 8.6.0.166-1+cuda11.4",
+   "version": "8.6.0.166-1+cuda11.4",
+   "licence": "cudnn8",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cudnn/libcudnn8-dev_8.6.0.166-1+cuda11.4_arm64.deb",
+   "size": 397288496,
+   "sha256": "f23632cb15ba1db209811086b5c31207d2da49478402422b9d9aaa9fe9dc0512"
+  },
+  {
+   "name": "libcudnn8-samples 8.6.0.166-1+cuda11.4",
+   "version": "8.6.0.166-1+cuda11.4",
+   "licence": "cudnn8",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cudnn-samples/libcudnn8-samples_8.6.0.166-1+cuda11.4_arm64.deb",
+   "size": 1661906,
+   "sha256": "1c9b31a58576b528d8505229664d60579c06035615a5c193330a2623bee5b4af"
+  },
+  {
+   "name": "libcudnn9-samples 9.10.2.21-1",
+   "version": "9.10.2.21-1",
+   "licence": "cudnn9",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/libcudnn9-samples_9.10.2.21-1_all.deb",
+   "size": 1671560,
+   "sha256": "b22b646a489c017e69d33de3ca8b3ab3b93d344be1a7a0ed1240ecc9f373e768"
+  },
+  {
+   "name": "cuda-nvgraph-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-nvgraph/cuda-nvgraph-10-2_10.2.300-1_arm64.deb",
+   "size": 49057480,
+   "sha256": "88412a2eecdc5dc2f3db7f6f2dea3d13c234114b8f36ec0356d237190504748e",
+   "place": {
+    "full": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10.2.300", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10.2.300"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10"],
+     ["usr/share/doc/cuda-nvgraph-10-2/copyright", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/share/doc/cuda-nvgraph-10-2/copyright"]
+    ],
+    "modern": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10.2.300", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10.2.300"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so.10"],
+     ["usr/share/doc/cuda-nvgraph-10-2/copyright", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/share/doc/cuda-nvgraph-10-2/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "cuda-nvgraph-dev-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-nvgraph/cuda-nvgraph-dev-10-2_10.2.300-1_arm64.deb",
+   "size": 31174218,
+   "sha256": "f280b981d54745d24bd933c48eba76903f4174d13e38aae89454f29433355186",
+   "place": {
+    "full": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include/nvgraph.h", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include/nvgraph.h"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvgraph.so", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvgraph.so"],
+     ["usr/share/doc/cuda-nvgraph-dev-10-2/copyright", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/share/doc/cuda-nvgraph-dev-10-2/copyright"]
+    ],
+    "modern": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include/nvgraph.h", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include/nvgraph.h"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph.so"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnvgraph_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnvgraph_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvgraph.so", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvgraph.so"],
+     ["usr/share/doc/cuda-nvgraph-dev-10-2/copyright", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/share/doc/cuda-nvgraph-dev-10-2/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "cuda-nvml-dev-10-2 10.2.300-1",
+   "version": "10.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cuda-nvml-dev/cuda-nvml-dev-10-2_10.2.300-1_arm64.deb",
+   "size": 65988,
+   "sha256": "70620354d37385ff1d34ac2d4f713ca3419d413103f90e385adb0e7112bec501",
+   "place": {
+    "full": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include/nvml.h", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include/nvml.h"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvidia-ml.so", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvidia-ml.so"],
+     ["usr/local/cuda-10.2/nvml", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/nvml"],
+     ["usr/share/doc/cuda-nvml-dev-10-2/copyright", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/share/doc/cuda-nvml-dev-10-2/copyright"]
+    ],
+    "modern": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include/nvml.h", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include/nvml.h"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvidia-ml.so", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/stubs/libnvidia-ml.so"],
+     ["usr/local/cuda-10.2/nvml", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/nvml"],
+     ["usr/share/doc/cuda-nvml-dev-10-2/copyright", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/share/doc/cuda-nvml-dev-10-2/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libcufft-10-2 10.1.2.300-1",
+   "version": "10.1.2.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcufft/libcufft-10-2_10.1.2.300-1_arm64.deb",
+   "size": 110020808,
+   "sha256": "661a91f35f2d148d938ca907484ebe48727b17f03a8cbb6992e60bb792738caf"
+  },
+  {
+   "name": "libcufft-11-4 10.6.0.202-1",
+   "version": "10.6.0.202-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcufft/libcufft-11-4_10.6.0.202-1_arm64.deb",
+   "size": 85314366,
+   "sha256": "87f2161d58e3766f4d1ac695dae673ad6bad0e0e8a5f9866506dccae6c72219f"
+  },
+  {
+   "name": "libcufft-12-2 11.0.8.103-1",
+   "version": "11.0.8.103-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcufft/libcufft-12-2_11.0.8.103-1_arm64.deb",
+   "size": 58001996,
+   "sha256": "8607d66485a81a9d57a642bc3d9a3edea13057a25e82c62b753479fdc55599b4"
+  },
+  {
+   "name": "libcufft-dev-11-4 10.6.0.202-1",
+   "version": "10.6.0.202-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcufft/libcufft-dev-11-4_10.6.0.202-1_arm64.deb",
+   "size": 191883246,
+   "sha256": "79bbf5a42f606b22e3d89a09abb6dffc353d3cd8cc083b8c9fdb71e39a968236",
+   "place": {
+    "full": [
+     ["usr/local/cuda-11.4/targets/aarch64-linux/lib/libcufft_static.a", "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libcufft_static.a"]
+    ]
+   }
+  },
+  {
+   "name": "libcufft-dev-12-2 11.0.8.103-1",
+   "version": "11.0.8.103-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcufft/libcufft-dev-12-2_11.0.8.103-1_arm64.deb",
+   "size": 116074988,
+   "sha256": "2ae2f48408b3351b29a5fc7f07adedcd3e5b659cdc58ecf25073b4b8b1db3bb4",
+   "place": {
+    "modern": [
+     ["usr/local/cuda-12.2/targets/aarch64-linux/lib/libcufft_static.a", "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libcufft_static.a"]
+    ]
+   }
+  },
+  {
+   "name": "libcurand-11-4 10.2.5.297-1",
+   "version": "10.2.5.297-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcurand/libcurand-11-4_10.2.5.297-1_arm64.deb",
+   "size": 39715310,
+   "sha256": "d4e0025162c0c68d792b373f50843328234918e450258873f6325630580af692"
+  },
+  {
+   "name": "libcurand-12-2 10.3.3.141-1",
+   "version": "10.3.3.141-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcurand/libcurand-12-2_10.3.3.141-1_arm64.deb",
+   "size": 42540328,
+   "sha256": "422e79cb46220a0ac517bb85c98df53a0f4a7813f3e13ced9487f15e0d5ff5b4"
+  },
+  {
+   "name": "libcurand-dev-11-4 10.2.5.297-1",
+   "version": "10.2.5.297-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcurand/libcurand-dev-11-4_10.2.5.297-1_arm64.deb",
+   "size": 40037190,
+   "sha256": "345c8da638cd8e86f8a1d14f23efc125cfd71a287d5d275d3f6093be1172647f"
+  },
+  {
+   "name": "libcurand-dev-12-2 10.3.3.141-1",
+   "version": "10.3.3.141-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcurand/libcurand-dev-12-2_10.3.3.141-1_arm64.deb",
+   "size": 42932272,
+   "sha256": "f89c6b9d332d5d9cfdd260610b93b0f3202bacc330120f4d5b4ca32ba09fd140"
+  },
+  {
+   "name": "libcusolver-11-4 11.2.0.297-1",
+   "version": "11.2.0.297-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusolver/libcusolver-11-4_11.2.0.297-1_arm64.deb",
+   "size": 92752162,
+   "sha256": "f2e39c718793bfbe6dd99bac3ccf8029b7f869bb92160fce5b281e32b4535c6e"
+  },
+  {
+   "name": "libcusolver-12-2 11.5.2.141-1",
+   "version": "11.5.2.141-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusolver/libcusolver-12-2_11.5.2.141-1_arm64.deb",
+   "size": 83900944,
+   "sha256": "fb092340b981ab7bea21428f34d99e9eb20571de5ff169b3ef338484f007701c"
+  },
+  {
+   "name": "libcusolver-dev-11-4 11.2.0.297-1",
+   "version": "11.2.0.297-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusolver/libcusolver-dev-11-4_11.2.0.297-1_arm64.deb",
+   "size": 19952582,
+   "sha256": "110bb052dc2f4e7d1170a8094488679dccdc25bb140aa63fcc9b63922410308a"
+  },
+  {
+   "name": "libcusolver-dev-12-2 11.5.2.141-1",
+   "version": "11.5.2.141-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusolver/libcusolver-dev-12-2_11.5.2.141-1_arm64.deb",
+   "size": 52785660,
+   "sha256": "9f237fc521f8111a7630eca0b55108b960041884e9bdb3617402e281a55be341"
+  },
+  {
+   "name": "libcusparse-11-4 11.6.0.299-1",
+   "version": "11.6.0.299-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusparse/libcusparse-11-4_11.6.0.299-1_arm64.deb",
+   "size": 96360382,
+   "sha256": "b1fedfac989075df9dfa3c36977df61fd3f3f1969bef10c451d03b3801dda04a"
+  },
+  {
+   "name": "libcusparse-12-2 12.1.2.141-1",
+   "version": "12.1.2.141-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusparse/libcusparse-12-2_12.1.2.141-1_arm64.deb",
+   "size": 117624504,
+   "sha256": "f167c5da94086abdecbb5ae96ce91ca708e9212896afe50456bc85b7a3dc38d0"
+  },
+  {
+   "name": "libcusparse-dev-10-2 10.3.1.300-1",
+   "version": "10.3.1.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusparse/libcusparse-dev-10-2_10.3.1.300-1_arm64.deb",
+   "size": 61427842,
+   "sha256": "898fab6cae719007fdf0c8ebb27825bc7dd03e48314297b2b60639b604fa6bc4",
+   "place": {
+    "full": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libcusparse_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libcusparse_static.a"]
+    ],
+    "modern": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libcusparse_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libcusparse_static.a"]
+    ]
+   }
+  },
+  {
+   "name": "libcusparse-dev-11-4 11.6.0.299-1",
+   "version": "11.6.0.299-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusparse/libcusparse-dev-11-4_11.6.0.299-1_arm64.deb",
+   "size": 97319866,
+   "sha256": "115a00856b786de1fe533ad537598327de08d9a98358f3c01461db9c2eca5725"
+  },
+  {
+   "name": "libcusparse-dev-12-2 12.1.2.141-1",
+   "version": "12.1.2.141-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libc/libcusparse/libcusparse-dev-12-2_12.1.2.141-1_arm64.deb",
+   "size": 116885216,
+   "sha256": "60ae081519d8d28ca7f69623929bc88dda5d4ed1f3e5d356e4c08436ccc09393"
+  },
+  {
+   "name": "libnpp-11-4 11.4.0.287-1",
+   "version": "11.4.0.287-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libn/libnpp/libnpp-11-4_11.4.0.287-1_arm64.deb",
+   "size": 81413454,
+   "sha256": "c86078219861dc4830f1d63cb6d70844e98b71287cb9431617325f5aa6783c02",
+   "place": {
+    "full": [
+     ["usr/local/cuda-11.4/targets/aarch64-linux/lib", "/opt/nvidia/full/npp-11.4.0.287/lib"],
+     ["usr/share/doc/libnpp-11-4/copyright", "/usr/share/doc/libnpp-11-4/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnpp-12-6 12.3.1.54-1",
+   "version": "12.3.1.54-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libn/libnpp/libnpp-12-6_12.3.1.54-1_arm64.deb",
+   "size": 102432276,
+   "sha256": "65284b80a1fdbfe7fe3ee4e53720a71e4496df37b4702b5a2559f4bc15614b0f",
+   "place": {
+    "modern": [
+     ["usr/share/doc/libnpp-12-6/copyright", "/usr/share/doc/libnpp-12-6/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnpp-dev-10-2 10.2.1.300-1",
+   "version": "10.2.1.300-1",
+   "licence": "cuda-10.2",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libn/libnpp/libnpp-dev-10-2_10.2.1.300-1_arm64.deb",
+   "size": 60579998,
+   "sha256": "4c64992156eaeb982af504a41920a33df01c701286903d07fe23c1d20c902b38",
+   "place": {
+    "full": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppc_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppc_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppial_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppial_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppif_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppif_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppig_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppig_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppisu_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppisu_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppicom_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppicom_static.a"]
+    ],
+    "modern": [
+     ["usr/local/cuda-10.2/targets/aarch64-linux/include", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/include"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppc_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppc_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppial_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppial_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppif_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppif_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppig_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppig_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppisu_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppisu_static.a"],
+     ["usr/local/cuda-10.2/targets/aarch64-linux/lib/libnppicom_static.a", "/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib/libnppicom_static.a"]
+    ]
+   }
+  },
+  {
+   "name": "libnpp-dev-11-4 11.4.0.287-1",
+   "version": "11.4.0.287-1",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libn/libnpp/libnpp-dev-11-4_11.4.0.287-1_arm64.deb",
+   "size": 78482882,
+   "sha256": "4f459484bb2586d06da56fccb72544df7ce36b928815e477673ab417b15a9daf",
+   "place": {
+    "full": [
+     ["usr/local/cuda-11.4/targets/aarch64-linux/include", "/usr/local/cuda-11.8/targets/aarch64-linux/include"]
+    ]
+   }
+  },
+  {
+   "name": "libnpp-dev-12-6 12.3.1.54-1",
+   "version": "12.3.1.54-1",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libn/libnpp/libnpp-dev-12-6_12.3.1.54-1_arm64.deb",
+   "size": 101687322,
+   "sha256": "7ca13092a34005bda3b82a8e61a156dee2b0c04c729d265501a1d2827783a258",
+   "place": {
+    "modern": [
+     ["usr/local/cuda-12.6/targets/aarch64-linux/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"]
+    ]
+   }
+  },
+  {
+   "name": "libnvinfer-bin 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvinfer-bin_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 155744,
+   "sha256": "b73224d8eb9675e7d616ee5c47ffa1c01501734ca326f599d42de61f2ea5d2d2",
+   "place": {
+    "full": [
+     ["usr/src/tensorrt", "/usr/src/tensorrt"],
+     ["usr/share/doc/libnvinfer-bin/copyright", "/usr/share/doc/libnvinfer-bin/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnvinfer-dev 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvinfer-dev_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 117562486,
+   "sha256": "14ebffd144def765fdb3560c342984a9266761f3dbe7b3f8034f0fae7908360b",
+   "place": {
+    "full": [
+     ["usr/include", "/usr/include"],
+     ["usr/share/doc/libnvinfer-dev/copyright", "/usr/share/doc/libnvinfer-dev/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnvinfer-plugin-dev 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvinfer-plugin-dev_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 7439144,
+   "sha256": "102d6af3c5d61983719985c7993f0d661f2da5c3e1217e61d56716ae690ed868",
+   "place": {
+    "full": [
+     ["usr/include", "/usr/include"],
+     ["usr/share/doc/libnvinfer-plugin-dev/copyright", "/usr/share/doc/libnvinfer-plugin-dev/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnvinfer-plugin8 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvinfer-plugin8_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 7300820,
+   "sha256": "3026cff562d367e35ad25f7d1dde555eea63283317784baa03dd23ef96616db1"
+  },
+  {
+   "name": "libnvinfer-samples 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvinfer-samples_8.5.2-1+cuda11.4_all.deb",
+   "size": 446421608,
+   "sha256": "05afdac3963b14a5a52de9ff040e901708ca29aef09a702e16b2a29823454adb",
+   "place": {
+    "full": [
+     ["usr/src/tensorrt", "/usr/src/tensorrt"],
+     ["usr/share/doc/libnvinfer-samples/copyright", "/usr/share/doc/libnvinfer-samples/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnvinfer8 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvinfer8_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 108181614,
+   "sha256": "55012013528106fca0fb0fd3dbf73a54b8e441567fe7144d1523e5609f036c31"
+  },
+  {
+   "name": "libnvonnxparsers-dev 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvonnxparsers-dev_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 434848,
+   "sha256": "73c303e0196be808aa61c0902d2e4168c6a5e728f06749dddc3a313df0bb732d",
+   "place": {
+    "full": [
+     ["usr/include", "/usr/include"],
+     ["usr/share/doc/libnvonnxparsers-dev/copyright", "/usr/share/doc/libnvonnxparsers-dev/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnvonnxparsers8 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvonnxparsers8_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 640672,
+   "sha256": "7cd2c461c0ef020853c4df618d0e57ca33bb889d019a691696dba293ac11bbc8"
+  },
+  {
+   "name": "libnvparsers-dev 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvparsers-dev_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 1770088,
+   "sha256": "8d19d9cab1460564437c1d0e9b8a4f9a5ae93d949935a6cbbed0df6b6dafcd29",
+   "place": {
+    "full": [
+     ["usr/include", "/usr/include"],
+     ["usr/share/doc/libnvparsers-dev/copyright", "/usr/share/doc/libnvparsers-dev/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libnvparsers8 8.5.2-1+cuda11.4",
+   "version": "8.5.2-1+cuda11.4",
+   "licence": "tensorrt-8.5",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/t/tensorrt/libnvparsers8_8.5.2-1+cuda11.4_arm64.deb",
+   "size": 728708,
+   "sha256": "5ef03cac6744145037eb6ea00b63eaf4d99a04c41800fc5d76252d55bcc09801"
+  },
+  {
+   "name": "cuPVA 2.3.0",
+   "version": "2.3.0",
+   "licence": "cupva-2.3",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/c/cupva-2.3-l4t/cupva-2.3-l4t_2.3.0_arm64.deb",
+   "size": 202354,
+   "sha256": "2808c39298a5b208feffdfbb9d69ffe860a6949771f12bb9b5496d0f09a490b1",
+   "place": {
+    "full": [
+     ["opt/nvidia/cupva-2.3", "/opt/nvidia/cupva-2.3"],
+     ["usr/share/doc/cupva-2.3", "/usr/share/doc/cupva-2.3"]
+    ],
+    "modern": [
+     ["opt/nvidia/cupva-2.3", "/opt/nvidia/cupva-2.3"],
+     ["usr/share/doc/cupva-2.3", "/usr/share/doc/cupva-2.3"]
+    ]
+   }
+  },
+  {
+   "name": "libnvvpi2 2.4.8",
+   "version": "2.4.8",
+   "licence": "vpi",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libn/libnvvpi2/libnvvpi2_2.4.8_arm64.deb",
+   "size": 51430938,
+   "sha256": "9731fb1aca401455831c6d4703d48c530e6463d3a53e39377f14ee2f75aa3819",
+   "place": {
+    "full": [
+     ["opt/nvidia/vpi2", "/opt/nvidia/vpi2"]
+    ],
+    "modern": [
+     ["opt/nvidia/vpi2", "/opt/nvidia/vpi2"]
+    ]
+   }
+  },
+  {
+   "name": "vpi2-dev 2.4.8",
+   "version": "2.4.8",
+   "licence": "vpi",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/v/vpi2-dev/vpi2-dev_2.4.8_arm64.deb",
+   "size": 81718,
+   "sha256": "d79d44eab50eeee7ab666b63a6d9e85fa5e12ef36e5d50cc0c632d7b2088fc95",
+   "place": {
+    "full": [
+     ["opt/nvidia/vpi2", "/opt/nvidia/vpi2"]
+    ],
+    "modern": [
+     ["opt/nvidia/vpi2", "/opt/nvidia/vpi2"]
+    ]
+   }
+  },
+  {
+   "name": "vpi2-samples 2.4.8",
+   "version": "2.4.8",
+   "licence": "vpi",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/v/vpi2-samples/vpi2-samples_2.4.8_arm64.deb",
+   "size": 15797170,
+   "sha256": "b47ddf20b00e0de8c4513101c3559dadd915ceb0cbf78e7ca5e45b75c6904410",
+   "place": {
+    "full": [
+     ["opt/nvidia/vpi2", "/opt/nvidia/vpi2"]
+    ],
+    "modern": [
+     ["opt/nvidia/vpi2", "/opt/nvidia/vpi2"]
+    ]
+   }
+  },
+  {
+   "name": "libnvvpi1 1.2.3",
+   "version": "1.2.3",
+   "licence": "vpi",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libn/libnvvpi1/libnvvpi1_1.2.3_arm64.deb",
+   "size": 17179826,
+   "sha256": "96bf55201147b6d687a740f5201c025e89f02568b2ea67ec9ceee5c7a262ab63"
+  },
+  {
+   "name": "libvisionworks 1.6.0.501",
+   "version": "1.6.0.501",
+   "licence": "visionworks-1.6",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libv/libvisionworks/libvisionworks_1.6.0.501_arm64.deb",
+   "size": 6395800,
+   "sha256": "cf9257e362764b236e6e63bb1b1dc033657cf6b38cdfe65f547e93fc2aa15d71",
+   "place": {
+    "full": [
+     ["usr/lib/libvisionworks.so.1.6.0", "/opt/nano-reborn/sdk-kit/visionworks-r32/lib/libvisionworks.so.1.6.0"],
+     ["usr/lib/libvisionworks.so.1.6", "/opt/nano-reborn/sdk-kit/visionworks-r32/lib/libvisionworks.so.1.6"],
+     ["usr/share/doc/libvisionworks/copyright", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/doc/libvisionworks/copyright"]
+    ],
+    "modern": [
+     ["usr/lib/libvisionworks.so.1.6.0", "/opt/nano-reborn/sdk-kit/visionworks-r32/lib/libvisionworks.so.1.6.0"],
+     ["usr/lib/libvisionworks.so.1.6", "/opt/nano-reborn/sdk-kit/visionworks-r32/lib/libvisionworks.so.1.6"],
+     ["usr/share/doc/libvisionworks/copyright", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/doc/libvisionworks/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libvisionworks-dev 1.6.0.501",
+   "version": "1.6.0.501",
+   "licence": "visionworks-1.6",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libv/libvisionworks-dev/libvisionworks-dev_1.6.0.501_all.deb",
+   "size": 153072,
+   "sha256": "f6bf7959ced8220852c74f10461c492a609199e9865a4b8f5a1323a15356b40b",
+   "place": {
+    "full": [
+     ["usr/lib/libvisionworks.so", "/opt/nano-reborn/sdk-kit/visionworks-r32/lib/libvisionworks.so"],
+     ["usr/include", "/opt/nano-reborn/sdk-kit/visionworks-r32/include"],
+     ["usr/share/visionworks", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/visionworks"],
+     ["usr/share/doc/libvisionworks-dev/copyright", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/doc/libvisionworks-dev/copyright"]
+    ],
+    "modern": [
+     ["usr/lib/libvisionworks.so", "/opt/nano-reborn/sdk-kit/visionworks-r32/lib/libvisionworks.so"],
+     ["usr/include", "/opt/nano-reborn/sdk-kit/visionworks-r32/include"],
+     ["usr/share/visionworks", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/visionworks"],
+     ["usr/share/doc/libvisionworks-dev/copyright", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/doc/libvisionworks-dev/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "libvisionworks-samples 1.6.0.501",
+   "version": "1.6.0.501",
+   "licence": "visionworks-1.6",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/libv/libvisionworks-samples/libvisionworks-samples_1.6.0.501_arm64.deb",
+   "size": 54414182,
+   "sha256": "d7d546e5027efac80a1045e6741ec1dfbf8dd9c6059b4210dabdc38cedb0d365",
+   "place": {
+    "full": [
+     ["usr/share/visionworks", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/visionworks"],
+     ["usr/share/doc/libvisionworks-samples/copyright", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/doc/libvisionworks-samples/copyright"]
+    ],
+    "modern": [
+     ["usr/share/visionworks", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/visionworks"],
+     ["usr/share/doc/libvisionworks-samples/copyright", "/opt/nano-reborn/sdk-kit/visionworks-r32/share/doc/libvisionworks-samples/copyright"]
+    ]
+   }
+  },
+  {
+   "name": "nvidia-l4t-dla-compiler 36.4.4-20250616085344",
+   "version": "36.4.4-20250616085344",
+   "licence": "jetson-linux-r36.4.4",
+   "editions": ["full"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/n/nvidia-l4t-dla-compiler/nvidia-l4t-dla-compiler_36.4.4-20250616085344_arm64.deb",
+   "size": 2791442,
+   "sha256": "01f0453a154e077a468c9bfb9b19c817cb130d207cd82d1d57487ffffe7c65b9"
+  },
+  {
+   "name": "nvidia-l4t-jetson-multimedia-api 32.7.6-20241104234540",
+   "version": "32.7.6-20241104234540",
+   "licence": "jetson-linux-r32.7.6",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/t210/pool/main/n/nvidia-l4t-jetson-multimedia-api/nvidia-l4t-jetson-multimedia-api_32.7.6-20241104234540_arm64.deb",
+   "size": 75243190,
+   "sha256": "82fc573d1fe358eb9b3e7b3d70a5712c87dec24a3c1ccc8506c269c90da48ba3",
+   "place": {
+    "full": [
+     ["usr/src/jetson_multimedia_api", "/usr/src/jetson_multimedia_api_r32"]
+    ],
+    "modern": [
+     ["usr/src/jetson_multimedia_api", "/usr/src/jetson_multimedia_api_r32"]
+    ]
+   }
+  },
+  {
+   "name": "nvidia-l4t-jetson-multimedia-api 36.4.4-20250616085344",
+   "version": "36.4.4-20250616085344",
+   "licence": "jetson-linux-r36.4.4",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/n/nvidia-l4t-jetson-multimedia-api/nvidia-l4t-jetson-multimedia-api_36.4.4-20250616085344_arm64.deb",
+   "size": 75377938,
+   "sha256": "f764f71e45800ce85cdc18bd332d52b5ceec051b1da9a8be5d018c639186fcdf",
+   "place": {
+    "full": [
+     ["usr/src/jetson_multimedia_api/LEGAL", "/usr/src/jetson_multimedia_api/LEGAL"],
+     ["usr/src/jetson_multimedia_api/LICENSE.libnvjpeg", "/usr/src/jetson_multimedia_api/LICENSE.libnvjpeg"],
+     ["usr/src/jetson_multimedia_api/LICENSE.nvprop", "/usr/src/jetson_multimedia_api/LICENSE.nvprop"],
+     ["usr/src/jetson_multimedia_api/Makefile", "/usr/src/jetson_multimedia_api/Makefile"],
+     ["usr/src/jetson_multimedia_api/README", "/usr/src/jetson_multimedia_api/README"],
+     ["usr/src/jetson_multimedia_api/Tegra_Software_License_Agreement-Tegra-Linux.txt", "/usr/src/jetson_multimedia_api/Tegra_Software_License_Agreement-Tegra-Linux.txt"],
+     ["usr/src/jetson_multimedia_api/argus", "/usr/src/jetson_multimedia_api/argus"],
+     ["usr/src/jetson_multimedia_api/data", "/usr/src/jetson_multimedia_api/data"],
+     ["usr/src/jetson_multimedia_api/include", "/usr/src/jetson_multimedia_api/include"],
+     ["usr/src/jetson_multimedia_api/tools", "/usr/src/jetson_multimedia_api/tools"],
+     ["usr/src/jetson_multimedia_api/samples/00_video_decode", "/usr/src/jetson_multimedia_api/samples/00_video_decode"],
+     ["usr/src/jetson_multimedia_api/samples/01_video_encode", "/usr/src/jetson_multimedia_api/samples/01_video_encode"],
+     ["usr/src/jetson_multimedia_api/samples/02_video_dec_cuda", "/usr/src/jetson_multimedia_api/samples/02_video_dec_cuda"],
+     ["usr/src/jetson_multimedia_api/samples/03_video_cuda_enc", "/usr/src/jetson_multimedia_api/samples/03_video_cuda_enc"],
+     ["usr/src/jetson_multimedia_api/samples/04_video_dec_trt", "/usr/src/jetson_multimedia_api/samples/04_video_dec_trt"],
+     ["usr/src/jetson_multimedia_api/samples/05_jpeg_encode", "/usr/src/jetson_multimedia_api/samples/05_jpeg_encode"],
+     ["usr/src/jetson_multimedia_api/samples/06_jpeg_decode", "/usr/src/jetson_multimedia_api/samples/06_jpeg_decode"],
+     ["usr/src/jetson_multimedia_api/samples/07_video_convert", "/usr/src/jetson_multimedia_api/samples/07_video_convert"],
+     ["usr/src/jetson_multimedia_api/samples/08_video_dec_drm", "/usr/src/jetson_multimedia_api/samples/08_video_dec_drm"],
+     ["usr/src/jetson_multimedia_api/samples/09_argus_camera_jpeg", "/usr/src/jetson_multimedia_api/samples/09_argus_camera_jpeg"],
+     ["usr/src/jetson_multimedia_api/samples/10_argus_camera_recording", "/usr/src/jetson_multimedia_api/samples/10_argus_camera_recording"],
+     ["usr/src/jetson_multimedia_api/samples/11_video_osd", "/usr/src/jetson_multimedia_api/samples/11_video_osd"],
+     ["usr/src/jetson_multimedia_api/samples/12_v4l2_camera_cuda", "/usr/src/jetson_multimedia_api/samples/12_v4l2_camera_cuda"],
+     ["usr/src/jetson_multimedia_api/samples/13_argus_multi_camera", "/usr/src/jetson_multimedia_api/samples/13_argus_multi_camera"],
+     ["usr/src/jetson_multimedia_api/samples/14_multivideo_decode", "/usr/src/jetson_multimedia_api/samples/14_multivideo_decode"],
+     ["usr/src/jetson_multimedia_api/samples/15_multivideo_encode", "/usr/src/jetson_multimedia_api/samples/15_multivideo_encode"],
+     ["usr/src/jetson_multimedia_api/samples/16_multivideo_transcode", "/usr/src/jetson_multimedia_api/samples/16_multivideo_transcode"],
+     ["usr/src/jetson_multimedia_api/samples/17_frontend", "/usr/src/jetson_multimedia_api/samples/17_frontend"],
+     ["usr/src/jetson_multimedia_api/samples/18_v4l2_camera_cuda_rgb", "/usr/src/jetson_multimedia_api/samples/18_v4l2_camera_cuda_rgb"],
+     ["usr/src/jetson_multimedia_api/samples/backend", "/usr/src/jetson_multimedia_api/samples/backend"],
+     ["usr/src/jetson_multimedia_api/samples/common", "/usr/src/jetson_multimedia_api/samples/common"],
+     ["usr/src/jetson_multimedia_api/samples/unittest_samples", "/usr/src/jetson_multimedia_api/samples/unittest_samples"]
+    ],
+    "modern": [
+     ["usr/src/jetson_multimedia_api/LEGAL", "/usr/src/jetson_multimedia_api/LEGAL"],
+     ["usr/src/jetson_multimedia_api/LICENSE.libnvjpeg", "/usr/src/jetson_multimedia_api/LICENSE.libnvjpeg"],
+     ["usr/src/jetson_multimedia_api/LICENSE.nvprop", "/usr/src/jetson_multimedia_api/LICENSE.nvprop"],
+     ["usr/src/jetson_multimedia_api/Makefile", "/usr/src/jetson_multimedia_api/Makefile"],
+     ["usr/src/jetson_multimedia_api/README", "/usr/src/jetson_multimedia_api/README"],
+     ["usr/src/jetson_multimedia_api/Tegra_Software_License_Agreement-Tegra-Linux.txt", "/usr/src/jetson_multimedia_api/Tegra_Software_License_Agreement-Tegra-Linux.txt"],
+     ["usr/src/jetson_multimedia_api/argus", "/usr/src/jetson_multimedia_api/argus"],
+     ["usr/src/jetson_multimedia_api/data", "/usr/src/jetson_multimedia_api/data"],
+     ["usr/src/jetson_multimedia_api/include", "/usr/src/jetson_multimedia_api/include"],
+     ["usr/src/jetson_multimedia_api/tools", "/usr/src/jetson_multimedia_api/tools"],
+     ["usr/src/jetson_multimedia_api/samples/00_video_decode", "/usr/src/jetson_multimedia_api/samples/00_video_decode"],
+     ["usr/src/jetson_multimedia_api/samples/01_video_encode", "/usr/src/jetson_multimedia_api/samples/01_video_encode"],
+     ["usr/src/jetson_multimedia_api/samples/02_video_dec_cuda", "/usr/src/jetson_multimedia_api/samples/02_video_dec_cuda"],
+     ["usr/src/jetson_multimedia_api/samples/03_video_cuda_enc", "/usr/src/jetson_multimedia_api/samples/03_video_cuda_enc"],
+     ["usr/src/jetson_multimedia_api/samples/04_video_dec_trt", "/usr/src/jetson_multimedia_api/samples/04_video_dec_trt"],
+     ["usr/src/jetson_multimedia_api/samples/05_jpeg_encode", "/usr/src/jetson_multimedia_api/samples/05_jpeg_encode"],
+     ["usr/src/jetson_multimedia_api/samples/06_jpeg_decode", "/usr/src/jetson_multimedia_api/samples/06_jpeg_decode"],
+     ["usr/src/jetson_multimedia_api/samples/07_video_convert", "/usr/src/jetson_multimedia_api/samples/07_video_convert"],
+     ["usr/src/jetson_multimedia_api/samples/08_video_dec_drm", "/usr/src/jetson_multimedia_api/samples/08_video_dec_drm"],
+     ["usr/src/jetson_multimedia_api/samples/09_argus_camera_jpeg", "/usr/src/jetson_multimedia_api/samples/09_argus_camera_jpeg"],
+     ["usr/src/jetson_multimedia_api/samples/10_argus_camera_recording", "/usr/src/jetson_multimedia_api/samples/10_argus_camera_recording"],
+     ["usr/src/jetson_multimedia_api/samples/11_video_osd", "/usr/src/jetson_multimedia_api/samples/11_video_osd"],
+     ["usr/src/jetson_multimedia_api/samples/12_v4l2_camera_cuda", "/usr/src/jetson_multimedia_api/samples/12_v4l2_camera_cuda"],
+     ["usr/src/jetson_multimedia_api/samples/13_argus_multi_camera", "/usr/src/jetson_multimedia_api/samples/13_argus_multi_camera"],
+     ["usr/src/jetson_multimedia_api/samples/14_multivideo_decode", "/usr/src/jetson_multimedia_api/samples/14_multivideo_decode"],
+     ["usr/src/jetson_multimedia_api/samples/15_multivideo_encode", "/usr/src/jetson_multimedia_api/samples/15_multivideo_encode"],
+     ["usr/src/jetson_multimedia_api/samples/16_multivideo_transcode", "/usr/src/jetson_multimedia_api/samples/16_multivideo_transcode"],
+     ["usr/src/jetson_multimedia_api/samples/17_frontend", "/usr/src/jetson_multimedia_api/samples/17_frontend"],
+     ["usr/src/jetson_multimedia_api/samples/18_v4l2_camera_cuda_rgb", "/usr/src/jetson_multimedia_api/samples/18_v4l2_camera_cuda_rgb"],
+     ["usr/src/jetson_multimedia_api/samples/backend", "/usr/src/jetson_multimedia_api/samples/backend"],
+     ["usr/src/jetson_multimedia_api/samples/common", "/usr/src/jetson_multimedia_api/samples/common"],
+     ["usr/src/jetson_multimedia_api/samples/unittest_samples", "/usr/src/jetson_multimedia_api/samples/unittest_samples"]
+    ]
+   }
+  },
+  {
+   "name": "nvidia-l4t-multimedia 32.7.6-20241104234540",
+   "version": "32.7.6-20241104234540",
+   "licence": "jetson-linux-r32.7.6",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/t210/pool/main/n/nvidia-l4t-multimedia/nvidia-l4t-multimedia_32.7.6-20241104234540_arm64.deb",
+   "size": 7075568,
+   "sha256": "e85b22ac1988e7e8926258efd7a54b16fa4fcdbb15810b73dc817570524f0d7b",
+   "place": {
+    "full": [
+     ["usr/lib/aarch64-linux-gnu/tegra/libnvosd.so", "/opt/nano-reborn/sdk-kit/samples-r32/lib/libnvosd.so"]
+    ],
+    "modern": [
+     ["usr/lib/aarch64-linux-gnu/tegra/libnvosd.so", "/opt/nano-reborn/sdk-kit/samples-r32/lib/libnvosd.so"]
+    ]
+   }
+  },
+  {
+   "name": "nvJitLink 12.9.86",
+   "version": "12.9.86",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/libnvjitlink/linux-aarch64/libnvjitlink-linux-aarch64-12.9.86-archive.tar.xz",
+   "size": 54783780,
+   "sha256": "a24842165d98660d4ba9fd753395f7c9834445552110fabce4baa4c211fd2c52",
+   "place": {
+    "modern": [
+     ["libnvjitlink-linux-aarch64-12.9.86-archive/lib/libnvJitLink.so.12.9.86", "/usr/local/lib/python3.12/dist-packages/nvidia/nvjitlink/lib/libnvJitLink.so.12"],
+     ["libnvjitlink-linux-aarch64-12.9.86-archive/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"]
+    ]
+   }
+  },
+  {
+   "name": "NVRTC 11.8.89",
+   "version": "11.8.89",
+   "licence": "cuda",
+   "editions": ["full"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvrtc/linux-aarch64/cuda_nvrtc-linux-aarch64-11.8.89-archive.tar.xz",
+   "size": 27383920,
+   "sha256": "89f3f8067b1a5812b0c46a24b4a82864516bf7026c951f8ccfe91c2b7c430596",
+   "place": {
+    "full": [
+     ["cuda_nvrtc-linux-aarch64-11.8.89-archive/include", "/usr/local/cuda-11.8/targets/aarch64-linux/include"]
+    ]
+   }
+  },
+  {
+   "name": "NVRTC 12.9.86",
+   "version": "12.9.86",
+   "licence": "cuda",
+   "editions": ["modern"],
+   "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvrtc/linux-aarch64/cuda_nvrtc-linux-aarch64-12.9.86-archive.tar.xz",
+   "size": 57633224,
+   "sha256": "785b0952c0f77dd0feb9a674f3fcca3fcf05541bbe27f70a5926da9f85339152",
+   "place": {
+    "modern": [
+     ["cuda_nvrtc-linux-aarch64-12.9.86-archive/include", "/usr/local/cuda-12.9/targets/aarch64-linux/include"]
+    ]
+   }
+  },
+  {
+   "name": "vpi1-demos 1.2.3",
+   "version": "1.2.3",
+   "licence": "vpi",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/v/vpi1-demos/vpi1-demos_1.2.3_arm64.deb",
+   "size": 32260948,
+   "sha256": "fb300038dbc6a9d1cd748b1a5dc00cbc42dc07c9a4792f200999a6fe495057ba",
+   "place": {
+    "full": [
+     ["opt/nvidia/vpi1/share/demos", "/opt/nano-reborn/sdk-kit/vpi1-r32/share/demos"]
+    ],
+    "modern": [
+     ["opt/nvidia/vpi1/share/demos", "/opt/nano-reborn/sdk-kit/vpi1-r32/share/demos"]
+    ]
+   }
+  },
+  {
+   "name": "vpi1-dev 1.2.3",
+   "version": "1.2.3",
+   "licence": "vpi",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/v/vpi1-dev/vpi1-dev_1.2.3_arm64.deb",
+   "size": 56834,
+   "sha256": "0afeddb485916fc401de8b600cf9a44b24ec197060e1f07e4384bc498181316d"
+  },
+  {
+   "name": "vpi1-samples 1.2.3",
+   "version": "1.2.3",
+   "licence": "vpi",
+   "editions": ["full", "modern"],
+   "url": "https://repo.download.nvidia.com/jetson/common/pool/main/v/vpi1-samples/vpi1-samples_1.2.3_arm64.deb",
+   "size": 15147164,
+   "sha256": "c20cc30801106fe7a7fe43c3ad3c80448ecc09c98be4737d0993d91f9cafa078"
+  }
+ ],
+ "links": {
+  "full": {
+   "/usr/include/NVX": "/opt/nano-reborn/sdk-kit/visionworks-r32/include/NVX",
+   "/usr/include/VX": "/opt/nano-reborn/sdk-kit/visionworks-r32/include/VX",
+   "/usr/lib/aarch64-linux-gnu/libnvinfer.so": "/opt/nano-reborn/sdk/full/lib/libnvinfer.so.8",
+   "/usr/lib/aarch64-linux-gnu/libnvinfer_plugin.so": "/opt/nano-reborn/sdk/full/lib/libnvinfer_plugin.so.8",
+   "/usr/lib/aarch64-linux-gnu/libnvonnxparser.so": "/opt/nano-reborn/sdk/full/lib/libnvonnxparser.so.8",
+   "/usr/lib/aarch64-linux-gnu/libnvparsers.so": "/opt/nano-reborn/sdk/full/lib/libnvparsers.so.8",
+   "/usr/local/bin/cuobjdump": "/usr/local/cuda/bin/cuobjdump",
+   "/usr/local/bin/nvdisasm": "/usr/local/cuda/bin/nvdisasm",
+   "/usr/local/bin/nvprune": "/usr/local/cuda/bin/nvprune",
+   "/usr/local/bin/trtexec": "/usr/src/tensorrt/bin/trtexec",
+   "/usr/local/cuda-11.8/include": "targets/aarch64-linux/include",
+   "/usr/local/cuda-11.8/lib64": "targets/aarch64-linux/lib",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnvrtc.so": "/opt/nano-reborn/sdk/full/lib/libnvrtc.so",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppc.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppc.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppial.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppial.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppicc.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppicc.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppidei.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppidei.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppif.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppif.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppig.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppig.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppim.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppim.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppist.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppist.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppisu.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppisu.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnppitc.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnppitc.so.11",
+   "/usr/local/cuda-11.8/targets/aarch64-linux/lib/libnpps.so": "/opt/nvidia/full/npp-11.4.0.287/lib/libnpps.so.11",
+   "/usr/share/visionworks": "/opt/nano-reborn/sdk-kit/visionworks-r32/share/visionworks",
+   "/usr/share/vpi2/cmake": "/opt/nvidia/vpi2/lib/aarch64-linux-gnu/cmake/vpi"
+  },
+  "modern": {
+   "/usr/include/NVX": "/opt/nano-reborn/sdk-kit/visionworks-r32/include/NVX",
+   "/usr/include/VX": "/opt/nano-reborn/sdk-kit/visionworks-r32/include/VX",
+   "/usr/local/bin/cuobjdump": "/usr/local/cuda/bin/cuobjdump",
+   "/usr/local/bin/nvdisasm": "/usr/local/cuda/bin/nvdisasm",
+   "/usr/local/bin/nvprune": "/usr/local/cuda/bin/nvprune",
+   "/usr/local/cuda-12.9/include": "targets/aarch64-linux/include",
+   "/usr/local/cuda-12.9/lib64": "targets/aarch64-linux/lib",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnvJitLink.so": "/opt/nano-reborn/sdk/modern/lib/libnvJitLink.so",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnvrtc.so": "/opt/nano-reborn/sdk/modern/lib/libnvrtc.so",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppc.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppc.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppial.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppial.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppicc.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppicc.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppidei.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppidei.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppif.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppif.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppig.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppig.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppim.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppim.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppist.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppist.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppisu.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppisu.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnppitc.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnppitc.so.12",
+   "/usr/local/cuda-12.9/targets/aarch64-linux/lib/libnpps.so": "/opt/nvidia/modern/npp-12.3.1.54/lib/libnpps.so.12",
+   "/usr/share/visionworks": "/opt/nano-reborn/sdk-kit/visionworks-r32/share/visionworks",
+   "/usr/share/vpi2/cmake": "/opt/nvidia/vpi2/lib/aarch64-linux-gnu/cmake/vpi"
+  }
+ }
+}

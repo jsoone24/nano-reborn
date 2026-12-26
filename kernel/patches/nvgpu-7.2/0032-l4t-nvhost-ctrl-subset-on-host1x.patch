@@ -1,0 +1,573 @@
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -157,7 +157,8 @@ else
+ ccflags-y += -DCONFIG_NVGPU_T210_DVFS_PROVIDER -DCONFIG_NVGPU_T210_EMC_FLOOR
+ nvgpu-$(CONFIG_TEGRA_GK20A) += os/linux/t210/dvfs_t210_gpu.o \
+ 	os/linux/t210/platform_t210.o
+-nvgpu-$(CONFIG_TEGRA_GK20A_NVHOST) += os/linux/t210/nvhost_host1x.o
++nvgpu-$(CONFIG_TEGRA_GK20A_NVHOST) += os/linux/t210/nvhost_host1x.o \
++	os/linux/t210/nvhost_ctrl.o
+ endif
+ 
+ nvgpu-$(CONFIG_SYNC) += \
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -41,6 +41,7 @@
+ #include <nvgpu/hal_init.h>
+ #include <nvgpu/dma.h>
+ #include <nvgpu/kmem.h>
++#include <nvgpu/nvhost.h>
+ #include <nvgpu/nvgpu_common.h>
+ #include <nvgpu/soc.h>
+ #include <nvgpu/enabled.h>
+@@ -1489,6 +1490,13 @@ static int gk20a_probe(struct platform_device *dev)
+ 	return 0;
+ 
+ return_err:
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/*
++	 * Platform probe may already hold host1x and have registered
++	 * nvhost-ctrl; release both so a later probe can succeed.
++	 */
++	nvgpu_free_nvhost_dev(gk20a);
++#endif
+ 	nvgpu_free_enabled_flags(gk20a);
+ 
+ 	/*
+--- a/drivers/gpu/nvgpu/os/linux/nvhost.c
++++ b/drivers/gpu/nvgpu/os/linux/nvhost.c
+@@ -24,6 +24,9 @@
+ #include <nvgpu/enabled.h>
+ 
+ #include "nvhost_priv.h"
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++#include "t210/nvhost_t210.h"
++#endif
+ 
+ #include "os_linux.h"
+ #include "module.h"
+@@ -67,21 +70,44 @@ int nvgpu_get_nvhost_dev(struct gk20a *g)
+ 	}
+ 
+ 	g->nvhost_dev = nvgpu_kzalloc(g, sizeof(struct nvgpu_nvhost_dev));
+-	if (!g->nvhost_dev)
++	if (!g->nvhost_dev) {
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		put_device(&host1x_pdev->dev);
++#endif
+ 		return -ENOMEM;
++	}
+ 
+ 	g->nvhost_dev->host1x_pdev = host1x_pdev;
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/* Register the R32 syncpoint control node /dev/nvhost-ctrl (nvhost_ioctl.h). */
++	{
++		int err = nvhost_t210_ctrl_register(host1x_pdev);
++
++		if (err) {
++			nvgpu_err(g, "nvhost-ctrl registration failed %d", err);
++			nvgpu_kfree(g, g->nvhost_dev);
++			g->nvhost_dev = NULL;
++			put_device(&host1x_pdev->dev);
++			return err;
++		}
++	}
++#endif
++
+ 	return 0;
+ }
+ 
+ void nvgpu_free_nvhost_dev(struct gk20a *g)
+ {
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
+-	if (g->nvhost_dev)
++	if (g->nvhost_dev) {
++		/* Drains ctrl ioctls before host1x may be released. */
++		nvhost_t210_ctrl_unregister();
+ 		put_device(&g->nvhost_dev->host1x_pdev->dev);
++	}
+ #endif
+ 	nvgpu_kfree(g, g->nvhost_dev);
++	g->nvhost_dev = NULL;
+ }
+ 
+ int nvgpu_nvhost_module_busy_ext(
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/t210/nvhost_ctrl.c
+@@ -0,0 +1,385 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T R32 /dev/nvhost-ctrl subset on upstream host1x for Tegra210.
++ *
++ * Implements GET_VERSION, POLL_FD_CREATE, SYNCPT_WAITEX,
++ * GET_CHARACTERISTICS and SYNCPT_WAITMEX of R32 nvhost_ioctl.h, with
++ * the L4T host1x.c argument handling and results:
++ * - waits: id 0 or an unknown id is -EINVAL; already expired returns 0 with
++ *   the cached value; timeout 0 is -EAGAIN; NVHOST_NO_TIMEOUT waits forever;
++ *   otherwise the timeout is milliseconds and expiry is -EAGAIN; a signal
++ *   ends the wait (interruptible, as L4T ioctl waits); host1x is kept
++ *   runtime-active while waiting.
++ * - WAITMEX reports a CLOCK_MONOTONIC completion time (clock_id 1). L4T used
++ *   the interrupt release time when available; here it is taken when the
++ *   waiter observes completion.
++ * SYNCPT_READ, SYNCPT_READ_MAX and SYNCPT_WAIT are the same read-only paths.
++ * Only syncpoints allocated through the nvhost API (nvgpu) are known; L4T
++ * also accepted any hardware syncpoint. Every other ioctl, including
++ * SYNCPT_INCR, MODULE_MUTEX, REGRDWR, fences and POLL_FD_TRIGGER_EVENT, is
++ * refused with -ENOTTY and a rate-limited warning.
++ *
++ * The node is a misc device with the default 0600 mode; like L4T, the
++ * rootfs udev rules set group and mode. Unregistering stops new opens,
++ * fails new ioctls with -ENODEV, wakes waiters and drains every in-flight
++ * ioctl before the host1x device may be released.
++ */
++#include <linux/anon_inodes.h>
++#include <linux/dma-fence.h>
++#include <linux/err.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/host1x.h>
++#include <linux/jiffies.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/poll.h>
++#include <linux/sched.h>
++#include <linux/timekeeping.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++#include <uapi/linux/nvhost_ioctl.h>
++
++#include "nvhost_t210.h"
++
++#define NVHOST_T210_CLOCK_MONOTONIC 1
++
++/*
++ * Tegra210 values as the R32.7.6 host1x driver fills them: the counts of
++ * host1x04_info (t210/t210.c; NV_HOST1X_NB_MLOCKS 16 and
++ * NV_HOST1X_SYNCPT_NB_PTS 192 in t124/hardware_t124.h), the flags of
++ * nvhost_update_characteristics() (host1x/host1x.c). bus_client.c sets
++ * MAP_CHANNEL_ON_SUBMIT when a RESOURCE_PER_CHANNEL_INSTANCE engine (the
++ * TSECs in t210.c) probes, which gives the second flag.
++ */
++static const struct nvhost_characteristics nvhost_t210_char = {
++	.flags = NVHOST_CHARACTERISTICS_GFILTER |
++		 NVHOST_CHARACTERISTICS_RESOURCE_PER_CHANNEL_INSTANCE |
++		 NVHOST_CHARACTERISTICS_SUPPORT_PREFENCES,
++	.num_mlocks = 16,
++	.num_syncpts = 192,
++	.syncpts_base = 0,
++	.syncpts_limit = 192,
++	.num_hw_pts = 192,
++};
++
++static DEFINE_MUTEX(nvhost_ctrl_lock);
++static struct platform_device *nvhost_ctrl_host1x;
++static bool nvhost_ctrl_dying;
++static unsigned int nvhost_ctrl_inflight;
++static DECLARE_WAIT_QUEUE_HEAD(nvhost_ctrl_drain_wq);
++static DECLARE_WAIT_QUEUE_HEAD(nvhost_ctrl_wait_wq);
++
++static struct platform_device *nvhost_ctrl_enter(void)
++{
++	struct platform_device *pdev = NULL;
++
++	mutex_lock(&nvhost_ctrl_lock);
++	if (nvhost_ctrl_host1x && !nvhost_ctrl_dying) {
++		pdev = nvhost_ctrl_host1x;
++		nvhost_ctrl_inflight++;
++	}
++	mutex_unlock(&nvhost_ctrl_lock);
++	return pdev;
++}
++
++static void nvhost_ctrl_exit(void)
++{
++	mutex_lock(&nvhost_ctrl_lock);
++	WRITE_ONCE(nvhost_ctrl_inflight, nvhost_ctrl_inflight - 1);
++	if (!nvhost_ctrl_inflight)
++		wake_up_all(&nvhost_ctrl_drain_wq);
++	mutex_unlock(&nvhost_ctrl_lock);
++}
++
++struct nvhost_ctrl_waiter {
++	struct dma_fence_cb cb;
++	bool done;
++};
++
++static void nvhost_ctrl_wait_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
++{
++	struct nvhost_ctrl_waiter *w = container_of(cb, struct nvhost_ctrl_waiter, cb);
++
++	WRITE_ONCE(w->done, true);
++	wake_up_all(&nvhost_ctrl_wait_wq);
++}
++
++/* L4T nvhost_syncpt_wait_timeout() for one referenced syncpoint. */
++static int nvhost_ctrl_wait_sp(struct platform_device *host1x_pdev,
++			       struct host1x_syncpt *sp, bool client_managed,
++			       u32 thresh, s32 timeout_ms, u32 *value)
++{
++	struct nvhost_ctrl_waiter w = { .done = false };
++	struct dma_fence *fence;
++	long timeout, remain;
++	int err;
++
++	*value = 0;
++	if (nvhost_t210_syncpt_expired(sp, client_managed, thresh)) {
++		*value = host1x_syncpt_read_min(sp);
++		return 0;
++	}
++
++	err = pm_runtime_resume_and_get(&host1x_pdev->dev);
++	if (err)
++		return err;
++
++	/* Read the hardware value (updates the cached minimum). */
++	*value = host1x_syncpt_read(sp);
++	if (nvhost_t210_syncpt_expired(sp, client_managed, thresh))
++		goto idle;
++	if (!timeout_ms) {
++		err = -EAGAIN;
++		goto idle;
++	}
++	timeout = timeout_ms == NVHOST_NO_TIMEOUT ? MAX_SCHEDULE_TIMEOUT :
++		  (long)msecs_to_jiffies((u32)timeout_ms);
++
++	fence = host1x_fence_create(sp, thresh, false);
++	if (IS_ERR(fence)) {
++		err = PTR_ERR(fence);
++		goto idle;
++	}
++	err = dma_fence_add_callback(fence, &w.cb, nvhost_ctrl_wait_cb);
++	if (err == -ENOENT) {
++		WRITE_ONCE(w.done, true);
++		err = 0;
++	} else if (err) {
++		goto put;
++	}
++
++	remain = wait_event_interruptible_timeout(nvhost_ctrl_wait_wq,
++			READ_ONCE(w.done) || READ_ONCE(nvhost_ctrl_dying), timeout);
++	/*
++	 * Under the fence lock: afterwards the callback is neither queued nor
++	 * running, so w may leave the stack.
++	 */
++	dma_fence_remove_callback(fence, &w.cb);
++	if (!dma_fence_is_signaled(fence))
++		host1x_fence_cancel(fence);
++
++	*value = host1x_syncpt_read(sp);
++	if (nvhost_t210_syncpt_expired(sp, client_managed, thresh)) {
++		*value = host1x_syncpt_read_min(sp);
++		err = 0;
++	} else if (remain < 0) {
++		err = remain;
++	} else if (READ_ONCE(nvhost_ctrl_dying)) {
++		err = -ENODEV;
++	} else {
++		err = -EAGAIN;
++	}
++put:
++	dma_fence_put(fence);
++idle:
++	pm_runtime_put(&host1x_pdev->dev);
++	return err;
++}
++
++static int nvhost_ctrl_wait(struct platform_device *host1x_pdev, u32 id,
++			    u32 thresh, s32 timeout_ms, u32 *value,
++			    struct timespec64 *ts)
++{
++	bool client_managed = false;
++	struct host1x_syncpt *sp = nvhost_t210_syncpt_get(id, &client_managed);
++	int err;
++
++	if (!sp)
++		return -EINVAL;
++	err = nvhost_ctrl_wait_sp(host1x_pdev, sp, client_managed, thresh,
++				  timeout_ms, value);
++	if (!err && ts)
++		ktime_get_ts64(ts);
++	host1x_syncpt_put(sp);
++	return err;
++}
++
++static int nvhost_ctrl_read(u32 id, bool max, u32 *value)
++{
++	bool client_managed;
++	struct host1x_syncpt *sp = nvhost_t210_syncpt_get(id, &client_managed);
++
++	if (!sp)
++		return -EINVAL;
++	*value = max ? host1x_syncpt_read_max(sp) : host1x_syncpt_read(sp);
++	host1x_syncpt_put(sp);
++	return 0;
++}
++
++static __poll_t nvhost_ctrl_event_poll(struct file *filp, poll_table *wait)
++{
++	/* POLL_FD_TRIGGER_EVENT is refused, so no event is ever posted. */
++	return 0;
++}
++
++static const struct file_operations nvhost_ctrl_event_fops = {
++	.owner = THIS_MODULE,
++	.poll = nvhost_ctrl_event_poll,
++};
++
++static int nvhost_ctrl_poll_fd_create(struct nvhost_ctrl_poll_fd_create_args *args)
++{
++	struct file *file;
++	int fd;
++
++	fd = get_unused_fd_flags(O_RDWR);
++	if (fd < 0)
++		return fd;
++	file = anon_inode_getfile("nvhost-event-poll-fd", &nvhost_ctrl_event_fops,
++				  NULL, O_RDWR);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		return PTR_ERR(file);
++	}
++	fd_install(fd, file);
++	args->fd = fd;
++	return 0;
++}
++
++static long nvhost_ctrl_dispatch(struct platform_device *host1x_pdev,
++				 unsigned int cmd, void *buf)
++{
++	switch (cmd) {
++	case NVHOST_IOCTL_CTRL_GET_VERSION:
++		((struct nvhost_get_param_args *)buf)->value =
++			NVHOST_SUBMIT_VERSION_MAX_SUPPORTED;
++		return 0;
++	case NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS: {
++		struct nvhost_ctrl_get_characteristics *args = buf;
++
++		if (args->nvhost_characteristics_buf_size > 0) {
++			size_t size = min_t(u64, sizeof(nvhost_t210_char),
++					    args->nvhost_characteristics_buf_size);
++
++			if (copy_to_user(u64_to_user_ptr(args->nvhost_characteristics_buf_addr),
++					 &nvhost_t210_char, size))
++				return -EFAULT;
++		}
++		args->nvhost_characteristics_buf_size = sizeof(nvhost_t210_char);
++		return 0;
++	}
++	case NVHOST_IOCTL_CTRL_POLL_FD_CREATE:
++		return nvhost_ctrl_poll_fd_create(buf);
++	case NVHOST_IOCTL_CTRL_SYNCPT_READ: {
++		struct nvhost_ctrl_syncpt_read_args *args = buf;
++
++		return nvhost_ctrl_read(args->id, false, &args->value);
++	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_READ_MAX: {
++		struct nvhost_ctrl_syncpt_read_args *args = buf;
++
++		return nvhost_ctrl_read(args->id, true, &args->value);
++	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_WAIT:
++	case NVHOST_IOCTL_CTRL_SYNCPT_WAITEX: {
++		struct nvhost_ctrl_syncpt_waitex_args *args = buf;
++
++		return nvhost_ctrl_wait(host1x_pdev, args->id, args->thresh,
++					args->timeout, &args->value, NULL);
++	}
++	case NVHOST_IOCTL_CTRL_SYNCPT_WAITMEX: {
++		struct nvhost_ctrl_syncpt_waitmex_args *args = buf;
++		struct timespec64 ts;
++		int err;
++
++		err = nvhost_ctrl_wait(host1x_pdev, args->id, args->thresh,
++				       args->timeout, &args->value, &ts);
++		if (!err) {
++			args->tv_sec = ts.tv_sec;
++			args->tv_nsec = ts.tv_nsec;
++			args->clock_id = NVHOST_T210_CLOCK_MONOTONIC;
++		}
++		return err;
++	}
++	default:
++		pr_warn_ratelimited("nvhost-ctrl: unsupported ioctl 0x%x\n", cmd);
++		return -ENOTTY;
++	}
++}
++
++static long nvhost_ctrl_ioctl(struct file *filp, unsigned int cmd,
++			      unsigned long arg)
++{
++	u8 buf[NVHOST_IOCTL_CTRL_MAX_ARG_SIZE] __aligned(sizeof(u64)) = {};
++	struct platform_device *host1x_pdev;
++	long err;
++
++	if (_IOC_TYPE(cmd) != NVHOST_IOCTL_MAGIC || _IOC_NR(cmd) == 0 ||
++	    _IOC_NR(cmd) > NVHOST_IOCTL_CTRL_LAST ||
++	    _IOC_SIZE(cmd) > NVHOST_IOCTL_CTRL_MAX_ARG_SIZE)
++		return -ENOTTY;
++	if ((_IOC_DIR(cmd) & _IOC_WRITE) &&
++	    copy_from_user(buf, (void __user *)arg, _IOC_SIZE(cmd)))
++		return -EFAULT;
++
++	host1x_pdev = nvhost_ctrl_enter();
++	if (!host1x_pdev)
++		return -ENODEV;
++	err = nvhost_ctrl_dispatch(host1x_pdev, cmd, buf);
++	nvhost_ctrl_exit();
++
++	if (!err && (_IOC_DIR(cmd) & _IOC_READ) &&
++	    copy_to_user((void __user *)arg, buf, _IOC_SIZE(cmd)))
++		err = -EFAULT;
++	return err;
++}
++
++static const struct file_operations nvhost_ctrl_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = nvhost_ctrl_ioctl,
++	.compat_ioctl = nvhost_ctrl_ioctl,
++};
++
++static struct miscdevice nvhost_ctrl_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "nvhost-ctrl",
++	.fops = &nvhost_ctrl_fops,
++};
++
++int nvhost_t210_ctrl_register(struct platform_device *host1x_pdev)
++{
++	int err;
++
++	mutex_lock(&nvhost_ctrl_lock);
++	if (nvhost_ctrl_host1x) {
++		mutex_unlock(&nvhost_ctrl_lock);
++		return -EBUSY;
++	}
++	nvhost_ctrl_host1x = host1x_pdev;
++	nvhost_ctrl_dying = false;
++	mutex_unlock(&nvhost_ctrl_lock);
++
++	err = misc_register(&nvhost_ctrl_misc);
++	if (err) {
++		mutex_lock(&nvhost_ctrl_lock);
++		nvhost_ctrl_host1x = NULL;
++		mutex_unlock(&nvhost_ctrl_lock);
++	}
++	return err;
++}
++
++void nvhost_t210_ctrl_unregister(void)
++{
++	mutex_lock(&nvhost_ctrl_lock);
++	if (!nvhost_ctrl_host1x) {
++		mutex_unlock(&nvhost_ctrl_lock);
++		return;
++	}
++	mutex_unlock(&nvhost_ctrl_lock);
++
++	misc_deregister(&nvhost_ctrl_misc);
++
++	mutex_lock(&nvhost_ctrl_lock);
++	WRITE_ONCE(nvhost_ctrl_dying, true);
++	mutex_unlock(&nvhost_ctrl_lock);
++	wake_up_all(&nvhost_ctrl_wait_wq);
++	wait_event(nvhost_ctrl_drain_wq, !READ_ONCE(nvhost_ctrl_inflight));
++
++	mutex_lock(&nvhost_ctrl_lock);
++	nvhost_ctrl_host1x = NULL;
++	mutex_unlock(&nvhost_ctrl_lock);
++}
+--- a/drivers/gpu/nvgpu/os/linux/t210/nvhost_host1x.c
++++ b/drivers/gpu/nvgpu/os/linux/t210/nvhost_host1x.c
+@@ -27,6 +27,8 @@
+ #include <linux/nvhost.h>
+ #include <uapi/linux/nvhost_ioctl.h>
+ 
++#include "nvhost_t210.h"
++
+ /* Tegra210 host1x syncpoints (NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS). */
+ #define NVHOST_T210_SYNCPTS 192
+ 
+@@ -169,21 +171,47 @@ void nvhost_syncpt_set_min_eq_max_ext(struct platform_device *pdev, u32 id)
+ 		host1x_syncpt_set_min_eq_max(sp);
+ }
+ 
++/* Referenced nvgpu-allocated syncpoint, for nvhost-ctrl waits. */
++struct host1x_syncpt *nvhost_t210_syncpt_get(u32 id, bool *client_managed)
++{
++	struct host1x_syncpt *sp = NULL;
++
++	if (!id || id >= NVHOST_T210_SYNCPTS)
++		return NULL;
++	mutex_lock(&nvhost_t210_lock);
++	if (nvhost_t210_pts[id].sp) {
++		sp = host1x_syncpt_get(nvhost_t210_pts[id].sp);
++		*client_managed = nvhost_t210_pts[id].client_managed;
++	}
++	mutex_unlock(&nvhost_t210_lock);
++	return sp;
++}
++
+ /* L4T nvhost_syncpt_is_expired() on cached values (see its case table). */
+-int nvhost_syncpt_is_expired_ext(struct platform_device *pdev, u32 id, u32 thresh)
++bool nvhost_t210_syncpt_expired(struct host1x_syncpt *sp, bool client_managed,
++				u32 thresh)
+ {
+-	struct host1x_syncpt *sp = nvhost_t210_sp(id);
+-	u32 current_val, future_val;
++	u32 current_val = host1x_syncpt_read_min(sp), future_val;
+ 
+-	if (!sp)
+-		return 0;
+-	current_val = host1x_syncpt_read_min(sp);
+-	if (nvhost_t210_pts[id].client_managed)
++	if (client_managed)
+ 		return (s32)(current_val - thresh) >= 0;
+ 	future_val = host1x_syncpt_read_max(sp);
+ 	return future_val - thresh >= current_val - thresh;
+ }
+ 
++int nvhost_syncpt_is_expired_ext(struct platform_device *pdev, u32 id, u32 thresh)
++{
++	bool client_managed = false;
++	struct host1x_syncpt *sp = nvhost_t210_syncpt_get(id, &client_managed);
++	int expired;
++
++	if (!sp)
++		return 0;
++	expired = nvhost_t210_syncpt_expired(sp, client_managed, thresh);
++	host1x_syncpt_put(sp);
++	return expired;
++}
++
+ int nvhost_syncpt_wait_timeout_ext(struct platform_device *pdev, u32 id, u32 thresh,
+ 				   u32 timeout, u32 *value, struct timespec *ts)
+ {
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/t210/nvhost_t210.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Tegra210 nvhost compatibility on upstream host1x (nvhost_host1x.c) and the
++ * L4T /dev/nvhost-ctrl node (nvhost_ctrl.c).
++ */
++#ifndef NVGPU_OS_LINUX_T210_NVHOST_T210_H
++#define NVGPU_OS_LINUX_T210_NVHOST_T210_H
++
++#include <linux/types.h>
++
++struct host1x_syncpt;
++struct platform_device;
++
++struct host1x_syncpt *nvhost_t210_syncpt_get(u32 id, bool *client_managed);
++bool nvhost_t210_syncpt_expired(struct host1x_syncpt *sp, bool client_managed,
++				u32 thresh);
++
++int nvhost_t210_ctrl_register(struct platform_device *host1x_pdev);
++void nvhost_t210_ctrl_unregister(void);
++
++#endif

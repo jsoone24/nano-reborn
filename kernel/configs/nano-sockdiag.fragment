@@ -1,0 +1,4 @@
+# Socket diagnostics as in Ubuntu kernels: ss -xp needs UNIX_DIAG to resolve unix socket peers.
+CONFIG_UNIX_DIAG=m
+CONFIG_PACKET_DIAG=m
+CONFIG_NETLINK_DIAG=m

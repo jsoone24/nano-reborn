@@ -1,0 +1,362 @@
+drivers/gpu/host1x, drm/tegra: vic: owed-completion signature for the VIC fast timeout check (tegra_drm.vic_fast_owed), visible hand-backs, outcome counters
+
+BSP 0176.
+
+0174's fast check (cdma_hw.c cdma_timeout_fast_check()) recognises only an
+engine-class CBSTAT with a non-empty FIFO, so a job whose words were all
+fetched goes back to the full timeout, and the hand-back line is only dev_dbg.
+
+1. host1x_fast_signature() (cdma.h, pure): ENGINE (0174's rule) or OWED:
+   every word of the armed job fetched (DMAGET outside its push-buffer
+   slots, recorded at arming) and its completion still owed.
+2. tegra_drm.vic_fast_owed (0644, 0..2, default 0): with OWED at the fast
+   check (or in 0174's confirm), a new OWED phase re-checks after
+   HOST1X_TIMEOUT_OWED_CONFIRM_MS (200 ms); the watched syncpoint (same one,
+   same value) must not move. 1: log only and keep the full timeout.
+   2: recover through the unchanged 0171 path. Only for jobs that get a
+   fast timeout (vic_fast_timeout_ms, one channel; DRM v2 jobs only with
+   vic_fast_timeout_drm).
+3. The 0174 hand-back line is dev_info_ratelimited with FIFOSTAT, DMAGET,
+   the job's slots and the signature.
+4. host1x.timeout_fast_stats (0444): armed, engine_seen, engine_recovered,
+   owed_seen, owed_recovered, owed_observed, handback_none, handback_moved,
+   completed.
+
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -96,6 +96,7 @@ int tegra_drm_submit(struct tegra_drm_context *context,
+ /* BSP 0174: tegra_drm.vic_fast_timeout_ms for a VIC job (vic.c); 0: none */
+ struct vic;
+ unsigned int tegra_vic_fast_timeout(const struct vic *vic, unsigned int timeout, bool drm);
++u8 tegra_vic_fast_owed(unsigned int fast_ms);	/* BSP 0176 */
+ 
+ static inline int
+ tegra_drm_get_streamid_offset_thi(struct tegra_drm_client *client, u32 *offset)
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -1349,6 +1349,7 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		 * reset below.
+ 		 */
+ 		job->fast_timeout_ms = tegra_vic_fast_timeout(dev->power_data, job->timeout, false);
++		job->fast_owed = tegra_vic_fast_owed(job->fast_timeout_ms);	/* BSP 0176 */
+ 	}
+ 	/* R32 resets the engine during timeout recovery (ISP). */
+ 	if (dev->engine_reset || dev->engine_reset_ex) {
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -192,6 +192,35 @@ module_param(vic_fast_timeout_drm, bool, 0644);
+ MODULE_PARM_DESC(vic_fast_timeout_drm,
+ 		 "Also give DRM UAPI v2 VIC jobs the vic_fast_timeout_ms check (default N, BSP 0174)");
+ 
++/*
++ * BSP 0176: tegra_drm.vic_fast_owed (0644, default 0): the owed-completion
++ * signature at the vic_fast_timeout_ms check (host1x cdma.h
++ * host1x_fast_signature()). A stall with an empty FIFO does not match 0174's
++ * rule and recovers on the 10 s path. 0: off (0174 only), 1: log only, 2:
++ * recover. Only for jobs that get a fast timeout (vic_fast_timeout_ms, one
++ * channel; DRM v2 jobs only with vic_fast_timeout_drm).
++ */
++static unsigned int vic_fast_owed;
++
++static int vic_fast_owed_set(const char *val, const struct kernel_param *kp)
++{
++	return param_set_uint_minmax(val, kp, 0, 2);
++}
++
++static const struct kernel_param_ops vic_fast_owed_ops = {
++	.set = vic_fast_owed_set,
++	.get = param_get_uint,
++};
++module_param_cb(vic_fast_owed, &vic_fast_owed_ops, &vic_fast_owed, 0644);
++MODULE_PARM_DESC(vic_fast_owed,
++		 "VIC fast timeout check: also the owed-completion signature, 0 off (default), 1 log only, 2 recover (BSP 0176)");
++
++/* BSP 0176: host1x_job.fast_owed for a job that got @fast_ms from tegra_vic_fast_timeout() */
++u8 tegra_vic_fast_owed(unsigned int fast_ms)
++{
++	return fast_ms ? READ_ONCE(vic_fast_owed) : 0;
++}
++
+ /*
+  * BSP 0174: host1x_job.fast_timeout_ms of a job of @vic (an nvhost-vic job,
+  * or a DRM UAPI v2 job with @drm) with @timeout ms; 0: none.
+@@ -924,6 +953,7 @@ static void vic_job_timeout_hooks(struct tegra_drm_client *client, struct host1x
+ 	job->timeout_lend = true;
+ 	/* BSP 0174: with the engine reset above, only with vic_fast_timeout_drm */
+ 	job->fast_timeout_ms = tegra_vic_fast_timeout(vic, job->timeout, true);
++	job->fast_owed = tegra_vic_fast_owed(job->fast_timeout_ms);	/* BSP 0176 */
+ }
+ 
+ static const struct tegra_drm_client_ops vic_ops = {
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -456,6 +456,34 @@ module_param_named(timeout_busy_guard, host1x_timeout_busy_guard, bool, 0644);
+ MODULE_PARM_DESC(timeout_busy_guard,
+ 		 "Tell engine timeout callbacks when the engine has a host1x method in flight (BSP 0171, default Y)");
+ 
++/*
++ * BSP 0176: host1x.timeout_fast_stats (0444): outcome counters of the fast
++ * timeout check, so a physical run can tell "not armed" from "armed and
++ * handed back" without debug logging.
++ */
++atomic_t host1x_fast_stats[HOST1X_FAST_STAT_N];
++
++static int host1x_fast_stats_get(char *buf, const struct kernel_param *kp)
++{
++	static const char * const n[HOST1X_FAST_STAT_N] = {
++		"armed", "engine_seen", "engine_recovered", "owed_seen", "owed_recovered",
++		"owed_observed", "handback_none", "handback_moved", "completed",
++	};
++	int i, len = 0;
++
++	for (i = 0; i < HOST1X_FAST_STAT_N; i++)
++		len += scnprintf(buf + len, PAGE_SIZE - len, "%s%s=%d", i ? " " : "", n[i],
++				 atomic_read(&host1x_fast_stats[i]));
++	len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
++	return len;
++}
++
++static const struct kernel_param_ops host1x_fast_stats_ops = {
++	.get = host1x_fast_stats_get,
++};
++module_param_cb(timeout_fast_stats, &host1x_fast_stats_ops, NULL, 0444);
++MODULE_PARM_DESC(timeout_fast_stats, "Fast timeout check outcome counters (BSP 0176)");
++
+ /* BSP 0170: how far a job's own syncpoint got: 0 none, 1 partly, 2 done. */
+ static int job_progress(struct host1x_job *job, u32 *val)
+ {
+@@ -698,6 +726,11 @@ static void cdma_start_timer_locked(struct host1x_cdma *cdma,
+ 	    (job->engine_reset_ex || job->engine_reset)) {
+ 		cdma->timeout.phase = HOST1X_TIMEOUT_PHASE_FAST;
+ 		cdma->timeout.fast_ms = job->fast_timeout_ms;
++		/* BSP 0176: the armed job's slots for the owed-completion check */
++		cdma->timeout.owed_mode = job->fast_owed;
++		cdma->timeout.head_first = job->first_get;
++		cdma->timeout.head_bytes = job->num_slots * 8;
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_ARMED]);
+ 	}
+ 
+ 	schedule_delayed_work(&cdma->timeout.wq,
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -50,8 +50,57 @@ enum host1x_timeout_phase {
+ 	HOST1X_TIMEOUT_PHASE_FULL = 0,	/* the armed timeout_ms (upstream) */
+ 	HOST1X_TIMEOUT_PHASE_FAST,	/* first check fast_ms after arming */
+ 	HOST1X_TIMEOUT_PHASE_CONFIRM,	/* stall signature seen, checked once more */
++	HOST1X_TIMEOUT_PHASE_OWED,	/* BSP 0176: owed-completion signature seen */
+ };
+ 
++/*
++ * BSP 0176: the confirm window of the owed-completion signature. Far above the
++ * time of a VIC operation and, after the fast check, still far below the
++ * 10 s job timeout.
++ */
++#define HOST1X_TIMEOUT_OWED_CONFIRM_MS	200
++
++/* BSP 0176: what the fast check sees in host1x registers */
++enum host1x_fast_sig {
++	HOST1X_FAST_SIG_NONE = 0,	/* a host1x wait inside the head job, or no head */
++	HOST1X_FAST_SIG_ENGINE,		/* 0174: engine-class method blocked, FIFO not empty */
++	HOST1X_FAST_SIG_OWED,		/* 0176: the head job fully fetched, its completion owed */
++};
++
++/*
++ * BSP 0176: classify the channel for the fast check (pure; host1x register
++ * values only). @dmaget and @head_first are push-buffer offsets (the
++ * channel's DMASTART is the push buffer base and restarts write job
++ * first_get to DMAPUT/DMAGET); @head_bytes is 8 * num_slots of the head job
++ * and @pb_size the push-buffer size.
++ */
++static inline enum host1x_fast_sig host1x_fast_signature(bool engine_class, bool fifo_empty,
++							 u32 dmaget, u32 head_first,
++							 u32 head_bytes, u32 pb_size)
++{
++	if (engine_class && !fifo_empty)
++		return HOST1X_FAST_SIG_ENGINE;
++	if (head_bytes && pb_size && head_bytes < pb_size &&
++	    ((dmaget + pb_size - head_first % pb_size) % pb_size) >= head_bytes)
++		return HOST1X_FAST_SIG_OWED;
++	return HOST1X_FAST_SIG_NONE;
++}
++
++/* BSP 0176: fast check outcome counters (host1x.timeout_fast_stats, read-only) */
++enum host1x_fast_stat {
++	HOST1X_FAST_STAT_ARMED = 0,
++	HOST1X_FAST_STAT_ENGINE_SEEN,
++	HOST1X_FAST_STAT_ENGINE_RECOVERED,
++	HOST1X_FAST_STAT_OWED_SEEN,
++	HOST1X_FAST_STAT_OWED_RECOVERED,
++	HOST1X_FAST_STAT_OWED_OBSERVED,
++	HOST1X_FAST_STAT_HANDBACK_NONE,
++	HOST1X_FAST_STAT_HANDBACK_MOVED,
++	HOST1X_FAST_STAT_COMPLETED,
++	HOST1X_FAST_STAT_N,
++};
++extern atomic_t host1x_fast_stats[HOST1X_FAST_STAT_N];
++
+ /* BSP 0174: the confirm window after the fast check (host1x registers only) */
+ #define HOST1X_TIMEOUT_FAST_CONFIRM_MS	40
+ 
+@@ -69,6 +118,9 @@ struct buffer_timeout {
+ 	ktime_t confirm_ktime;		/* start of the confirm window */
+ 	struct host1x_syncpt *snap_syncpt;	/* watched at the fast check */
+ 	u32 snap_val, snap_cbstat, snap_cbread, snap_dmaget;
++	/* BSP 0176: owed-completion check of this arming */
++	u8 owed_mode;			/* host1x_job.fast_owed of the armed job */
++	u32 head_first, head_bytes;	/* push-buffer slots of the armed job */
+ 	/* context timeout information */
+ 	struct host1x_client *client;
+ };
+@@ -84,6 +136,8 @@ static inline s64 host1x_cdma_timeout_left(const struct buffer_timeout *t, ktime
+ 		return (s64)t->fast_ms - ktime_ms_delta(now, t->start_ktime);
+ 	case HOST1X_TIMEOUT_PHASE_CONFIRM:
+ 		return (s64)HOST1X_TIMEOUT_FAST_CONFIRM_MS - ktime_ms_delta(now, t->confirm_ktime);
++	case HOST1X_TIMEOUT_PHASE_OWED:
++		return (s64)HOST1X_TIMEOUT_OWED_CONFIRM_MS - ktime_ms_delta(now, t->confirm_ktime);
+ 	default:
+ 		return (s64)t->timeout_ms - ktime_ms_delta(now, t->start_ktime);
+ 	}
+@@ -97,6 +151,8 @@ static inline unsigned int host1x_cdma_timeout_phase_ms(const struct buffer_time
+ 		return t->fast_ms;
+ 	case HOST1X_TIMEOUT_PHASE_CONFIRM:
+ 		return HOST1X_TIMEOUT_FAST_CONFIRM_MS;
++	case HOST1X_TIMEOUT_PHASE_OWED:
++		return HOST1X_TIMEOUT_OWED_CONFIRM_MS;
+ 	default:
+ 		return t->timeout_ms;
+ 	}
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -434,24 +434,67 @@ static bool cdma_timeout_fast_check(struct host1x *host, struct host1x_cdma *cdm
+ {
+ 	struct buffer_timeout *t = &cdma->timeout;
+ 	u32 val = host1x_syncpt_load(t->syncpt);
+-	u32 cbstat = 0, cbread = 0, dmaget = 0;
+-	bool engine = false;
++	u32 cbstat = 0, cbread = 0, dmaget = 0, fifostat = 0;
++	enum host1x_fast_sig sig = HOST1X_FAST_SIG_NONE;
++	bool engine = false, observed = false;
+ 	s64 left;
+ 
+-	if ((s32)(val - t->syncpt_val) >= 0)
++	if ((s32)(val - t->syncpt_val) >= 0) {
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_COMPLETED]);
+ 		return true;
+-#if HOST1X_HW < 6
+-	{
+-		u32 fifostat = host1x_ch_readl(ch, HOST1X_CHANNEL_FIFOSTAT);
+-
+-		cbstat = host1x_sync_readl(host, HOST1X_SYNC_CBSTAT(ch->id));
+-		cbread = host1x_sync_readl(host, HOST1X_SYNC_CBREAD(ch->id));
+-		dmaget = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
+-		engine = HOST1X_SYNC_CBSTAT_CBCLASS_V(cbstat) != HOST1X_CLASS_HOST1X &&
+-			 !HOST1X_CHANNEL_FIFOSTAT_CFEMPTY_V(fifostat);
+ 	}
++#if HOST1X_HW < 6
++	fifostat = host1x_ch_readl(ch, HOST1X_CHANNEL_FIFOSTAT);
++	cbstat = host1x_sync_readl(host, HOST1X_SYNC_CBSTAT(ch->id));
++	cbread = host1x_sync_readl(host, HOST1X_SYNC_CBREAD(ch->id));
++	dmaget = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
++	/* BSP 0176: 0174's rule (ENGINE) plus the owed-completion rule (OWED) */
++	sig = host1x_fast_signature(HOST1X_SYNC_CBSTAT_CBCLASS_V(cbstat) != HOST1X_CLASS_HOST1X,
++				    HOST1X_CHANNEL_FIFOSTAT_CFEMPTY_V(fifostat),
++				    dmaget, t->head_first, t->head_bytes, cdma->push_buffer.size);
++	engine = sig == HOST1X_FAST_SIG_ENGINE;
+ #endif
++	/*
++	 * BSP 0176: the engine owes the armed job's completion: every word of
++	 * the job was fetched. Confirm that its syncpoint does not move for
++	 * HOST1X_TIMEOUT_OWED_CONFIRM_MS.
++	 */
++	if ((t->phase == HOST1X_TIMEOUT_PHASE_FAST || t->phase == HOST1X_TIMEOUT_PHASE_CONFIRM) &&
++	    sig == HOST1X_FAST_SIG_OWED && t->owed_mode) {
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_OWED_SEEN]);
++		t->snap_syncpt = t->syncpt;
++		t->snap_val = val;
++		t->snap_cbstat = cbstat;
++		t->snap_cbread = cbread;
++		t->snap_dmaget = dmaget;
++		t->phase = HOST1X_TIMEOUT_PHASE_OWED;
++		t->confirm_ktime = now;
++		schedule_delayed_work(&t->wq, msecs_to_jiffies(HOST1X_TIMEOUT_OWED_CONFIRM_MS));
++		return false;
++	}
++	if (t->phase == HOST1X_TIMEOUT_PHASE_OWED && sig == HOST1X_FAST_SIG_OWED &&
++	    t->snap_syncpt == t->syncpt && t->snap_val == val) {
++		if (t->owed_mode >= 2) {
++			atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_OWED_RECOVERED]);
++			dev_warn_ratelimited(host->dev,
++					     "timeout: channel %u (%s), syncpt %u value %u threshold %u: the engine owes the job's completion (job fetched, CBSTAT %08x FIFOSTAT %08x DMAGET %08x, job %08x+%u, no progress for %lld ms), recovering %lld ms after arming instead of %u ms (BSP 0176)\n",
++					     ch->id, dev_name(ch->dev), t->syncpt->id, val, t->syncpt_val,
++					     cbstat, fifostat, dmaget, t->head_first, t->head_bytes,
++					     ktime_ms_delta(now, t->confirm_ktime),
++					     ktime_ms_delta(now, t->start_ktime), t->timeout_ms);
++			t->phase = HOST1X_TIMEOUT_PHASE_FULL;
++			return true;
++		}
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_OWED_OBSERVED]);
++		observed = true;
++		dev_info_ratelimited(host->dev,
++				     "timeout work: channel %u: the engine owes the job's completion (CBSTAT %08x FIFOSTAT %08x DMAGET %08x, job %08x+%u, %lld ms after arming), observe only, full timeout kept (tegra_drm.vic_fast_owed=1, BSP 0176)\n",
++				     ch->id, cbstat, fifostat, dmaget, t->head_first, t->head_bytes,
++				     ktime_ms_delta(now, t->start_ktime));
++		/* goes on to the full timeout below */
++	}
+ 	if (t->phase == HOST1X_TIMEOUT_PHASE_FAST && engine) {
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_ENGINE_SEEN]);
+ 		t->snap_syncpt = t->syncpt;
+ 		t->snap_val = val;
+ 		t->snap_cbstat = cbstat;
+@@ -471,19 +514,30 @@ static bool cdma_timeout_fast_check(struct host1x *host, struct host1x_cdma *cdm
+ 				     cbstat, cbread, dmaget, ktime_ms_delta(now, t->confirm_ktime),
+ 				     ktime_ms_delta(now, t->start_ktime), t->timeout_ms, t->fast_ms);
+ 		/* a re-arm during the recovery gets the rest of the full timeout */
++		atomic_inc(&host1x_fast_stats[HOST1X_FAST_STAT_ENGINE_RECOVERED]);
+ 		t->phase = HOST1X_TIMEOUT_PHASE_FULL;
+ 		return true;
+ 	}
+ 
+ 	/* a host1x wait, progress, or no stall signature: the full timeout */
++	if (!observed)
++		atomic_inc(&host1x_fast_stats[t->phase == HOST1X_TIMEOUT_PHASE_FAST ?
++					      HOST1X_FAST_STAT_HANDBACK_NONE :
++					      HOST1X_FAST_STAT_HANDBACK_MOVED]);
+ 	t->phase = HOST1X_TIMEOUT_PHASE_FULL;
+ 	left = host1x_cdma_timeout_left(t, now);
+ 	if (left <= jiffies_to_msecs(1))
+ 		return true;
+ 	schedule_delayed_work(&t->wq, msecs_to_jiffies(left));
+-	dev_dbg(host->dev,
+-		"timeout work: channel %u: no engine stall at the fast check (CBSTAT %08x), %lld ms of the %u ms timeout left (BSP 0174)\n",
+-		ch->id, cbstat, left, t->timeout_ms);
++	/*
++	 * BSP 0176: info, rate limited, so that a hand-back can be told from
++	 * "not armed".
++	 */
++	if (!observed)
++		dev_info_ratelimited(host->dev,
++			     "timeout work: channel %u: no engine stall at the fast check (CBSTAT %08x FIFOSTAT %08x DMAGET %08x, job %08x+%u, signature %d), %lld ms of the %u ms timeout left (BSP 0174/0176)\n",
++			     ch->id, cbstat, fifostat, dmaget, t->head_first, t->head_bytes, sig,
++			     left, t->timeout_ms);
+ 	return false;
+ }
+ 
+--- a/include/linux/host1x.h
++++ b/include/linux/host1x.h
+@@ -428,6 +428,16 @@ struct host1x_job {
+ 	 * @timeout (host1x cdma_hw.c cdma_timeout_fast_check()).
+ 	 */
+ 	unsigned int fast_timeout_ms;
++
++	/*
++	 * BSP 0176 (tegra_drm.vic_fast_owed, default 0: unused): with
++	 * @fast_timeout_ms, also treat "the engine owes this job's completion"
++	 * as a stall signature at the fast check: the command processor has
++	 * fetched every word of the job (DMAGET outside its push-buffer
++	 * slots) and its watched syncpoint does not move across
++	 * HOST1X_TIMEOUT_OWED_CONFIRM_MS. 1: log only (observe), 2: recover.
++	 */
++	u8 fast_owed;
+ };
+ 
+ /*

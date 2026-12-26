@@ -1,0 +1,45 @@
+--- a/arch/arm64/mm/l4t-providers.c
++++ b/arch/arm64/mm/l4t-providers.c
+@@ -6,6 +6,7 @@
+  */
+ #include <linux/errno.h>
+ #include <linux/export.h>
++#include <linux/init.h>
+ #include <linux/mm.h>
+ #include <linux/mutex.h>
+ #include <linux/printk.h>
+@@ -110,3 +111,25 @@
+ 	mutex_unlock(&l4t_vpr_idle_lock);
+ }
+ EXPORT_SYMBOL_GPL(tegra_unregister_idle_unidle);
++
++/*
++ * L4T tegra_vpr.c "vpr_resize" boot parameter (present on the stock Nano
++ * command line). nvgpu uses it only to force job tracking for
++ * non-deterministic submits. This kernel has no VPR resize provider, so the
++ * idle registry above is never invoked; the flag keeps stock submit
++ * semantics and does not claim VPR support.
++ */
++static bool l4t_vpr_resize;
++
++static int __init l4t_vpr_resize_arg(char *options)
++{
++	l4t_vpr_resize = true;
++	return 0;
++}
++early_param("vpr_resize", l4t_vpr_resize_arg);
++
++bool tegra_is_vpr_resize_supported(void)
++{
++	return l4t_vpr_resize;
++}
++EXPORT_SYMBOL_GPL(tegra_is_vpr_resize_supported);
+--- a/include/linux/l4t-providers.h
++++ b/include/linux/l4t-providers.h
+@@ -30,5 +30,6 @@
+ void tegra_register_idle_unidle(int (*do_idle)(void *),
+ 				int (*do_unidle)(void *), void *data);
+ void tegra_unregister_idle_unidle(int (*do_idle)(void *));
++bool tegra_is_vpr_resize_supported(void);
+ 
+ #endif

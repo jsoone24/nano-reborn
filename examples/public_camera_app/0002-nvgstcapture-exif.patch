@@ -1,0 +1,83 @@
+Write an EXIF block into the photos: time of day, board, camera and, for a CSI camera, the exposure values.
+
+jnr_exif.h and jnr_capture_meta.h (examples/camera_exif) make the block. This patch is under the licence of the file (MIT).
+
+--- a/nvgst_sample_apps/nvgstcapture-1.0/nvgstcapture.c
++++ b/nvgst_sample_apps/nvgstcapture-1.0/nvgstcapture.c
+@@ -21,8 +21,12 @@
+  */
+ 
+ #include <dlfcn.h>
++#include <fcntl.h>
++#include <linux/videodev2.h>
++#include <sys/ioctl.h>
+ #include <unistd.h>
+ #include "nvgstcapture.h"
++#include "jnr_capture_meta.h"
+ 
+ #define EGL_PRODUCER_LIBRARY "libnveglstreamproducer.so"
+ 
+@@ -515,12 +519,39 @@
+   g_strfreev (tokens);
+ }
+ 
++/* The photo with an EXIF block (the caller drops it). The encoder adds one when the
++ * camera source gave capture data; this adds the time and the camera otherwise. */
++static GstBuffer *
++nvgst_photo_with_exif (GstBuffer * buffer)
++{
++  struct jnr_capture capture;
++  GstBuffer *photo = gst_buffer_copy (buffer);
++
++  if (!jnr_capture_meta_get (buffer, &capture)) {
++    capture.wall_us = g_get_real_time ();
++    if (app->cam_src != NV_CAM_SRC_CSI && app->vidcap_device) {
++      struct v4l2_capability cap;
++      int fd = open (app->vidcap_device, O_RDWR | O_NONBLOCK | O_CLOEXEC);
++
++      memset (&cap, 0, sizeof (cap));
++      if (fd >= 0 && ioctl (fd, VIDIOC_QUERYCAP, &cap) == 0)
++        g_strlcpy (capture.camera, (const gchar *) cap.card,
++            MIN (sizeof (capture.camera), sizeof (cap.card)));
++      if (fd >= 0)
++        close (fd);
++    }
++  }
++  jnr_exif_prepend (photo, &capture, "nvgstcapture-1.0");
++  return photo;
++}
++
+ static void
+ write_vsnap_buffer (GstElement * fsink,
+     GstBuffer * buffer, GstPad * pad, gpointer udata)
+ {
+   GstMapInfo info;
+ 
++  buffer = nvgst_photo_with_exif (buffer);
+   if (gst_buffer_map (buffer, &info, GST_MAP_READ)) {
+     if (info.size) {
+       FILE *fp = NULL;
+@@ -558,6 +589,7 @@
+   } else {
+     NVGST_WARNING_MESSAGE ("video snapshot buffer map failed\n");
+   }
++  gst_buffer_unref (buffer);
+ }
+ 
+ 
+@@ -2028,6 +2060,7 @@
+   GstMapInfo info;
+ 
+   if (app->capcount == 0) {
++    buffer = nvgst_photo_with_exif (buffer);
+     if (gst_buffer_map (buffer, &info, GST_MAP_READ)) {
+       if (info.size) {
+         FILE *fp = NULL;
+@@ -2072,6 +2105,7 @@
+     } else {
+       NVGST_WARNING_MESSAGE ("image buffer probe failed\n");
+     }
++    gst_buffer_unref (buffer);
+   }
+ }
+ 

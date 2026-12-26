@@ -1,0 +1,102 @@
+From: Nano Reborn contributors <contributors@nano-reborn.invalid>
+Subject: PM / devfreq: tegra30: CPU-coupled EMC floor knobs
+ (cpu_emc_min_cpu_khz, cpu_emc_dependency_khz)
+
+The driver adds a static EMC floor that follows the CPU clock: once the MCCPU
+activity target reaches avg_dependency_threshold (16 MHz),
+actmon_cpu_to_emc_rate() requests 500 MHz (CPU >= 1.0 GHz) or 750 MHz
+(CPU >= 1.2 GHz). The Nano has two EMC tables, 204 and 1600 MHz, so every such
+request is rounded up to 1600 MHz, also on an idle desktop whose CPU clock is
+raised for a short time.
+
+Add two load-time module parameters. Both default to 0, which keeps the
+upstream behaviour:
+
+  cpu_emc_min_cpu_khz     CPU frequencies below it add no static floor
+  cpu_emc_dependency_khz  overrides the MCCPU activity threshold
+
+The images set cpu_emc_min_cpu_khz=1400000 through modprobe.d, which keeps
+only the "CPU >= 1.4 GHz -> EMC max" row. The activity boost of MCALL and
+MCCPU, which raises the EMC under real memory traffic, is unchanged.
+
+The L4T R32 device tree has a stronger floor (emc-cpu-limit-table of the porg
+boards: CPU >= 403 MHz -> 408 MHz), so this is a power policy of this project
+and not the behaviour of the vendor kernel.
+
+---
+--- a/drivers/devfreq/tegra30-devfreq.c
++++ b/drivers/devfreq/tegra30-devfreq.c
+@@ -215,6 +215,43 @@
+ 	{  250000,    100000 },
+ };
+ 
++/*
++ * CPU-frequency coupling knobs (load-time only; 0 keeps upstream behaviour).
++ *
++ * A board whose EMC offers only a few trained rates (the Jetson Nano offers
++ * 204 and 1600 MHz) rounds every static floor above the lowest rate up to the
++ * highest one, so the 375..750 MHz rows of actmon_emc_ratios[] pin the EMC at
++ * its maximum whenever the CPU runs at 800 MHz or more and the MCCPU activity
++ * crosses avg_dependency_threshold, even at an idle desktop. The activity
++ * boost of both ACTMON devices is not affected by these knobs.
++ *
++ *   cpu_emc_min_cpu_khz    - CPU frequencies below this contribute no static
++ *                            EMC floor (e.g. 1400000 keeps only the
++ *                            "CPU >= 1.4 GHz -> EMC max" row).
++ *   cpu_emc_dependency_khz - MCCPU activity (kHz) from which the CPU frequency
++ *                            is taken into account; 0 uses the per-SoC
++ *                            avg_dependency_threshold (16000).
++ *
++ * Change by reloading the module (modprobe -r / modprobe with the option).
++ */
++static unsigned int cpu_emc_min_cpu_khz;
++module_param(cpu_emc_min_cpu_khz, uint, 0444);
++MODULE_PARM_DESC(cpu_emc_min_cpu_khz,
++		 "CPU frequency (kHz) below which the CPU adds no static EMC floor (0: upstream table)");
++
++static unsigned int cpu_emc_dependency_khz;
++module_param(cpu_emc_dependency_khz, uint, 0444);
++MODULE_PARM_DESC(cpu_emc_dependency_khz,
++		 "MCCPU activity (kHz) from which the CPU frequency is taken into account (0: per-SoC default)");
++
++static u32 actmon_dependency_threshold(const struct tegra_devfreq_device *dev)
++{
++	if (!dev->config->avg_dependency_threshold)
++		return 0;
++
++	return cpu_emc_dependency_khz ?: dev->config->avg_dependency_threshold;
++}
++
+ static u32 actmon_readl(struct tegra_devfreq *tegra, u32 offset)
+ {
+ 	return readl_relaxed(tegra->regs + offset);
+@@ -326,6 +363,9 @@
+ 	unsigned int i;
+ 	const struct tegra_actmon_emc_ratio *ratio = actmon_emc_ratios;
+ 
++	if (cpu_freq < cpu_emc_min_cpu_khz)
++		return 0;
++
+ 	for (i = 0; i < ARRAY_SIZE(actmon_emc_ratios); i++, ratio++)
+ 		if (cpu_freq >= ratio->cpu_freq)
+ 			return min(ratio->emc_freq, tegra->max_freq);
+@@ -354,8 +394,8 @@
+ 
+ 	dev->target_freq = actmon_device_target_freq(tegra, dev);
+ 
+-	if (dev->config->avg_dependency_threshold &&
+-	    dev->config->avg_dependency_threshold <= dev->target_freq) {
++	if (actmon_dependency_threshold(dev) &&
++	    actmon_dependency_threshold(dev) <= dev->target_freq) {
+ 		cpu_freq = cpufreq_quick_get(0);
+ 		static_cpu_emc_freq = actmon_cpu_to_emc_rate(tegra, cpu_freq);
+ 
+@@ -435,7 +475,7 @@
+ 	dev_freq = actmon_device_target_freq(tegra, actmon_dev);
+ 
+ 	/* check whether CPU's freq is taken into account at all */
+-	if (dev_freq < actmon_dev->config->avg_dependency_threshold)
++	if (dev_freq < actmon_dependency_threshold(actmon_dev))
+ 		return 0;
+ 
+ 	static_cpu_emc_freq = actmon_cpu_to_emc_rate(tegra, cpu_freq);

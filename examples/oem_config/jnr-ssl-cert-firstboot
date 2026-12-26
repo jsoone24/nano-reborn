@@ -1,0 +1,82 @@
+#!/bin/sh
+# Nano Reborn: the first-boot snakeoil pair of ssl-cert.service (drop-in 40-jnr-firstboot.conf).
+#   usage: jnr-ssl-cert-firstboot wait     (ExecStartPre: before the stock make-ssl-cert ExecStart)
+#          jnr-ssl-cert-firstboot verify   (ExecStartPost: after it)
+# The image ships no snakeoil pair (one key per card); ssl-cert.service (ConditionPathExists=!<key>) makes it on the first
+# boot that starts multi-user.target. Its stock ExecStart=-/usr/sbin/make-ssl-cert generate-default-snakeoil
+# --force-overwrite ignores every failure, and make-ssl-cert is a debconf client: while another process holds the debconf
+# database it exits at once and the unit still ends active/success without a key (a QEMU test,
+# text route on ttyAMA0: make-ssl-cert "debconf: DbDriver "config": /var/cache/debconf/config.dat is locked by
+# another process" 14 s after JNR_OEM_CONFIG=done, while the setup console's framebuffer selection reset still ran; the pair
+# appeared only on boot 2). So:
+#  * wait: until no process has the debconf database open (fuser; bounded, 600 s), every holder logged by pid, command and
+#    unit; a wait that runs out is logged and make-ssl-cert runs anyway;
+#  * verify: the pem, the key and the pem's subject-hash link exist; otherwise make-ssl-cert runs again after the same wait
+#    (at most 3 more tries) and, if the pair is still incomplete, this exits 1: the unit fails (visible in systemctl --failed
+#    and is-system-running) instead of reporting success without a key. A complete pair: exit 0, the stock result.
+# Every line is a JNR_SSL_CERT journal record of ssl-cert.service.
+set -u
+KEY=/etc/ssl/private/ssl-cert-snakeoil.key
+PEM=/etc/ssl/certs/ssl-cert-snakeoil.pem
+DB="/var/cache/debconf/config.dat /var/cache/debconf/passwords.dat /var/cache/debconf/templates.dat"
+LIMIT=600
+log() { echo "JNR_SSL_CERT $*"; }
+uptime_s() { cut -d. -f1 /proc/uptime; }
+# "pid:command:unit ..." of every process that has a debconf database file open (empty: free)
+holders() {
+	for p in $(fuser $DB 2>/dev/null | tr -s ' \t' '\n' | grep -E '^[0-9]+$' | sort -un); do
+		printf '%s:%s:%s ' "$p" "$(cat "/proc/$p/comm" 2>/dev/null)" "$(sed -n 's|^0::.*/||p' "/proc/$p/cgroup" 2>/dev/null)"
+	done
+}
+wait_debconf() {
+	if ! command -v fuser >/dev/null 2>&1; then
+		log "step=wait-debconf result=no-fuser"
+		return 0
+	fi
+	t0=$(uptime_s); last=
+	while :; do
+		h="$(holders)"
+		if [ -z "$h" ]; then
+			[ -z "$last" ] || log "step=wait-debconf result=free after=$(( $(uptime_s) - t0 ))s"
+			return 0
+		fi
+		[ "$h" = "$last" ] || log "step=wait-debconf holders=[$h] after=$(( $(uptime_s) - t0 ))s"
+		last=$h
+		if [ $(( $(uptime_s) - t0 )) -ge $LIMIT ]; then
+			log "step=wait-debconf result=timeout after=${LIMIT}s holders=[$h]"
+			return 0
+		fi
+		sleep 1
+	done
+}
+complete_pair() {
+	[ -s "$KEY" ] && [ -s "$PEM" ] || return 1
+	for l in /etc/ssl/certs/*; do
+		[ -L "$l" ] && [ "$(basename "$(readlink "$l")")" = ssl-cert-snakeoil.pem ] && return 0
+	done
+	return 1
+}
+case "${1:-}" in
+	wait)
+		wait_debconf
+		exit 0
+		;;
+	verify)
+		try=0
+		while ! complete_pair; do
+			if [ $try -ge 3 ]; then
+				log "step=verify result=failed tries=$try key=$([ -s "$KEY" ] && echo yes || echo no) pem=$([ -s "$PEM" ] && echo yes || echo no)"
+				exit 1
+			fi
+			try=$((try + 1))
+			log "step=verify result=incomplete action=make-ssl-cert try=$try"
+			sleep 2
+			wait_debconf
+			/usr/sbin/make-ssl-cert generate-default-snakeoil --force-overwrite || log "step=make-ssl-cert try=$try rc=$?"
+		done
+		log "step=verify result=ok retries=$try"
+		exit 0
+		;;
+esac
+echo "usage: $0 wait|verify" >&2
+exit 2

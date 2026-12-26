@@ -1,0 +1,46 @@
+--- a/gst-egl/ext/eglgles/gsteglglessink.c
++++ b/gst-egl/ext/eglgles/gsteglglessink.c
+@@ -99,6 +99,7 @@
+ #include "nvbufsurface.h"
+ 
+ #include <string.h>
++#include <stdlib.h>
+ #include <gst/gst.h>
+ #include <gst/video/video.h>
+ #include <gst/video/video-frame.h>
+@@ -555,6 +556,19 @@
+   return FALSE;
+ }
+ 
++/* The surface library asks for the default EGL display. NVIDIA's EGL library returns none unless EGL_PLATFORM names the
++ * window system: "nvbufsurface: Can't get EGL display", and no picture. A value from outside is kept. Called only when
++ * the application sets the property or starts the element: a setenv on the streaming thread could race a getenv. The
++ * variable stays set for the rest of the process and its children. */
++static void
++jnr_egl_platform_for_winsys (const gchar * winsys)
++{
++  if (g_strcmp0 (winsys, "wayland") == 0)
++    setenv ("EGL_PLATFORM", "wayland", 0);
++  else if (g_strcmp0 (winsys, "x11") == 0 && getenv ("DISPLAY"))
++    setenv ("EGL_PLATFORM", "x11", 0);
++}
++
+ static inline gboolean
+ egl_init (GstEglGlesSink * eglglessink)
+ {
+@@ -3002,6 +3016,7 @@
+ 
+   switch (transition) {
+     case GST_STATE_CHANGE_NULL_TO_READY:
++      jnr_egl_platform_for_winsys (eglglessink->winsys);
+       if (!gst_eglglessink_open (eglglessink)) {
+         ret = GST_STATE_CHANGE_FAILURE;
+         goto done;
+@@ -3102,6 +3117,7 @@
+       break;
+     case PROP_WINSYS:
+       eglglessink->winsys = g_strdup (g_value_get_string(value));
++      jnr_egl_platform_for_winsys (eglglessink->winsys);
+       break;
+     case PROP_SHOW_LATENCY:
+       eglglessink->show_latency = g_value_get_boolean (value);

@@ -1,0 +1,530 @@
+--- a/drivers/memory/tegra/tegra210-emc-core.c
++++ b/drivers/memory/tegra/tegra210-emc-core.c
+@@ -17,6 +17,7 @@
+ #include <soc/tegra/fuse.h>
+ #include <soc/tegra/mc.h>
+ 
++#include "mc.h"
+ #include "tegra210-emc.h"
+ #include "tegra210-mc.h"
+ 
+@@ -1568,6 +1569,249 @@ static int tegra210_emc_set_rate(struct device *dev,
+ 	return 0;
+ }
+ 
++/*
++ * Demand-driven EMC rate (BSP 0067).
++ *
++ * Upstream Tegra210 has no consumer that lowers the EMC clock again: the
++ * clock is CLK_GET_RATE_NOCACHE, so clk_set_min_rate() re-clamps the
++ * *current* rate and dropping a minimum never lowers it. As on Tegra124
++ * (tegra124-emc.c emc_icc_set), bandwidth consumers instead reach the EMC
++ * through the interconnect framework: the ACTMON devfreq governor
++ * (tegra30-devfreq, OPP peak bandwidth on its "cpu-read" path), the display
++ * controllers (tegra-drm plane bandwidth, isochronous) and nvgpu (nvgpu 0058).
++ * The EMEM node's aggregate is converted to a clock rate and applied with
++ * clk_set_rate(), so the rate follows the requests down as well as up. The
++ * clock framework clamps it into every consumer's range (debugfs min_rate
++ * and max_rate, BSP 0024 floor_khz) and tegra210_clk_emc_determine_rate()
++ * rounds it up to the next offered table rate.
++ *
++ * Runtime toggles (module parameters, writable):
++ *   icc_enable     - 0: ignore bandwidth requests, the rate is the debugfs /
++ *                    floor_khz minimum (the pre-0067 behaviour); 1: follow
++ *                    the requests (default).
++ *   iso_margin_pct - isochronous (display) peak bandwidth is multiplied by
++ *                    this before conversion (default 400, as tegra124-mc's
++ *                    ISO aggregation; stock L4T R32 bwmgr divides LPDDR4 ISO
++ *                    bandwidth by 0.45-0.56).
++ *   iso_floor_khz  - while any isochronous bandwidth is requested, never go
++ *                    below this rate (default 0: bandwidth only).
++ */
++static struct tegra210_emc *tegra210_emc_instance;
++static bool tegra210_emc_icc_enable = true;
++static unsigned int tegra210_emc_iso_margin_pct = 400;
++static unsigned int tegra210_emc_iso_floor_khz;
++
++/* Bytes per EMC clock: two data edges per clock, 32-bit channels. */
++static unsigned long tegra210_emc_bytes_per_clock(struct tegra210_emc *emc)
++{
++	return 2 * 4 * max(emc->num_channels, 1U);
++}
++
++static int tegra210_emc_apply_rate(struct tegra210_emc *emc)
++{
++	unsigned long rate;
++	int err;
++
++	lockdep_assert_held(&emc->rate_lock);
++
++	if (emc->suspended || !emc->icc_ready)
++		return 0;
++
++	rate = emc->debugfs.min_rate;
++	if (READ_ONCE(tegra210_emc_icc_enable))
++		rate = max(rate, emc->icc_rate);
++	rate = min(rate, emc->debugfs.max_rate);
++
++	err = clk_set_rate(emc->clk, rate);
++	if (err < 0)
++		dev_err_ratelimited(emc->dev, "failed to set rate %lu Hz: %d\n",
++				    rate, err);
++
++	return err;
++}
++
++static void tegra210_emc_reapply(void)
++{
++	struct tegra210_emc *emc = READ_ONCE(tegra210_emc_instance);
++
++	if (!emc)
++		return;
++
++	mutex_lock(&emc->rate_lock);
++	tegra210_emc_apply_rate(emc);
++	mutex_unlock(&emc->rate_lock);
++}
++
++static int tegra210_emc_param_set_bool(const char *val,
++				       const struct kernel_param *kp)
++{
++	int err = param_set_bool(val, kp);
++
++	if (!err)
++		tegra210_emc_reapply();
++
++	return err;
++}
++
++static const struct kernel_param_ops tegra210_emc_param_bool_ops = {
++	.set = tegra210_emc_param_set_bool,
++	.get = param_get_bool,
++};
++
++module_param_cb(icc_enable, &tegra210_emc_param_bool_ops,
++		&tegra210_emc_icc_enable, 0644);
++MODULE_PARM_DESC(icc_enable, "follow interconnect bandwidth requests (BSP 0067)");
++module_param_named(iso_margin_pct, tegra210_emc_iso_margin_pct, uint, 0644);
++MODULE_PARM_DESC(iso_margin_pct, "isochronous peak bandwidth margin, percent (applied on the next request)");
++module_param_named(iso_floor_khz, tegra210_emc_iso_floor_khz, uint, 0644);
++MODULE_PARM_DESC(iso_floor_khz, "minimum EMC rate while isochronous bandwidth is requested (kHz, 0: none; applied on the next request)");
++
++static struct icc_node_data *
++tegra210_emc_of_icc_xlate_extended(const struct of_phandle_args *spec,
++				   void *data)
++{
++	struct icc_provider *provider = data;
++	struct icc_node_data *ndata;
++	struct icc_node *node;
++
++	/* External Memory is the only possible ICC route */
++	list_for_each_entry(node, &provider->nodes, node_list) {
++		if (node->id != TEGRA_ICC_EMEM)
++			continue;
++
++		ndata = kzalloc(sizeof(*ndata), GFP_KERNEL);
++		if (!ndata)
++			return ERR_PTR(-ENOMEM);
++
++		/*
++		 * SRC and DST nodes should have matching TAG in order to have
++		 * it set by default for a requested path (ISO MC clients).
++		 */
++		ndata->tag = TEGRA_MC_ICC_TAG_ISO;
++		ndata->node = node;
++
++		return ndata;
++	}
++
++	return ERR_PTR(-EPROBE_DEFER);
++}
++
++static void tegra210_emc_icc_pre_aggregate(struct icc_node *node)
++{
++	struct tegra210_emc *emc = container_of(node->provider,
++						struct tegra210_emc, icc);
++
++	if (node->id == TEGRA_ICC_EMEM)
++		emc->icc_iso_peak = 0;
++}
++
++static int tegra210_emc_icc_aggregate(struct icc_node *node, u32 tag,
++				      u32 avg_bw, u32 peak_bw, u32 *agg_avg,
++				      u32 *agg_peak)
++{
++	struct tegra210_emc *emc = container_of(node->provider,
++						struct tegra210_emc, icc);
++
++	/* Display heads scan out concurrently: ISO peaks add up. */
++	if (node->id == TEGRA_ICC_EMEM && (tag & TEGRA_MC_ICC_TAG_ISO))
++		emc->icc_iso_peak = min_t(u64, (u64)emc->icc_iso_peak + peak_bw,
++					  U32_MAX);
++
++	return icc_std_aggregate(node, tag, avg_bw, peak_bw, agg_avg, agg_peak);
++}
++
++/* No initial-bandwidth floor: the debugfs / floor_khz minimum applies. */
++static int tegra210_emc_icc_get_bw(struct icc_node *node, u32 *avg, u32 *peak)
++{
++	*avg = 0;
++	*peak = 0;
++
++	return 0;
++}
++
++static int tegra210_emc_icc_set(struct icc_node *src, struct icc_node *dst)
++{
++	struct tegra210_emc *emc = container_of(dst->provider,
++						struct tegra210_emc, icc);
++	struct icc_node *emem = emc->icc_emem;
++	u64 iso, bw, rate;
++	int err;
++
++	if (!emem)
++		return 0;
++
++	iso = (u64)emc->icc_iso_peak * READ_ONCE(tegra210_emc_iso_margin_pct);
++	do_div(iso, 100);
++	bw = max3((u64)emem->avg_bw, (u64)emem->peak_bw, iso);
++
++	/* kBps -> Hz */
++	rate = icc_units_to_bps(bw);
++	do_div(rate, tegra210_emc_bytes_per_clock(emc));
++
++	if (emc->icc_iso_peak)
++		rate = max_t(u64, rate,
++			     READ_ONCE(tegra210_emc_iso_floor_khz) * 1000ULL);
++
++	mutex_lock(&emc->rate_lock);
++	emc->icc_rate = min_t(u64, rate, ULONG_MAX);
++	err = tegra210_emc_apply_rate(emc);
++	mutex_unlock(&emc->rate_lock);
++
++	return err;
++}
++
++static int tegra210_emc_interconnect_init(struct tegra210_emc *emc)
++{
++	struct icc_node *node;
++	int err;
++
++	emc->icc.dev = emc->dev;
++	emc->icc.set = tegra210_emc_icc_set;
++	emc->icc.data = &emc->icc;
++	emc->icc.pre_aggregate = tegra210_emc_icc_pre_aggregate;
++	emc->icc.aggregate = tegra210_emc_icc_aggregate;
++	emc->icc.get_bw = tegra210_emc_icc_get_bw;
++	emc->icc.xlate_extended = tegra210_emc_of_icc_xlate_extended;
++
++	icc_provider_init(&emc->icc);
++
++	/* create External Memory Controller node */
++	node = icc_node_create(TEGRA_ICC_EMC);
++	if (IS_ERR(node))
++		return PTR_ERR(node);
++
++	node->name = "External Memory Controller";
++	icc_node_add(node, &emc->icc);
++
++	/* link External Memory Controller to External Memory (DRAM) */
++	err = icc_link_create(node, TEGRA_ICC_EMEM);
++	if (err)
++		goto remove_nodes;
++
++	/* create External Memory node */
++	node = icc_node_create(TEGRA_ICC_EMEM);
++	if (IS_ERR(node)) {
++		err = PTR_ERR(node);
++		goto remove_nodes;
++	}
++
++	node->name = "External Memory (DRAM)";
++	icc_node_add(node, &emc->icc);
++	emc->icc_emem = node;
++
++	err = icc_provider_register(&emc->icc);
++	if (err)
++		goto remove_nodes;
++
++	return 0;
++
++remove_nodes:
++	emc->icc_emem = NULL;
++	icc_nodes_remove(&emc->icc);
++
++	return err;
++}
++
+ /*
+  * debugfs interface
+  *
+@@ -1641,13 +1885,16 @@ static int tegra210_emc_debug_min_rate_set(void *data, u64 rate)
+ 	if (!tegra210_emc_validate_rate(emc, rate))
+ 		return -EINVAL;
+ 
++	mutex_lock(&emc->rate_lock);
+ 	err = clk_set_min_rate(emc->clk, rate);
+-	if (err < 0)
+-		return err;
+-
+-	emc->debugfs.min_rate = rate;
++	if (err >= 0) {
++		emc->debugfs.min_rate = rate;
++		/* A lower minimum must also lower the rate (BSP 0067). */
++		tegra210_emc_apply_rate(emc);
++	}
++	mutex_unlock(&emc->rate_lock);
+ 
+-	return 0;
++	return err < 0 ? err : 0;
+ }
+ 
+ DEFINE_DEBUGFS_ATTRIBUTE(tegra210_emc_debug_min_rate_fops,
+@@ -1671,13 +1918,15 @@ static int tegra210_emc_debug_max_rate_set(void *data, u64 rate)
+ 	if (!tegra210_emc_validate_rate(emc, rate))
+ 		return -EINVAL;
+ 
++	mutex_lock(&emc->rate_lock);
+ 	err = clk_set_max_rate(emc->clk, rate);
+-	if (err < 0)
+-		return err;
+-
+-	emc->debugfs.max_rate = rate;
++	if (err >= 0) {
++		emc->debugfs.max_rate = rate;
++		tegra210_emc_apply_rate(emc);
++	}
++	mutex_unlock(&emc->rate_lock);
+ 
+-	return 0;
++	return err < 0 ? err : 0;
+ }
+ 
+ DEFINE_DEBUGFS_ATTRIBUTE(tegra210_emc_debug_max_rate_fops,
+@@ -1861,6 +2110,7 @@ static int tegra210_emc_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, emc);
+ 	spin_lock_init(&emc->lock);
++	mutex_init(&emc->rate_lock);
+ 	emc->dev = &pdev->dev;
+ 
+ 	emc->mc = devm_tegra_memory_controller_get(&pdev->dev);
+@@ -2065,6 +2315,23 @@ static int tegra210_emc_probe(struct platform_device *pdev)
+ 		goto detach;
+ 	}
+ 
++	/*
++	 * Bandwidth consumers (BSP 0067). Without the provider the rate keeps
++	 * the static debugfs / floor_khz behaviour; probing still succeeds.
++	 */
++	err = tegra210_emc_interconnect_init(emc);
++	if (err) {
++		dev_err(emc->dev, "failed to initialize ICC: %d\n", err);
++	} else {
++		mutex_lock(&emc->rate_lock);
++		emc->icc_ready = true;
++		tegra210_emc_apply_rate(emc);
++		mutex_unlock(&emc->rate_lock);
++		WRITE_ONCE(tegra210_emc_instance, emc);
++		dev_info(emc->dev, "EMC ICC provider: %lu bytes/clock, rate %lu Hz\n",
++			 tegra210_emc_bytes_per_clock(emc), clk_get_rate(emc->clk));
++	}
++
+ 	return 0;
+ 
+ detach:
+@@ -2080,6 +2347,15 @@ static void tegra210_emc_remove(struct platform_device *pdev)
+ {
+ 	struct tegra210_emc *emc = platform_get_drvdata(pdev);
+ 
++	if (emc->icc_emem) {
++		WRITE_ONCE(tegra210_emc_instance, NULL);
++		mutex_lock(&emc->rate_lock);
++		emc->icc_ready = false;
++		mutex_unlock(&emc->rate_lock);
++		icc_provider_deregister(&emc->icc);
++		icc_nodes_remove(&emc->icc);
++	}
++
+ 	debugfs_remove_recursive(emc->debugfs.root);
+ 	tegra210_clk_emc_detach(emc->clk);
+ 	of_reserved_mem_device_release(emc->dev);
+@@ -2096,6 +2372,11 @@ static int __maybe_unused tegra210_emc_suspend(struct device *dev)
+ 		return err;
+ 	}
+ 
++	/* Requests arriving now are recorded and applied on resume (0067). */
++	mutex_lock(&emc->rate_lock);
++	emc->suspended = true;
++	mutex_unlock(&emc->rate_lock);
++
+ 	emc->resume_rate = clk_get_rate(emc->clk);
+ 
+ 	/*
+@@ -2118,6 +2399,10 @@ static int __maybe_unused tegra210_emc_suspend(struct device *dev)
+ 			clk_get_rate(emc->clk), err);
+ 		clk_set_min_rate(emc->clk, emc->debugfs.min_rate);
+ 		clk_rate_exclusive_put(emc->clk);
++		mutex_lock(&emc->rate_lock);
++		emc->suspended = false;
++		tegra210_emc_apply_rate(emc);
++		mutex_unlock(&emc->rate_lock);
+ 		return -EBUSY;
+ 	}
+ 
+@@ -2144,6 +2429,12 @@ static int __maybe_unused tegra210_emc_resume(struct device *dev)
+ 	clk_set_min_rate(emc->clk, emc->debugfs.min_rate);
+ 	clk_rate_exclusive_put(emc->clk);
+ 
++	/* Apply the requests recorded while suspended (BSP 0067). */
++	mutex_lock(&emc->rate_lock);
++	emc->suspended = false;
++	tegra210_emc_apply_rate(emc);
++	mutex_unlock(&emc->rate_lock);
++
+ 	dev_dbg(dev, "resuming at %lu Hz\n", clk_get_rate(emc->clk));
+ 
+ 	return 0;
+@@ -2164,6 +2455,7 @@ static struct platform_driver tegra210_emc_driver = {
+ 		.name = "tegra210-emc",
+ 		.of_match_table = tegra210_emc_of_match,
+ 		.pm = &tegra210_emc_pm_ops,
++		.sync_state = icc_sync_state,
+ 	},
+ 	.probe = tegra210_emc_probe,
+ 	.remove = tegra210_emc_remove,
+--- a/drivers/memory/tegra/tegra210-emc.h
++++ b/drivers/memory/tegra/tegra210-emc.h
+@@ -8,7 +8,9 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/clk/tegra.h>
++#include <linux/interconnect-provider.h>
+ #include <linux/io.h>
++#include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ 
+ #define DVFS_FGCG_HIGH_SPEED_THRESHOLD				1000
+@@ -932,6 +934,19 @@ struct tegra210_emc {
+ 	} debugfs;
+ 
+ 	struct tegra210_clk_emc_provider provider;
++
++	/*
++	 * Demand-driven rate (BSP 0067): interconnect provider and the rate
++	 * that the aggregated bandwidth requests ask for. rate_lock orders
++	 * every clk_set_rate() issued from requests, debugfs and suspend.
++	 */
++	struct icc_provider icc;
++	struct icc_node *icc_emem;
++	struct mutex rate_lock;
++	unsigned long icc_rate;
++	u32 icc_iso_peak;
++	bool icc_ready;
++	bool suspended;
+ };
+ 
+ struct tegra210_emc_sequence {
+--- a/drivers/memory/tegra/tegra210.c
++++ b/drivers/memory/tegra/tegra210.c
+@@ -3,6 +3,11 @@
+  * Copyright (C) 2015-2026 NVIDIA CORPORATION.  All rights reserved.
+  */
+ 
++#include <linux/device.h>
++#include <linux/interconnect-provider.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++
+ #include <dt-bindings/memory/tegra210-mc.h>
+ 
+ #include "mc.h"
+@@ -1282,6 +1287,80 @@ static const struct tegra_mc_intmask tegra210_mc_intmasks[] = {
+ 	},
+ };
+ 
++/*
++ * Interconnect (BSP 0067). The MC only routes bandwidth requests of its
++ * clients up to the EMC provider (tegra210-emc), which converts them into an
++ * EMC clock rate. Display and video-input clients are isochronous; the EMC
++ * provider applies the ISO margin. No PTSA/latency-allowance programming yet
++ * (as tegra124: the boot/upstream LA defaults stay).
++ */
++static int tegra210_mc_icc_set(struct icc_node *src, struct icc_node *dst)
++{
++	return 0;
++}
++
++static int tegra210_mc_icc_get_bw(struct icc_node *node, u32 *avg, u32 *peak)
++{
++	*avg = 0;
++	*peak = 0;
++
++	return 0;
++}
++
++static struct icc_node_data *
++tegra210_mc_of_icc_xlate_extended(const struct of_phandle_args *spec, void *data)
++{
++	struct tegra_mc *mc = icc_provider_to_tegra_mc(data);
++	const struct tegra_mc_client *client;
++	unsigned int i, idx = spec->args[0];
++	struct icc_node_data *ndata;
++	struct icc_node *node;
++
++	list_for_each_entry(node, &mc->provider.nodes, node_list) {
++		if (node->id != idx || !node->data)
++			continue;
++
++		ndata = kzalloc(sizeof(*ndata), GFP_KERNEL);
++		if (!ndata)
++			return ERR_PTR(-ENOMEM);
++
++		client = node->data;
++		ndata->node = node;
++
++		switch (client->swgroup) {
++		case TEGRA_SWGROUP_DC:
++		case TEGRA_SWGROUP_DCB:
++		case TEGRA_SWGROUP_PTC:
++		case TEGRA_SWGROUP_VI:
++			/* these clients are isochronous by default */
++			ndata->tag = TEGRA_MC_ICC_TAG_ISO;
++			break;
++
++		default:
++			ndata->tag = TEGRA_MC_ICC_TAG_DEFAULT;
++			break;
++		}
++
++		return ndata;
++	}
++
++	for (i = 0; i < mc->soc->num_clients; i++) {
++		if (mc->soc->clients[i].id == idx)
++			return ERR_PTR(-EPROBE_DEFER);
++	}
++
++	dev_err(mc->dev, "invalid ICC client ID %u\n", idx);
++
++	return ERR_PTR(-EINVAL);
++}
++
++static const struct tegra_mc_icc_ops tegra210_mc_icc_ops = {
++	.xlate_extended = tegra210_mc_of_icc_xlate_extended,
++	.aggregate = icc_std_aggregate,
++	.get_bw = tegra210_mc_icc_get_bw,
++	.set = tegra210_mc_icc_set,
++};
++
+ const struct tegra_mc_soc tegra210_mc_soc = {
+ 	.clients = tegra210_mc_clients,
+ 	.num_clients = ARRAY_SIZE(tegra210_mc_clients),
+@@ -1295,6 +1374,7 @@ const struct tegra_mc_soc tegra210_mc_soc = {
+ 	.resets = tegra210_mc_resets,
+ 	.num_resets = ARRAY_SIZE(tegra210_mc_resets),
+ 	.ops = &tegra30_mc_ops,
++	.icc_ops = &tegra210_mc_icc_ops,
+ 	.regs = &tegra20_mc_regs,
+ 	.handle_irq = tegra30_mc_irq_handlers,
+ 	.num_interrupts = ARRAY_SIZE(tegra30_mc_irq_handlers),

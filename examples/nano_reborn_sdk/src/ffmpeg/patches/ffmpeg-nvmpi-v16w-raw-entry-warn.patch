@@ -1,0 +1,95 @@
+--- a/libavcodec/nvmpi_dec.c
++++ b/libavcodec/nvmpi_dec.c
+@@ -128,6 +128,8 @@
+ 	/* nvmpi-flush-v15b: avcC/hvcC input, the first data packet after a
+ 	 * create is checked for in-band parameter sets (nvmpi_dec_prime). */
+ 	int ps_check;
++	/* nvmpi-gdr-v16w: the raw-stream non-IDR entry warning (nvmpi_dec_put_pkt). */
++	int rawentry_check;        //the next data packet is the first since a create / flush
+ } nvmpiDecodeContext;
+ 
+ /* ------------------------------------------------------------------ */
+@@ -205,6 +207,45 @@
+ 	return 0;
+ }
+ 
++//1 when an H.264 Annex-B packet carries a non-IDR slice (NAL type 1) and no
++//IDR slice (NAL type 5): a picture a decoder can only start at as a recovery
++//point. Start codes cannot occur inside a NAL (emulation prevention), so a
++//plain scan is exact.
++static int nvmpi_dec_h264_nonidr(const uint8_t *p, int n)
++{
++	int i, t, slice = 0;
++
++	for (i = 0; i + 3 < n; i++) {
++		if (p[i] || p[i + 1] || p[i + 2] != 1)
++			continue;
++		t = p[i + 3] & 0x1f;
++		if (t == 5)
++			return 0;
++		if (t == 1)
++			slice = 1;
++		i += 2;
++	}
++	return slice;
++}
++
++//1 when an H.264 Annex-B packet carries a slice NAL (types 1 .. 5): the
++//packet that starts a picture (a packet with only SPS / PPS / SEI / AUD does
++//not, so it does not use up the entry check).
++static int nvmpi_dec_h264_vcl(const uint8_t *p, int n)
++{
++	int i, t;
++
++	for (i = 0; i + 3 < n; i++) {
++		if (p[i] || p[i + 1] || p[i + 2] != 1)
++			continue;
++		t = p[i + 3] & 0x1f;
++		if (t >= 1 && t <= 5)
++			return 1;
++		i += 2;
++	}
++	return 0;
++}
++
+ //Prime a newly created libnvmpi decoder (init, and the flush re-create of
+ //nvmpi-flush-v15) with out-of-band parameter sets; see the comment at its
+ //call in nvmpi_init_decoder. Annex-B extradata (SPS/PPS, mpeg2/mpeg4
+@@ -226,6 +267,7 @@
+ 	int ps_size;
+ 
+ 	nvmpi_context->ps_check = 0;
++	nvmpi_context->rawentry_check = 1;     //nvmpi-gdr-v16w: a new entry begins
+ 	if (nvmpi_dec_annexb(avctx->extradata, avctx->extradata_size))
+ 	{
+ 		nvPacket packet = {0};
+@@ -618,6 +660,29 @@
+ 		}
+ 	}
+ 
++	/* nvmpi-gdr-v16w: libnvmpi sets GDR_STREAM on every H.264 create, so
++	 * the Nano's R36 decoder starts at a non-IDR recovery point too (in our
++	 * tests container seeks and entries were exact, with no leading
++	 * picture output). A raw elementary stream that starts there (a cut
++	 * stream, no pts) behaves differently: in our tests on the Nano the
++	 * decoder output the open-GOP leading pictures of such a cut (references
++	 * missing) before the entry, which the
++	 * software h264 decoder drops, and without a pts they cannot be told
++	 * apart here. Say so once per such entry; nothing is dropped. The entry
++	 * is the first packet with a slice: a packet with only parameter sets or
++	 * SEI (a caller that feeds one NAL unit at a time) does not use it up.
++	 * Any input without a pts qualifies, not only a raw elementary stream. */
++	if (nvmpi_context->rawentry_check &&
++	    (avctx->codec_id != AV_CODEC_ID_H264 || nvmpi_dec_h264_vcl(pkt->data, size))) {
++		nvmpi_context->rawentry_check = 0;
++		if (avctx->codec_id == AV_CODEC_ID_H264 && pkt->pts == AV_NOPTS_VALUE &&
++		    nvmpi_dec_h264_nonidr(pkt->data, size))
++			av_log(avctx, AV_LOG_WARNING, "nvmpi: H.264 entry at a non-IDR picture without a pts (a raw "
++			       "elementary stream, or input without timestamps): pictures that precede it in display "
++			       "order (open-GOP leading pictures, references missing) may be output; the software h264 "
++			       "decoder drops them\n");
++	}
++
+ 	packet.payload_size=size;
+ 	packet.payload=pkt->data;
+ 	packet.pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : NVMPI_DEC_NOPTS_US;

@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Jetson-IO add-on: Adafruit I2S MEMS microphone breakout (SPH0645LM4H).
+ *
+ * The microphone has no control bus and needs no codec node. It works only with
+ * 64 bit clocks per frame, so I2S4 always runs with 32-bit slots here; the audio
+ * hub converts when a program records in another format.
+ *
+ * Copyright (c) 2019-2021 NVIDIA CORPORATION. All rights reserved.
+ * Copyright (c) 2026 Nano Reborn contributors
+ */
+/dts-v1/;
+/plugin/;
+
+#define HDR40_I2S_DIN
+#include "jetson-nano-hdr40-i2s.dtsi"
+
+/ {
+	overlay-name = "Adafruit SPH0645LM4H";
+	jetson-header-name = "Jetson 40pin Header";
+	compatible = "nvidia,p3450-0000";
+};
+
+&i2s4_cif_ep {
+	convert-sample-format = "s32_le";
+};

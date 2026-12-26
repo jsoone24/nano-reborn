@@ -1,0 +1,174 @@
+--- a/nvmap_dmabuf.c
++++ b/nvmap_dmabuf.c
+@@ -89,10 +89,12 @@
+ 	return 0;
+ }
+ 
+-static int nvmap_dmabuf_attach(struct dma_buf *dmabuf, struct device *dev,
++static int nvmap_dmabuf_attach(struct dma_buf *dmabuf,
+ 			       struct dma_buf_attachment *attach)
+ {
+ 	struct nvmap_handle_info *info = dmabuf->priv;
++
++	struct device *dev = attach->dev;
+ 
+ 	trace_nvmap_dmabuf_attach(dmabuf, dev);
+ 
+@@ -403,52 +405,7 @@
+ 	kfree(info);
+ }
+ 
+-static int nvmap_dmabuf_begin_cpu_access(struct dma_buf *dmabuf,
+-					  size_t start, size_t len,
+-					  enum dma_data_direction dir)
+-{
+-	struct nvmap_handle_info *info = dmabuf->priv;
+-
+-	trace_nvmap_dmabuf_begin_cpu_access(dmabuf, start, len);
+-	return __nvmap_do_cache_maint(NULL, info->handle, start, start + len,
+-				      NVMAP_CACHE_OP_WB_INV, false);
+-}
+-
+-static void nvmap_dmabuf_end_cpu_access(struct dma_buf *dmabuf,
+-				       size_t start, size_t len,
+-				       enum dma_data_direction dir)
+-{
+-	struct nvmap_handle_info *info = dmabuf->priv;
+-
+-	trace_nvmap_dmabuf_end_cpu_access(dmabuf, start, len);
+-	__nvmap_do_cache_maint(NULL, info->handle,
+-				   start, start + len,
+-				   NVMAP_CACHE_OP_WB, false);
+-}
+-
+-static void *nvmap_dmabuf_kmap(struct dma_buf *dmabuf, unsigned long page_num)
+-{
+-	struct nvmap_handle_info *info = dmabuf->priv;
+-
+-	trace_nvmap_dmabuf_kmap(dmabuf);
+-	return __nvmap_kmap(info->handle, page_num);
+-}
+-
+-static void nvmap_dmabuf_kunmap(struct dma_buf *dmabuf,
+-		unsigned long page_num, void *addr)
+-{
+-	struct nvmap_handle_info *info = dmabuf->priv;
+-
+-	trace_nvmap_dmabuf_kunmap(dmabuf);
+-	__nvmap_kunmap(info->handle, page_num, addr);
+-}
+-
+-static void *nvmap_dmabuf_kmap_atomic(struct dma_buf *dmabuf,
+-				      unsigned long page_num)
+-{
+-	WARN(1, "%s() can't be called from atomic\n", __func__);
+-	return NULL;
+-}
++#include "nvmap-cpu-map.h"
+ 
+ int __nvmap_map(struct nvmap_handle *h, struct vm_area_struct *vma)
+ {
+@@ -489,9 +446,9 @@
+ 	}
+ 	priv->handle = h;
+ 
+-	vma->vm_flags |= VM_SHARED | VM_DONTEXPAND |
++	vm_flags_set(vma, VM_SHARED | VM_DONTEXPAND |
+ 			  VM_DONTDUMP | VM_DONTCOPY |
+-			  (h->heap_pgalloc ? 0 : VM_PFNMAP);
++			  (h->heap_pgalloc ? 0 : VM_PFNMAP));
+ 	vma->vm_ops = &nvmap_vma_ops;
+ 	BUG_ON(vma->vm_private_data != NULL);
+ 	vma->vm_private_data = priv;
+@@ -509,21 +466,6 @@
+ 	return __nvmap_map(info->handle, vma);
+ }
+ 
+-static void *nvmap_dmabuf_vmap(struct dma_buf *dmabuf)
+-{
+-	struct nvmap_handle_info *info = dmabuf->priv;
+-
+-	trace_nvmap_dmabuf_vmap(dmabuf);
+-	return __nvmap_mmap(info->handle);
+-}
+-
+-static void nvmap_dmabuf_vunmap(struct dma_buf *dmabuf, void *vaddr)
+-{
+-	struct nvmap_handle_info *info = dmabuf->priv;
+-
+-	trace_nvmap_dmabuf_vunmap(dmabuf);
+-	__nvmap_munmap(info->handle, vaddr);
+-}
+ 
+ static int nvmap_dmabuf_set_private(struct dma_buf *dmabuf,
+ 		struct device *dev, void *priv, void (*delete)(void *priv))
+@@ -593,15 +535,7 @@
+ 	.release	= nvmap_dmabuf_release,
+ 	.begin_cpu_access = nvmap_dmabuf_begin_cpu_access,
+ 	.end_cpu_access = nvmap_dmabuf_end_cpu_access,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+-	.map_atomic	= nvmap_dmabuf_kmap_atomic,
+-	.map		= nvmap_dmabuf_kmap,
+-	.unmap		= nvmap_dmabuf_kunmap,
+-#else
+-	.kmap_atomic	= nvmap_dmabuf_kmap_atomic,
+-	.kmap		= nvmap_dmabuf_kmap,
+-	.kunmap		= nvmap_dmabuf_kunmap,
+-#endif
++
+ 	.mmap		= nvmap_dmabuf_mmap,
+ 	.vmap		= nvmap_dmabuf_vmap,
+ 	.vunmap		= nvmap_dmabuf_vunmap,
+--- /dev/null
++++ b/nvmap-cpu-map.h
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Derived from nvmap_dmabuf.c, Copyright (c) 2012-2022 NVIDIA CORPORATION. */
++#ifndef NVMAP_CPU_MAP_H
++#define NVMAP_CPU_MAP_H
++#include <linux/iosys-map.h>
++
++/* Current DMA-BUF CPU access callbacks cover the entire exported buffer. */
++static int nvmap_dmabuf_begin_cpu_access(struct dma_buf *dmabuf,
++                                       enum dma_data_direction dir)
++{
++    struct nvmap_handle_info *info = dmabuf->priv;
++
++    trace_nvmap_dmabuf_begin_cpu_access(dmabuf, 0, dmabuf->size);
++    return __nvmap_do_cache_maint(NULL, info->handle, 0, dmabuf->size,
++                                 NVMAP_CACHE_OP_WB_INV, false);
++}
++
++static int nvmap_dmabuf_end_cpu_access(struct dma_buf *dmabuf,
++                                     enum dma_data_direction dir)
++{
++    struct nvmap_handle_info *info = dmabuf->priv;
++
++    trace_nvmap_dmabuf_end_cpu_access(dmabuf, 0, dmabuf->size);
++    return __nvmap_do_cache_maint(NULL, info->handle, 0, dmabuf->size,
++                                 NVMAP_CACHE_OP_WB, false);
++}
++
++static int nvmap_dmabuf_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
++{
++    struct nvmap_handle_info *info = dmabuf->priv;
++    void *address;
++
++    iosys_map_clear(map);
++    trace_nvmap_dmabuf_vmap(dmabuf);
++    /* The original provider returns NULL for a rejected or failed mapping. */
++    address = __nvmap_mmap(info->handle);
++    if (!address)
++        return -ENOMEM;
++    iosys_map_set_vaddr(map, address);
++    return 0;
++}
++
++static void nvmap_dmabuf_vunmap(struct dma_buf *dmabuf, struct iosys_map *map)
++{
++    struct nvmap_handle_info *info = dmabuf->priv;
++
++    trace_nvmap_dmabuf_vunmap(dmabuf);
++    __nvmap_munmap(info->handle, map->vaddr);
++}
++#endif

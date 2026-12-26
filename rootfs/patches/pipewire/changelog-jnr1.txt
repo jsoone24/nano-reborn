@@ -1,0 +1,21 @@
+pipewire (1.0.5-1ubuntu3.3+jnr1) noble; urgency=medium
+
+  * Nano Reborn local rebuild (not an Ubuntu upload).
+  * Fix use-after-free in the bluez5 SPA plugin when an adapter is removed
+    while its RegisterApplication() call is pending. WirePlumber 0.4.17
+    crashed with SIGSEGV in bluez_register_application_a2dp_reply() 127 ms
+    after s2idle resume on Jetson Nano, when the xHCI reset made bluetoothd
+    drop and re-add the Bluetooth adapters (1 of 3 cycles).
+    - d/p/bluez5-cancel-RegisterApplication-on-adapter-free.patch: keep the
+      pending A2DP/BAP RegisterApplication() calls in the adapter and cancel
+      them in adapter_free(); drop the untracked legacy RegisterEndpoint()
+      fallback (bluez 5.72 supports RegisterApplication()).
+    - Minimal backport of upstream ddab12a5aac54016e648c45cba3cc28ba8461fa8
+      ("bluez5: cancel RegisterApplication calls when adapter goes away") and
+      eec372ba9d50328c197a2e4cfffb4684f0cbff0e ("bluez5: require
+      RegisterApplication() support"); 1.6 branch 682b9710 and 8d44db1b,
+      first released in PipeWire 1.6.10.
+    - Upstream issue: https://gitlab.freedesktop.org/pipewire/pipewire/-/issues/5096
+      (LP: #2139019).
+
+ -- Nano Reborn <jnr@localhost>  Sat, 07 Nov 2026 00:00:00 +0000

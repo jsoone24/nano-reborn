@@ -1,0 +1,71 @@
+'\" t
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NANO\-REBORN 7 "2026\-12\-23" "Nano Reborn" "Miscellaneous"
+.SH NAME
+nano\-reborn \- overview of the Jetson Nano programs and documents on this system
+.SH DESCRIPTION
+Nano Reborn is a community image for the Jetson Nano with Ubuntu 24.04. This page lists what is special on this system.
+.SS Power and state of the board
+.TS
+l l.
+nvpmodel(8)	power modes and fan profiles
+jetson_clocks(1)	hold the clocks at their maximum
+tegrastats(1)	load, clocks, temperatures, power
+l4t_version.sh(1)	release of the driver files
+nv_get_dram_info(8)	size and clock of the memory
+nvidia\-bug\-report\-tegra.sh(8)	collect logs for a problem report
+verify\-protected(8)	check the files of the image
+.TE
+.SS GPU software
+.TS
+l l.
+nano\-reborn\-sdk(8)	install CUDA and the rest
+jnr\-samples(1)	build and run NVIDIA's sample programs
+jnr\-r32\-run(1)	run programs built for JetPack 4.6
+jsdk\-vpi1\-run(1)	run VPI 1.2 programs
+jsdk\-vpi1\-demo(1)	VPI 1.2 demos
+jsdk\-visionworks\-samples(1)	copy and build the VisionWorks samples
+jsdk\-visionworks\-run(1)	run VisionWorks programs
+jsdk\-cuda\-gdb10(1)	debug CUDA 10.2 programs
+jsdk\-cdi\-gen(8)	use the GPU in containers
+nvidia\-docker(1)	docker with the NVIDIA runtime
+jsdk\-egl\-x11(8)	EGL in X11 windows
+jnr\-r36\-gfx(1)	run with the R36 driver files only
+jnr\-vkclear(1)	test Vulkan windows
+jsdk_vkcompute(1)	test Vulkan compute
+.TE
+.SS Camera and video
+.TS
+l l.
+nvgstcapture\-1.0(1)	show a camera, take photos
+argus_camera(1)	camera window with settings
+nvargus\-daemon(8)	camera service
+jnr\-camera\-report(8)	report about camera problems
+jnr\-argus\-run(1)	GStreamer with CSI cameras
+nvgstplayer\-1.0(1)	play video
+gst\-install(1)	build another GStreamer version
+jnr\-hwenc(1)	encode H.264 and H.265 (also nvv4l2h264enc, nvv4l2h265enc in GStreamer)
+jnr\-jpeg(1)	JPEG hardware
+ffmpeg\-nvmpi(1)	FFmpeg with video hardware
+.TE
+.SS Connections
+.TS
+l l.
+jetson\-io(8)	40\-pin header
+usb\-device\-mode(8)	micro\-USB connection to a computer
+nmcli(1)	network and Wi\-Fi
+grdctl(1)	remote desktop
+.TE
+.SS Texts
+.TP
+.I /usr/share/doc/nano\-reborn/README
+About the image, and its known limits.
+.TP
+.I /usr/share/doc/nano\-reborn/L4T\-README
+Texts about the desktop, USB, Wi\-Fi, remote desktop and where to find more. The README icon on the desktop opens this folder.
+.TP
+.I /usr/share/doc/nano\-reborn/licenses
+Licence texts.
+.SH SEE ALSO
+.BR man (1)

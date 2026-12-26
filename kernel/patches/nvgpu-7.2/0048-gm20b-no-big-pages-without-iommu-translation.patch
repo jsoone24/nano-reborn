@@ -1,0 +1,23 @@
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -1044,6 +1044,20 @@
+ 		__nvgpu_set_enabled(g, NVGPU_CAN_RAILGATE, false);
+ 	}
+ 
++	/*
++	 * Big GMMU pages need a contiguous DMA address range, which only an
++	 * IOMMU gives. Stock T210 always ran the GPU behind the SMMU; with an
++	 * identity (bypass) domain nvgpu maps the physical SG chunks one by
++	 * one, and fixed-offset (CUDA UVA) mappings would still take the big
++	 * page size of their VA area without any check of physical alignment,
++	 * so a big PTE over a fragmented buffer covers unrelated memory. Apply
++	 * the gp10b/gv11b platform rule here: no IOMMU translation, no big
++	 * pages. Read by nvgpu_init_mm_vars() after this probe.
++	 */
++	platform->disable_bigpage = !nvgpu_iommuable(platform->g);
++	if (platform->disable_bigpage)
++		dev_info(dev, "no IOMMU translation: GMMU big pages disabled\n");
++
+ 	platform->g->clk.gpc_pll.id = GK20A_GPC_PLL;
+ 	if (tegra_get_chip_id() == TEGRA210) {
+ 		/* WAR for bug 1547668: Disable railgating and scaling

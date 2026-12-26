@@ -1,0 +1,68 @@
+--- a/gst-v4l2/gstv4l2object.c
++++ b/gst-v4l2/gstv4l2object.c
+@@ -2032,17 +2032,17 @@
+   /* ERRORS */
+ invalid_format:
+   {
+-    GST_DEBUG_OBJECT (v4l2object, "invalid format");
++    GST_DEBUG_OBJECT (v4l2object->dbg_obj, "invalid format");
+     return FALSE;
+   }
+ unhandled_format:
+   {
+-    GST_DEBUG_OBJECT (v4l2object, "unhandled format");
++    GST_DEBUG_OBJECT (v4l2object->dbg_obj, "unhandled format");
+     return FALSE;
+   }
+ unsupported_format:
+   {
+-    GST_DEBUG_OBJECT (v4l2object, "unsupported format");
++    GST_DEBUG_OBJECT (v4l2object->dbg_obj, "unsupported format");
+     return FALSE;
+   }
+ }
+@@ -2385,7 +2385,7 @@
+       || gst_value_list_get_size (&interlace_formats) > 0)
+     gst_structure_take_value (s, "interlace-mode", &interlace_formats);
+   else
+-    GST_WARNING_OBJECT (v4l2object, "Failed to determine interlace mode");
++    GST_WARNING_OBJECT (v4l2object->dbg_obj, "Failed to determine interlace mode");
+ 
+   g_value_unset(&interlace_formats);
+   return;
+--- a/gst-v4l2/v4l2_calls.c
++++ b/gst-v4l2/v4l2_calls.c
+@@ -961,7 +961,7 @@
+   /* ERRORS */
+ ctrl_failed:
+   {
+-    GST_WARNING_OBJECT (v4l2object,
++    GST_WARNING_OBJECT (v4l2object->dbg_obj,
+         _("Failed to get value for control %d on device '%s'."),
+         attribute_num, v4l2object->videodev);
+     return FALSE;
+@@ -996,7 +996,7 @@
+   /* ERRORS */
+ ctrl_failed:
+   {
+-    GST_WARNING_OBJECT (v4l2object,
++    GST_WARNING_OBJECT (v4l2object->dbg_obj,
+         _("Failed to set value %d for control %d on device '%s'."),
+         value, attribute_num, v4l2object->videodev);
+     return FALSE;
+@@ -1030,13 +1030,13 @@
+ 
+   d = g_datalist_id_get_data (&v4l2object->controls, field_id);
+   if (!d) {
+-    GST_WARNING_OBJECT (v4l2object,
++    GST_WARNING_OBJECT (v4l2object->dbg_obj,
+         "Control '%s' does not exist or has an unsupported type.",
+         g_quark_to_string (field_id));
+     return TRUE;
+   }
+   if (!G_VALUE_HOLDS (value, G_TYPE_INT)) {
+-    GST_WARNING_OBJECT (v4l2object,
++    GST_WARNING_OBJECT (v4l2object->dbg_obj,
+         "'int' value expected for control '%s'.", g_quark_to_string (field_id));
+     return TRUE;
+   }

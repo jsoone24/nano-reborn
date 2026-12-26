@@ -1,0 +1,30 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -71,3 +71,27 @@
+ 	assigned-clock-parents = <&tegra_car TEGRA210_CLK_PLL_P>;
+ 	assigned-clock-rates = <408000000>;
+ };
++
++/*
++ * PMC I/O pad supply voltages as the stock Nano DT sets them (L4T pmc@7000e400
++ * iopad-defaults: power-source-voltage 0 = 1.8 V). Upstream p3450 configures
++ * none of them, so after a cold boot they keep the PWR_DET reset value (3.3 V
++ * mode) while the stock board drives them at 1.8 V. Only the voltage selections
++ * are mirrored; stock's pex-io low-power and sdmmc voltage-switching entries
++ * are left to the upstream PCIe and SDHCI drivers. Applied as hogs of the PMC
++ * pinctrl device.
++ */
++&tegra_pmc {
++	pinctrl-names = "default";
++	pinctrl-0 = <&io_pads_stock_1v8>;
++
++	pinmux {
++		io_pads_stock_1v8: io-pads-stock-1v8 {
++			pads-1v8 {
++				pins = "audio", "audio-hv", "cam", "dbg", "dmic",
++				       "gpio", "pex-cntrl", "spi", "spi-hv", "uart";
++				power-source = <TEGRA_IO_PAD_VOLTAGE_1V8>;
++			};
++		};
++	};
++};

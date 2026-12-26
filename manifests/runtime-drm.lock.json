@@ -1,0 +1,15 @@
+{
+  "layer": "drm",
+  "provenance": "Versions, sizes and SHA-256 from Ubuntu's signed arm64 package indexes. The packages are unpacked, not installed.",
+  "packages": [
+    {
+      "package": "libdrm2",
+      "version": "2.4.125-1ubuntu0.1~24.04.2",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libd/libdrm/libdrm2_2.4.125-1ubuntu0.1~24.04.2_arm64.deb",
+      "filename": "libdrm2_2.4.125-1ubuntu0.1~24.04.2_arm64.deb",
+      "bytes": 42898,
+      "sha256": "6ed8a3f9da5fdc36a289503341a608c21fb33b77acf1604c83265c3f70ca9018"
+    }
+  ]
+}

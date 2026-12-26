@@ -1,0 +1,44 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-JPEG 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jnr\-jpeg \- JPEG hardware helper of the GStreamer elements nvjpegenc and nvjpegdec
+.SH SYNOPSIS
+.B /opt/nvidia\-gfx\-r32/libexec/jnr\-jpeg
+.SH DESCRIPTION
+You do not start this program yourself. The GStreamer elements
+.B nvjpegenc
+and
+.B nvjpegdec
+start it and send it pictures over standard input. It uses the JPEG hardware of the Tegra X1 with the driver files of Jetson Linux R32.7.6, which must stay out of the process of the caller.
+.PP
+It has no options. The messages between the elements and the program are described at the top of its source file,
+.IR jnr\-jpeg.cpp .
+.SH LIMITS
+The fallback boot entry (v97) has the JPEG hardware turned off. Use
+.B jpegenc
+and
+.B jpegdec
+there.
+.SH EXIT STATUS
+.TP
+.B 0
+The caller closed the input.
+.TP
+.B 65
+Refused: driver files of another release are in the process.
+.TP
+.B 66
+Not started in the way that the elements start it.
+.TP
+.B 70
+Input or output error.
+.SH EXAMPLES
+.nf
+gst\-launch\-1.0 videotestsrc num\-buffers=1 ! \e
+  video/x\-raw,format=I420,width=1920,height=1080 ! \e
+  nvjpegenc ! filesink location=test.jpg
+gst\-inspect\-1.0 nvjpegenc
+.fi
+.SH SEE ALSO
+.BR jnr\-hwenc (1)

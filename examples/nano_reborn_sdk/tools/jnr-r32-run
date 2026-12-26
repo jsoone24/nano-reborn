@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+# jnr-r32-run: start a program that was built for Jetson Linux R32 (JetPack 4.6, CUDA 10.2).
+#
+#   jnr-r32-run PROGRAM [ARGS...]
+#
+# "jnr-samples run" uses it for the Multimedia API, Argus and CUDA 10.2 samples. The image has the libraries of two driver
+# generations, R32 and R36, and many have the same file name. One process must load only one generation. Therefore:
+# - the program gets a clean environment (env -i), without the library paths and EGL settings of the desktop;
+# - LD_LIBRARY_PATH names the R32 folders only: Argus, driver, CUDA 10.2 and libnvosd;
+# - the loader does not read ld.so.cache (--inhibit-cache), which leads to R36 libraries;
+# - EGL gets the R32 vendor file. With DISPLAY set, it also gets the project's X11 platform, which windows need under
+#   Xwayland.
+# A camera sample needs the running nvargus-daemon, as every Argus program does.
+# JNR_R32_KEEP_ENV=NAME[,NAME...] passes more variables to the program.
+set -eu
+KIT=/opt/nano-reborn/sdk-kit
+G3=/opt/nvidia-gfx-r32/current
+EGLX=$KIT/egl-x11
+NONE=$KIT/argus-r32/empty
+die() { echo "jnr-r32-run: $1" >&2; exit "$2"; }
+[ $# -ge 1 ] || die "usage: jnr-r32-run PROGRAM [ARGS...]" 64
+[ -d "$G3/lib" ] || die "no R32 driver files in $G3" 69
+case $1 in
+*/*) prog=$1 ;;
+*) prog=$(command -v -- "$1") || die "$1: not found" 127 ;;
+esac
+[ -f "$prog" ] && [ -x "$prog" ] || die "$prog: no such program" 127
+shift
+platform=$NONE/none.json
+if [ -n "${DISPLAY:-}" ] && [ -r "$EGLX/json/15_jnr_xlib.json" ] && [ -r "$EGLX/lib/libjnr-egl-xlib.so.1" ]; then
+	platform=$EGLX/json/15_jnr_xlib.json
+	set -- EGL_PLATFORM=x11 -- "$@"
+else
+	set -- -- "$@"
+fi
+# variables of the caller that stay, in front of the "--"
+for v in DISPLAY XAUTHORITY XDG_RUNTIME_DIR USER TERM $(printf '%s' "${JNR_R32_KEEP_ENV:-}" | tr , ' '); do
+	case $v in
+	LD_* | __EGL* | __GLX* | EGL_* | PYTHON* | *[!A-Za-z0-9_]* | [0-9]*) die "$v: this variable cannot be passed on" 65 ;;
+	esac
+	eval "val=\${$v:-}"
+	[ -z "$val" ] || set -- "$v=$val" "$@"
+done
+n=0
+for a in "$@"; do
+	[ "$a" = -- ] && break
+	n=$((n + 1))
+done
+# turn "VAR=x ... -- ARGS" into "VAR=x ... LOADER --inhibit-cache PROGRAM ARGS"
+i=0
+total=$#
+while [ $i -lt "$total" ]; do
+	a=$1
+	shift
+	if [ $i -eq $n ]; then
+		set -- "$@" /lib/ld-linux-aarch64.so.1 --inhibit-cache "$prog"
+	else
+		set -- "$@" "$a"
+	fi
+	i=$((i + 1))
+done
+exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="${HOME:-/}" LANG="${LANG:-C.UTF-8}" \
+	LD_LIBRARY_PATH="$KIT/argus-r32/lib:$G3/lib:$KIT/cudagdb10-r32/cuda-10.2/lib64:$KIT/samples-r32/lib" \
+	__EGL_VENDOR_LIBRARY_FILENAMES="$G3/share/glvnd/egl_vendor.d/10_nvidia.json" \
+	__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS="$NONE" __EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES="$platform" \
+	GDK_BACKEND=x11 JNR_GFX_GENERATION=r32.7.6 "$@"

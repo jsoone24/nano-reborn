@@ -1,0 +1,37 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -1798,8 +1798,16 @@
+ 		memcpy(in, buf, sizeof(*in));
+ 		big = in->big_page_size ? in->big_page_size :
+ 			g->ops.mm.get_default_big_page_size();
++		/*
++		 * With big pages disabled (no IOMMU translation, 0048) the
++		 * characteristics report no big page size and a caller can ask
++		 * for an all-small VM (big_page_size 0); "big" then only selects
++		 * the PDE coverage of the default layout.
++		 */
+ 		if (!is_power_of_2(big) ||
+-		    !(big & nvgpu_mm_get_available_big_page_sizes(g)))
++		    (!mm->disable_bigpage &&
++		     !(big & nvgpu_mm_get_available_big_page_sizes(g))) ||
++		    (mm->disable_bigpage && in->big_page_size))
+ 			return -EINVAL;
+ 		err = r36x_alloc_as(in, g->ops.mm.get_mmu_levels(g, big)[0].lo_bit[0],
+ 				    mm->channel.kernel_size, 1ULL << NV_GMMU_VA_RANGE,
+@@ -1811,7 +1819,15 @@
+ 		 * VM (passed through below), but hard-codes the 56 GiB
+ 		 * small/big split and the platform-wide unified flag.
+ 		 */
+-		if (!err && (vm.needs_split_param || vm.needs_unified_param || !vm.big_pages))
++		/*
++		 * An all-small VM (big pages disabled) has no small/big split,
++		 * so the unified-vs-split distinction is moot and R32 VM init
++		 * needs no per-AS parameter. Otherwise a VM without big pages
++		 * would not match the R32 layout and stays refused.
++		 */
++		if (!err && (vm.needs_split_param ||
++			     (vm.needs_unified_param && vm.big_pages) ||
++			     (!vm.big_pages && !mm->disable_bigpage)))
+ 			err = -EINVAL;
+ 		if (err) {
+ 			nvgpu_warn(g, "R36 ALLOC_AS refused: big %u flags %#x range %#llx-%#llx split %#llx",

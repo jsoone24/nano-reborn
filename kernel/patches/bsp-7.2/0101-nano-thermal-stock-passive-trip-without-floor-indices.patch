@@ -1,0 +1,99 @@
+arm64: tegra: p3450 nvgpu: stock 97 C CPU passive trip, no cooling-state floors
+
+Replaces the BSP 0062 floors (CPU-zone trips at 94/97 C forcing cpufreq state
+>= 6/10 and GPU devfreq >= 3/7). Those indices depend on the length of the CPU
+OPP and GPU devfreq tables (speedo/SKU) and were a workaround for the missing
+thermal trend that BSP 0100 restores.
+
+- cpu-passive-jnr moves from 90 C to the stock 97 C (tegra210-porg-
+  thermal.dtsi cpu_throttle). The 90 C value only existed because upstream
+  p3450 had a 96.5 C critical trip, which BSP 0056 turned into the fan's
+  active trip.
+- The CPU zone's passive trip also caps the GPU devfreq with THERMAL_NO_LIMIT
+  bounds.
+- Hysteresis stays 2 C: step_wise holds the states above 97 C, steps them
+  down between 95 and 97 C and releases them below 95 C.
+
+The upstream hot trip (98.5 C, soctherm heavy throttle) and the critical trips
+are unchanged.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -100,8 +100,9 @@
+  * Thermal/power-monitor parity with the stock Nano DT.
+  * - CPU passive throttling: cpufreq-dt (driven by the T210 DFLL through
+  *   tegra124-cpufreq) becomes a cooling device and cpu-thermal gains a
+- *   passive trip. Stock uses 97 C with a 102 C critical; upstream p3450 keeps
+- *   its 96.5 C board critical, so the passive trip sits below it at 90 C.
++ *   passive trip at the stock 97 C (tegra210-porg-thermal.dtsi cpu_throttle;
++ *   BSP 0101 moved it from 90 C once BSP 0056 had turned the upstream 96.5 C
++ *   board trip from critical into the fan's active trip).
+  * - PMIC-Die zone on the MAX77620 thermal alarm (stock: active trip at
+  *   120 C, no cooling map). Needs CONFIG_MAX77620_THERMAL.
+  * - INA3221 rail monitor at 0x40 on the VI I2C bus (stock i2c@546c0000, 5 mOhm
+@@ -119,7 +120,7 @@
+ &{/thermal-zones/cpu-thermal} {
+ 	trips {
+ 		cpu_passive_jnr: cpu-passive-jnr {
+-			temperature = <90000>;
++			temperature = <97000>;
+ 			hysteresis = <2000>;
+ 			type = "passive";
+ 		};
+@@ -328,45 +329,20 @@
+ };
+ 
+ /*
+- * Guaranteed throttle floors on the hottest zone. Stock L4T throttles CPU and
+- * GPU together ("cpu-balanced"/"gpu-balanced"). Above these CPU-zone trips the
+- * cooling devices are held at least at the lower bound, so the throttle cannot
+- * fall back while the board stays hot.
++ * The passive trip of the CPU zone caps the GPU devfreq as well as cpufreq.
++ * Stock "cpu-balanced" caps the CPU and the multimedia buses only and relies on
++ * gpu-balanced at 97.5 C; that trip is kept (BSP 0061). With the stock thermal
++ * trend (BSP 0100) step_wise raises both states while the zone stays above 97
++ * C, holds them while it cools, steps down inside the 2 C hysteresis and
++ * releases below 95 C, so no cooling-state indices are needed (BSP 0101
++ * replaces the BSP 0062 floors, whose indices depended on the OPP and devfreq
++ * table lengths).
+  */
+ &{/thermal-zones/cpu-thermal} {
+-	trips {
+-		cpu_floor1_jnr: cpu-floor1-jnr {
+-			temperature = <94000>;
+-			hysteresis = <3000>;
+-			type = "passive";
+-		};
+-
+-		cpu_floor2_jnr: cpu-floor2-jnr {
+-			temperature = <97000>;
+-			hysteresis = <3000>;
+-			type = "passive";
+-		};
+-	};
+-
+ 	cooling-maps {
+-		map-floor1-cpu-jnr {
+-			trip = <&cpu_floor1_jnr>;
+-			cooling-device = <&{/cpus/cpu@0} 6 0xffffffff>;
+-		};
+-
+-		map-floor1-gpu-jnr {
+-			trip = <&cpu_floor1_jnr>;
+-			cooling-device = <&{/gpu@57000000} 3 0xffffffff>;
+-		};
+-
+-		map-floor2-cpu-jnr {
+-			trip = <&cpu_floor2_jnr>;
+-			cooling-device = <&{/cpus/cpu@0} 10 0xffffffff>;
+-		};
+-
+-		map-floor2-gpu-jnr {
+-			trip = <&cpu_floor2_jnr>;
+-			cooling-device = <&{/gpu@57000000} 7 0xffffffff>;
++		map-gpu-devfreq-jnr {
++			trip = <&cpu_passive_jnr>;
++			cooling-device = <&{/gpu@57000000} THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+ 		};
+ 	};
+ };

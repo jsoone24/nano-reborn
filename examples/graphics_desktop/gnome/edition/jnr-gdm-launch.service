@@ -1,0 +1,17 @@
+# Headless-safe GDM start.
+# The display-manager alias of gdm.service is NOT enabled in the image, so graphical.target never
+# pulls GDM directly (gdm.service Conflicts=getty@tty1.service would stop the console getty even when
+# a condition later skipped GDM). This oneshot starts GDM only when a display is connected at boot,
+# or later through 61-jnr-gdm-hotplug.rules. Opt-out: touch /etc/jnr-desktop/disabled.
+[Unit]
+Description=Start GDM when a display is connected
+After=systemd-udev-settle.service systemd-user-sessions.service
+ConditionPathExists=!/etc/jnr-desktop/disabled
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/libexec/jnr-desktop-display-connected
+ExecStart=/usr/bin/systemctl --no-block start gdm.service
+
+[Install]
+WantedBy=graphical.target multi-user.target

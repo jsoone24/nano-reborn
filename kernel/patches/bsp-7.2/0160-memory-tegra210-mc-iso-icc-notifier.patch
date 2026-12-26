@@ -1,0 +1,108 @@
+memory: tegra210-mc: notify ISO interconnect changes (display PTSA)
+
+The display/VI PTSA registers are programmed by the jnr_t210_disp_ptsa module
+from the aggregated DC/DCB/VI interconnect peaks, which it reads on a 100 ms
+poll. A modeset that raises a head's bandwidth (adding a 4K60 head next to a
+1080p144 one) then scans out with the old DIS/DISB/RING1 shares for up to one
+poll period. That is a possible cause of dual-head underflows.
+
+- A blocking notifier chain, called from the MC provider's set callback
+  for DC, DCB and VI sources, after aggregation and before the EMC rate is
+  applied, inside the same icc_set_bw() that tegra-drm issues before the
+  commit. Exported tegra210_mc_icc_register_notifier() /
+  tegra210_mc_icc_unregister_notifier(); a callback must not use the
+  interconnect API (the bandwidth lock is held).
+- tegra_mc.icc_iso_notify (bool 0644, default Y): N sends nothing.
+- tegra_mc.icc_iso_notifications (0444): notifications sent.
+
+The consumer is jnr_t210_disp_ptsa v4 (icc_sync=1); the module still
+loads on kernels without this patch.
+
+--- a/drivers/memory/tegra/tegra210.c
++++ b/drivers/memory/tegra/tegra210.c
+@@ -4,7 +4,10 @@
+  */
+ 
+ #include <linux/device.h>
++#include <linux/export.h>
+ #include <linux/interconnect-provider.h>
++#include <linux/moduleparam.h>
++#include <linux/notifier.h>
+ #include <linux/of.h>
+ #include <linux/slab.h>
+ 
+@@ -1294,8 +1297,55 @@ static const struct tegra_mc_intmask tegra210_mc_intmasks[] = {
+  * provider applies the ISO margin. No PTSA/latency-allowance programming yet
+  * (as tegra124: the boot/upstream LA defaults stay).
+  */
++/*
++ * BSP 0160. The display/VI PTSA is programmed outside this file (the
++ * jnr_t210_disp_ptsa module) from the aggregated ISO peaks, which it read only
++ * on a poll (100 ms). A modeset that raises a head's bandwidth (two heads: DP
++ * 1080p144 + HDMI 4K60) then scanned out for up to one poll period with the old
++ * head shares. Tell a subscriber synchronously, from the same icc_set_bw() that
++ * tegra-drm issues before the commit, so it can reprogram first.
++ * icc_iso_notify=N: no notifications.
++ */
++static BLOCKING_NOTIFIER_HEAD(tegra210_mc_icc_chain);
++
++static bool icc_iso_notify = true;
++module_param(icc_iso_notify, bool, 0644);
++MODULE_PARM_DESC(icc_iso_notify,
++		 "Notify subscribers (display PTSA) of T210 DC/DCB/VI ICC changes (BSP 0160, default Y)");
++
++static unsigned long icc_iso_notifications;
++module_param(icc_iso_notifications, ulong, 0444);
++MODULE_PARM_DESC(icc_iso_notifications, "T210 ISO ICC notifications sent (BSP 0160)");
++
++int tegra210_mc_icc_register_notifier(struct notifier_block *nb)
++{
++	return blocking_notifier_chain_register(&tegra210_mc_icc_chain, nb);
++}
++EXPORT_SYMBOL_GPL(tegra210_mc_icc_register_notifier);
++
++int tegra210_mc_icc_unregister_notifier(struct notifier_block *nb)
++{
++	return blocking_notifier_chain_unregister(&tegra210_mc_icc_chain, nb);
++}
++EXPORT_SYMBOL_GPL(tegra210_mc_icc_unregister_notifier);
++
+ static int tegra210_mc_icc_set(struct icc_node *src, struct icc_node *dst)
+ {
++	const struct tegra_mc_client *client = src->data;
++
++	if (!client || !READ_ONCE(icc_iso_notify))
++		return 0;
++	switch (client->swgroup) {
++	case TEGRA_SWGROUP_DC:
++	case TEGRA_SWGROUP_DCB:
++	case TEGRA_SWGROUP_VI:
++		icc_iso_notifications++;
++		blocking_notifier_call_chain(&tegra210_mc_icc_chain,
++					     TEGRA210_MC_ICC_ISO_CHANGE, src);
++		break;
++	default:
++		break;
++	}
+ 	return 0;
+ }
+ 
+--- a/include/soc/tegra/mc.h
++++ b/include/soc/tegra/mc.h
+@@ -298,4 +298,16 @@ tegra_mc_get_carveout_info(struct tegra_mc *mc, unsigned int id,
+ 
+ extern const struct tegra_mc_regs tegra20_mc_regs;
+ 
++/*
++ * BSP 0160: Tegra210 isochronous ICC change notification. Called from the
++ * MC provider's set callback with the interconnect bandwidth lock held,
++ * after the request was aggregated and before the EMC rate is applied;
++ * data is the source struct icc_node (node->data its tegra_mc_client).
++ * A callback must not use the interconnect API. Declared as weak-safe
++ * symbols: an out-of-tree consumer looks them up with symbol_get().
++ */
++#define TEGRA210_MC_ICC_ISO_CHANGE	1
++int tegra210_mc_icc_register_notifier(struct notifier_block *nb);
++int tegra210_mc_icc_unregister_notifier(struct notifier_block *nb);
++
+ #endif /* __SOC_TEGRA_MC_H__ */

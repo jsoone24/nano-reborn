@@ -1,0 +1,34 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVARGUS\-DAEMON 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+nvargus\-daemon \- camera service for CSI cameras
+.SH SYNOPSIS
+.B systemctl
+.BR status | restart
+.B nvargus\-daemon.service
+.SH DESCRIPTION
+This service of NVIDIA Jetson Linux R32.7.6 controls the CSI cameras. The programs
+.BR nvgstcapture\-1.0 (1)
+and
+.BR argus_camera (1),
+the GStreamer element
+.B nvarguscamerasrc
+and programs with the Argus library use it.
+.PP
+The system starts it when the device tree describes the cameras. After a crash it starts again. Then start your camera program again.
+.PP
+The cameras also work on the fallback boot entry (v97), but it does not have all the error recovery. If a camera stops for good there, restart the service or the board.
+.SH FILES
+.TP
+.I /usr/share/doc/jnr\-argus\-watchdog/README
+Help for camera problems, and the switches of the service.
+.SH EXAMPLES
+.nf
+systemctl status nvargus\-daemon
+journalctl \-b \-u nvargus\-daemon
+sudo systemctl restart nvargus\-daemon
+.fi
+.SH SEE ALSO
+.BR jnr\-camera\-report (8),
+.BR jnr\-argus\-run (1)

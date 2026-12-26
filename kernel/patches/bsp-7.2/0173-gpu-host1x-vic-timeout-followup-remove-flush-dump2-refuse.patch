@@ -1,0 +1,80 @@
+drivers/gpu/host1x: VIC timeout follow-up (flush deferred puts in host1x_remove, refuse timeout_dump=2 while serialized)
+
+BSP 0173.
+
+(a) host1x_remove() did not flush the host1x_timeout_put workqueue; a deferred
+    put still queued at unbind/rmmod could use freed channel memory.
+    host1x_remove() now flushes it right after host1x_unregister(), before the
+    channel list and the hardware go.
+(b) host1x.timeout_dump=2 runs the upstream show_all(), which takes and drops
+    channel references synchronously inside the timeout work while the
+    per-engine claim is held; with the synchronous cancel of BSP 0171 a last
+    put there can deadlock (same engine or own channel). With
+    host1x.timeout_serialize=Y the work now dumps as level 1 and says so.
+    timeout_serialize=0 keeps the upstream level 2.
+
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -429,6 +429,15 @@ int host1x_timeout_put_init(void)
+ 	return host1x_timeout_put_wq ? 0 : -ENOMEM;
+ }
+ 
++/*
++ * BSP 0173: wait for every queued deferred put (host1x_remove(): a put
++ * queued before an unbind must not run on freed channel memory).
++ */
++void host1x_timeout_put_flush(void)
++{
++	flush_workqueue(host1x_timeout_put_wq);
++}
++
+ /* destroy_workqueue() drains: every deferred put has run */
+ void host1x_timeout_put_exit(void)
+ {
+--- a/drivers/gpu/host1x/cdma.h
++++ b/drivers/gpu/host1x/cdma.h
+@@ -102,6 +102,7 @@ struct host1x_channel;
+ void host1x_channel_put_deferred(struct host1x_channel *ch);
+ int host1x_timeout_put_init(void);
+ void host1x_timeout_put_exit(void);
++void host1x_timeout_put_flush(void);
+ 
+ #define cdma_to_channel(cdma) container_of(cdma, struct host1x_channel, cdma)
+ #define cdma_to_host1x(cdma) dev_get_drvdata(cdma_to_channel(cdma)->dev->parent)
+--- a/drivers/gpu/host1x/dev.c
++++ b/drivers/gpu/host1x/dev.c
+@@ -686,6 +686,12 @@ static void host1x_remove(struct platform_device *pdev)
+ 	struct host1x *host = platform_get_drvdata(pdev);
+ 
+ 	host1x_unregister(host);
++	/*
++	 * BSP 0173: the dump's deferred channel puts (0171) run before the
++	 * channel list and the hardware go away; the puts the client
++	 * unregistration just made may still be queued.
++	 */
++	host1x_timeout_put_flush();
+ 	host1x_debug_deinit(host);
+ 
+ 	pm_runtime_force_suspend(&pdev->dev);
+--- a/drivers/gpu/host1x/hw/cdma_hw.c
++++ b/drivers/gpu/host1x/hw/cdma_hw.c
+@@ -439,6 +439,19 @@ static void cdma_timeout_handle(struct work_struct *work, struct cdma_timeout_ta
+ 	 * show_all_no_fifo).
+ 	 */
+ 	dump = READ_ONCE(host1x_debug_timeout_dump);
++	/*
++	 * BSP 0173: the upstream dump (show_all()) takes and drops channel
++	 * references synchronously inside this work. With the per-engine
++	 * claim held, a last put there (release_channel() -> cdma_stop() ->
++	 * cancel_delayed_work_sync()) can wait for this work or for a
++	 * recovery waiting for the claim. Refused while serialized: dump 1.
++	 */
++	if (dump == 2 && tail->serial) {
++		dev_warn(host1x->dev,
++			 "timeout work: channel %u: host1x.timeout_dump=2 needs host1x.timeout_serialize=0, dumping as 1 (BSP 0173)\n",
++			 ch->id);
++		dump = 1;
++	}
+ 	if (dump == 2) {
+ 		dev_warn(host1x->dev,
+ 			 "timeout work: channel %u (%s), host1x.timeout_dump=2, upstream dump follows (BSP 0168)\n",

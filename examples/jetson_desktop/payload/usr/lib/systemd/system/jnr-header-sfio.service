@@ -1,0 +1,13 @@
+[Unit]
+Description=Nano Reborn: 40-pin header special-function pads to SFIO mode
+# After the GPIO/pinctrl drivers and debugfs are up; Jetson-IO's pinmux comes from the boot DTB.
+After=sysinit.target sys-kernel-debug.mount
+ConditionPathExists=/sys/class/gpio/export
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/jetson-desktop/header-sfio
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

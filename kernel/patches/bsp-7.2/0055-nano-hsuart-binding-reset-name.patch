@@ -1,0 +1,21 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -233,12 +233,18 @@
+ };
+ 
+ &uartb {
++	/* tegra30-hsuart binding (serial-tegra): reset named "serial", no reg-shift; as tegra210-p2180.dtsi */
+ 	compatible = "nvidia,tegra30-hsuart";
++	/delete-property/ reg-shift;
++	reset-names = "serial";
+ 	status = "okay";
+ };
+ 
+ &uartc {
++	/* tegra30-hsuart binding (serial-tegra): reset named "serial", no reg-shift; as tegra210-p2180.dtsi */
+ 	compatible = "nvidia,tegra30-hsuart";
++	/delete-property/ reg-shift;
++	reset-names = "serial";
+ 	status = "okay";
+ };
+ 

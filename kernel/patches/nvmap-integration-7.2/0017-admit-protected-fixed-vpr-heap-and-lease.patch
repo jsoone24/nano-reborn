@@ -1,0 +1,525 @@
+--- /dev/null
++++ b/include/linux/nvmap-vpr-lease.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __LINUX_NVMAP_VPR_LEASE_H
++#define __LINUX_NVMAP_VPR_LEASE_H
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++/*
++ * Kernel lease of physically contiguous, MC-protected VPR memory from nvmap's
++ * fixed VPR heap (nvmap.vpr_admit=1). The memory has no CPU mapping and must
++ * never be touched by the CPU. The lease pins nvmap's VPR provider; nvmap
++ * retirement waits until every lease is released. Fields are owned by nvmap:
++ * pass the structure back unchanged. Start from a zeroed structure.
++ */
++struct nvmap_vpr_lease {
++	void *owner;
++	u64 token;
++	phys_addr_t phys;
++	size_t bytes;
++};
++
++#if IS_ENABLED(CONFIG_TEGRA_NVMAP)
++int nvmap_vpr_lease_acquire(size_t bytes, struct nvmap_vpr_lease *lease);
++int nvmap_vpr_lease_release(struct nvmap_vpr_lease *lease);
++#else
++static inline int nvmap_vpr_lease_acquire(size_t bytes,
++					  struct nvmap_vpr_lease *lease)
++{
++	return -ENODEV;
++}
++
++static inline int nvmap_vpr_lease_release(struct nvmap_vpr_lease *lease)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif
+--- a/drivers/video/tegra/nvmap/nvmap-vpr-floor-provider.h
++++ b/drivers/video/tegra/nvmap/nvmap-vpr-floor-provider.h
+@@ -37,4 +37,17 @@
+ int nvmap_vpr_supplier_acquire(struct device *,struct nvmap_vpr_supplier *);
+ int nvmap_vpr_supplier_release(struct nvmap_vpr_supplier *);
+ int nvmap_vpr_supplier_set_floor(struct nvmap_vpr_supplier *,size_t);
++
++/* Fixed protected VPR (tegra210-vpr protector, boot parameter nvmap.vpr_admit).
++ * bind registers the floor provider for exactly the range the secure monitor
++ * accepted; admitted() re-checks that binding and the protector before any
++ * heap is created. The heap is published once; leases pin the provider through
++ * the supplier registry above and are drained by retire.
++ */
++struct nvmap_heap;
++int nvmap_vpr_fixed_bind(struct device *,phys_addr_t,size_t);
++bool nvmap_vpr_fixed_admitted(struct device *,phys_addr_t,size_t);
++int nvmap_vpr_fixed_heap_publish(struct nvmap_heap *);
++int nvmap_vpr_fixed_heap_withdraw(struct nvmap_heap *);
++int nvmap_vpr_fixed_retire(void);
+ #endif
+--- a/drivers/video/tegra/nvmap/nvmap_heap.h
++++ b/drivers/video/tegra/nvmap/nvmap_heap.h
+@@ -52,6 +52,16 @@
+ void nvmap_heap_debugfs_init(struct dentry *heap_root, struct nvmap_heap *heap);
+ 
+ int nvmap_query_heap_peer(struct nvmap_heap *heap);
++
++/* Protected fixed VPR heap only: whole-page kernel leases from the same owned
++ * pool as handle blocks (no CPU mapping, no cache maintenance). */
++struct nvmap_heap_allocation;
++struct nvmap_heap_allocation *nvmap_heap_protected_lease(struct nvmap_heap *heap,
++							 size_t bytes,
++							 phys_addr_t *physical);
++int nvmap_heap_protected_return(struct nvmap_heap *heap,
++				struct nvmap_heap_allocation *allocation,
++				phys_addr_t physical, size_t bytes);
+ size_t nvmap_query_heap_size(struct nvmap_heap *heap);
+ 
+ #endif
+--- a/drivers/video/tegra/nvmap/nvmap_heap.c
++++ b/drivers/video/tegra/nvmap/nvmap_heap.c
+@@ -45,6 +45,7 @@
+ #include "nvmap-cma-extent.h"
+ #include "nvmap-heap-provider.h"
+ #include "nvmap-carveout-geometry.h"
++#include "nvmap-vpr-floor-provider.h"
+ 
+ /*
+  * "carveouts" are platform-defined regions of physically contiguous memory
+@@ -89,6 +90,8 @@
+ 	struct nvmap_heap_provider provider;
+ 	struct nvmap_phys_pool fixed_pool;
+ 	int last_error;
++	/* Admitted fixed VPR: MC-protected, never CPU-mapped or cache-maintained. */
++	bool protected_vpr;
+ };
+ 
+ struct device *dma_dev_from_handle(unsigned long type)
+@@ -378,7 +381,8 @@
+ 	mutex_lock(&h->lock);
+ 
+ 	lb = container_of(b, struct list_block, block);
+-	nvmap_flush_heap_block(NULL, b, lb->size, lb->mem_prot);
++	if (!h->protected_vpr)
++		nvmap_flush_heap_block(NULL, b, lb->size, lb->mem_prot);
+     if (do_heap_free(b)) {
+         /* Corrupt ownership must not unlink storage or release the PM hold. */
+         WARN_ON(1);
+@@ -409,14 +413,23 @@
+     size_t checked_len;
+     u64 previous_mask;
+     bool mask_updated = false;
++    bool protected_vpr;
+     int error;
+ 
++    /* VPR is admitted only as the exact fixed range the secure monitor
++     * protected and nvmap bound (nvmap.vpr_admit=1); it has no CMA backing,
++     * no CPU access and no PM hooks. */
++    protected_vpr = co && co->dma_dev &&
++        co->usage_mask == NVMAP_HEAP_CARVEOUT_VPR && !co->cma_dev &&
++        co->no_cpu_access && !co->pm_ops.busy && !co->pm_ops.idle &&
++        nvmap_vpr_fixed_admitted(co->dma_dev, base, len);
+     /* Only an explicit ordinary supplier is admitted. Legacy/protected/IVM
+      * declarations require their own validated provider, never a fallback. */
+     if (!parent || !co || !co->dma_dev || !co->name || !co->name[0] ||
+         (co->usage_mask != NVMAP_HEAP_CARVEOUT_GENERIC &&
+-         co->usage_mask != NVMAP_HEAP_CARVEOUT_IRAM) ||
+-        co->is_ivm || co->resize || co->dma_info || co->no_cpu_access ||
++         co->usage_mask != NVMAP_HEAP_CARVEOUT_IRAM && !protected_vpr) ||
++        co->is_ivm || co->resize || co->dma_info ||
++        (co->no_cpu_access && !protected_vpr) ||
+         co->enable_static_dma_map || co->dma_dev->dma_mem ||
+         (!!co->pm_ops.busy != !!co->pm_ops.idle))
+         return NULL;
+@@ -453,8 +466,10 @@
+         h->provider.fixed = &h->fixed_pool;
+     }
+     /* Initial flush is needed for exclusive fixed backing. CMA contents are
+-     * not owned at construction; its actual zero supplier prepares each lease. */
+-    if (!co->cma_dev && nvmap_cache_maint_phys_range(NVMAP_CACHE_OP_WB_INV,
++     * not owned at construction; its actual zero supplier prepares each lease.
++     * Protected VPR was scrubbed before protection and is never CPU-touched. */
++    if (!co->cma_dev && !protected_vpr &&
++        nvmap_cache_maint_phys_range(NVMAP_CACHE_OP_WB_INV,
+                                       base, base + len, true, true))
+         goto fail;
+     previous_mask = h->dma_dev->coherent_dma_mask;
+@@ -466,6 +481,15 @@
+     wmb();
+     if (co->disable_dynamic_dma_map)
+         nvmap_dev->dynamic_dma_map_mask &= ~co->usage_mask;
++    if (protected_vpr) {
++        /* Publication is the last fallible step; nothing else is undone. */
++        if (nvmap_vpr_fixed_heap_publish(h))
++            goto fail;
++        h->protected_vpr = true;
++        nvmap_dev->cpu_access_mask &= ~co->usage_mask;
++        dev_info(parent, "created protected VPR heap %pa+%zu (fixed, no CPU access)\n",
++                 &base, len);
++    }
+     return h;
+ fail:
+     if (mask_updated)
+@@ -481,6 +505,9 @@
+ {
+     if (!heap)
+         return 0;
++    /* A live kernel lease (nvgpu secure buffer) keeps the protected heap. */
++    if (heap->protected_vpr && nvmap_vpr_fixed_heap_withdraw(heap))
++        return -EBUSY;
+     /* Caller must quiesce publication and drain actual handle/exporter users.
+      * A refused live heap is reported so its caller retains every owner. */
+     mutex_lock(&heap->lock);
+@@ -498,6 +525,52 @@
+     return 0;
+ }
+ 
++struct nvmap_heap_allocation *nvmap_heap_protected_lease(struct nvmap_heap *heap,
++                                                         size_t bytes,
++                                                         phys_addr_t *physical)
++{
++    struct nvmap_heap_allocation *allocation;
++    int error;
++
++    if (!heap || !physical || !bytes || bytes > SIZE_MAX - (PAGE_SIZE - 1))
++        return ERR_PTR(-EINVAL);
++    if (!heap->protected_vpr)
++        return ERR_PTR(-EPERM);
++    allocation = kzalloc(sizeof(*allocation), GFP_KERNEL);
++    if (!allocation)
++        return ERR_PTR(-ENOMEM);
++    mutex_lock(&heap->lock);
++    error = nvmap_heap_provider_alloc(&heap->provider, PAGE_ALIGN(bytes),
++                                      PAGE_SIZE, NULL, allocation);
++    mutex_unlock(&heap->lock);
++    if (error) {
++        kfree(allocation);
++        return ERR_PTR(error);
++    }
++    *physical = allocation->physical;
++    return allocation;
++}
++
++int nvmap_heap_protected_return(struct nvmap_heap *heap,
++                                struct nvmap_heap_allocation *allocation,
++                                phys_addr_t physical, size_t bytes)
++{
++    int error;
++
++    if (!heap || !allocation || !bytes || bytes > SIZE_MAX - (PAGE_SIZE - 1))
++        return -EINVAL;
++    if (!heap->protected_vpr)
++        return -EPERM;
++    mutex_lock(&heap->lock);
++    /* Exact original tuple only; a mismatch keeps every owner. */
++    error = nvmap_heap_provider_free(&heap->provider, physical,
++                                     PAGE_ALIGN(bytes), allocation);
++    mutex_unlock(&heap->lock);
++    if (!error)
++        kfree(allocation);
++    return error;
++}
++
+ int nvmap_heap_init(void)
+ {
+ 	ulong start_time = sched_clock();
+--- a/drivers/video/tegra/nvmap/nvmap_vpr.c
++++ b/drivers/video/tegra/nvmap/nvmap_vpr.c
+@@ -13,6 +13,11 @@
+ #include <linux/err.h>
+ #include <linux/list.h>
+ #include <linux/slab.h>
++#include <linux/export.h>
++#include <linux/mutex.h>
++#include <linux/nvmap-vpr-lease.h>
++#include <soc/tegra/tegra210-vpr.h>
++#include "nvmap_priv.h"
+ struct nvmap_vpr_supplier_record {
+  struct list_head list;
+  struct nvmap_vpr_supplier *consumer;
+@@ -179,3 +184,188 @@
+  else error=record->provider->set_floor(record->provider,floor);
+  up_read(&nvmap_vpr_floor_access);return error;
+ }
++
++/* ---- Fixed protected VPR (V4) ------------------------------------------- */
++static phys_addr_t nvmap_vpr_fixed_base;
++static size_t nvmap_vpr_fixed_size;
++static int nvmap_vpr_fixed_set_floor(struct nvmap_vpr_floor_provider *provider,
++                                     size_t floor)
++{
++ /* The whole fixed range is protected for the life of the boot. */
++ return floor <= *(const size_t *)provider->private ? 0 : -ENOSPC;
++}
++static struct nvmap_vpr_floor_provider nvmap_vpr_fixed_provider = {
++ .private = &nvmap_vpr_fixed_size,
++ .set_floor = nvmap_vpr_fixed_set_floor,
++};
++/* Order: lease lock -> floor registry -> heap lock. Never the reverse. */
++static DEFINE_MUTEX(nvmap_vpr_lease_lock);
++static struct nvmap_heap *nvmap_vpr_fixed_heap;
++static LIST_HEAD(nvmap_vpr_leases);
++struct nvmap_vpr_lease_record {
++ struct list_head list;
++ struct nvmap_vpr_supplier supplier;
++ struct nvmap_heap *heap;
++ struct nvmap_heap_allocation *allocation;
++ phys_addr_t phys;
++ size_t bytes;
++};
++
++int nvmap_vpr_fixed_bind(struct device *device, phys_addr_t base, size_t size)
++{
++ int error;
++ if (!device || !size)
++  return -EINVAL;
++ mutex_lock(&nvmap_vpr_lease_lock);
++ if (nvmap_vpr_fixed_provider.device) {
++  error = -EBUSY;
++ } else {
++  nvmap_vpr_fixed_base = base;
++  nvmap_vpr_fixed_size = size;
++  nvmap_vpr_fixed_provider.owner = THIS_MODULE;
++  nvmap_vpr_fixed_provider.device = device;
++  error = nvmap_vpr_floor_register(&nvmap_vpr_fixed_provider);
++  if (error) {
++   nvmap_vpr_fixed_provider.device = NULL;
++   nvmap_vpr_fixed_base = 0;
++   nvmap_vpr_fixed_size = 0;
++  }
++ }
++ mutex_unlock(&nvmap_vpr_lease_lock);
++ return error;
++}
++
++bool nvmap_vpr_fixed_admitted(struct device *device, phys_addr_t base,
++                              size_t size)
++{
++ phys_addr_t protected_base, protected_size;
++ bool admitted;
++ if (!device || !tegra210_vpr_get(&protected_base, &protected_size) ||
++     protected_base != base || protected_size != size)
++  return false;
++ down_read(&nvmap_vpr_floor_access);
++ admitted = nvmap_vpr_floor_bound == &nvmap_vpr_fixed_provider &&
++            !nvmap_vpr_floor_retiring &&
++            nvmap_vpr_fixed_provider.device == device &&
++            nvmap_vpr_fixed_base == base && nvmap_vpr_fixed_size == size;
++ up_read(&nvmap_vpr_floor_access);
++ return admitted;
++}
++
++int nvmap_vpr_fixed_heap_publish(struct nvmap_heap *heap)
++{
++ int error = 0;
++ if (!heap)
++  return -EINVAL;
++ mutex_lock(&nvmap_vpr_lease_lock);
++ if (nvmap_vpr_fixed_heap)
++  error = -EBUSY;
++ else
++  nvmap_vpr_fixed_heap = heap;
++ mutex_unlock(&nvmap_vpr_lease_lock);
++ return error;
++}
++
++int nvmap_vpr_fixed_heap_withdraw(struct nvmap_heap *heap)
++{
++ int error = 0;
++ mutex_lock(&nvmap_vpr_lease_lock);
++ if (nvmap_vpr_fixed_heap != heap)
++  error = 0;              /* never published: nothing to withdraw */
++ else if (!list_empty(&nvmap_vpr_leases))
++  error = -EBUSY;         /* a lease still owns heap pages */
++ else
++  nvmap_vpr_fixed_heap = NULL;
++ mutex_unlock(&nvmap_vpr_lease_lock);
++ return error;
++}
++
++/* Close new leases and wait for every lease holder to return its pages.
++ * Must not be called with the lease lock held (holders need it). */
++int nvmap_vpr_fixed_retire(void)
++{
++ if (!READ_ONCE(nvmap_vpr_fixed_provider.device))
++  return 0;
++ return nvmap_vpr_floor_retire(&nvmap_vpr_fixed_provider);
++}
++
++int nvmap_vpr_lease_acquire(size_t bytes, struct nvmap_vpr_lease *lease)
++{
++ struct nvmap_vpr_lease_record *record;
++ int error, cleanup;
++ if (!lease || !bytes || lease->owner || lease->token)
++  return -EINVAL;
++ record = kzalloc(sizeof(*record), GFP_KERNEL);
++ if (!record)
++  return -ENOMEM;
++ mutex_lock(&nvmap_vpr_lease_lock);
++ if (!nvmap_vpr_fixed_heap || !nvmap_vpr_fixed_provider.device) {
++  error = -ENODEV;
++  goto out;
++ }
++ /* Pins module/device and counts the lease for retirement drain. */
++ error = nvmap_vpr_supplier_acquire(nvmap_vpr_fixed_provider.device,
++                                    &record->supplier);
++ if (error)
++  goto out;
++ /* Protected pages come only from the fixed pool: no fallback. */
++ record->allocation = nvmap_heap_protected_lease(nvmap_vpr_fixed_heap, bytes,
++                                                 &record->phys);
++ if (IS_ERR(record->allocation)) {
++  error = PTR_ERR(record->allocation);
++  cleanup = nvmap_vpr_supplier_release(&record->supplier);
++  if (WARN_ON(cleanup))
++   record = NULL;         /* registry still references it: retain */
++  goto out;
++ }
++ record->heap = nvmap_vpr_fixed_heap;
++ record->bytes = bytes;
++ list_add_tail(&record->list, &nvmap_vpr_leases);
++ *lease = (struct nvmap_vpr_lease){ .owner = record,
++                                    .token = record->supplier.token,
++                                    .phys = record->phys, .bytes = bytes };
++ record = NULL;
++out:
++ mutex_unlock(&nvmap_vpr_lease_lock);
++ kfree(record);
++ return error;
++}
++EXPORT_SYMBOL_GPL(nvmap_vpr_lease_acquire);
++
++int nvmap_vpr_lease_release(struct nvmap_vpr_lease *lease)
++{
++ struct nvmap_vpr_lease_record *record, *found = NULL;
++ int error;
++ if (!lease || !lease->owner)
++  return -EINVAL;
++ mutex_lock(&nvmap_vpr_lease_lock);
++ list_for_each_entry(record, &nvmap_vpr_leases, list)
++  if (record == lease->owner) {
++   found = record;
++   break;
++  }
++ /* Validate the complete caller tuple before any mutation. */
++ if (!found)
++  error = -ENOENT;
++ else if (found->supplier.token != lease->token ||
++          found->phys != lease->phys || found->bytes != lease->bytes)
++  error = -EXDEV;
++ else
++  error = nvmap_heap_protected_return(found->heap, found->allocation,
++                                      found->phys, found->bytes);
++ if (!error) {
++  list_del(&found->list);
++  error = nvmap_vpr_supplier_release(&found->supplier);
++  if (WARN_ON(error))
++   found = NULL;            /* pages returned, registry record retained */
++ } else {
++  found = NULL;              /* every owner retained */
++ }
++ mutex_unlock(&nvmap_vpr_lease_lock);
++ if (!error) {
++  kfree(found);
++  memset(lease, 0, sizeof(*lease));
++ }
++ return error;
++}
++EXPORT_SYMBOL_GPL(nvmap_vpr_lease_release);
+--- a/drivers/video/tegra/nvmap/nvmap_init.c
++++ b/drivers/video/tegra/nvmap/nvmap_init.c
+@@ -38,6 +38,16 @@
+ #include "nvmap_priv.h"
+ #include "nvmap-cma-reserved.h"
+ #include "nvmap-carveout-geometry.h"
++#include "nvmap-vpr-floor-provider.h"
++#include <soc/tegra/tegra210-vpr.h>
++
++/* Boot parameter nvmap.vpr_admit (default 0 = no VPR heap, as before). */
++#undef MODULE_PARAM_PREFIX
++#define MODULE_PARAM_PREFIX "nvmap."
++static bool vpr_admit;
++module_param(vpr_admit, bool, 0444);
++MODULE_PARM_DESC(vpr_admit,
++		 "admit the tegra210-vpr protected fixed range as VPR heap 0x10000000");
+ 
+ 
+ 
+@@ -546,6 +556,47 @@
+ 	return 0;
+ }
+ 
++/* tegra_vpr_dev has static storage and is never freed. */
++static void nvmap_vpr_fixed_dev_release(struct device *dev)
++{
++}
++
++/*
++ * V4: admit the protector's fixed range as carveout 2 only when requested
++ * and the secure monitor accepted it. Anything else leaves carveout 2 exactly
++ * as before (absent, or refused by device_init).
++ */
++static void nvmap_vpr_fixed_admit(struct nvmap_platform_carveout *co)
++{
++	phys_addr_t base, size;
++	int err;
++
++	if (!vpr_admit)
++		return;
++	if (co->size || co->init_done || !co->dma_dev) {
++		pr_err("VPR carveout already declared; fixed VPR not admitted\n");
++		return;
++	}
++	if (!tegra210_vpr_get(&base, &size)) {
++		pr_warn("vpr_admit=1 but no protected VPR region: no VPR heap\n");
++		return;
++	}
++	device_initialize(co->dma_dev);
++	co->dma_dev->release = nvmap_vpr_fixed_dev_release;
++	err = nvmap_vpr_fixed_bind(co->dma_dev, base, size);
++	if (err) {
++		pr_err("fixed VPR provider bind failed: %d\n", err);
++		return;
++	}
++	co->base = base;
++	co->size = size;
++	co->cma_dev = NULL;
++	co->no_cpu_access = true;
++	co->enable_static_dma_map = false;
++	co->init_done = true;
++	pr_info("admitting protected fixed VPR %pa+%pa\n", &base, &size);
++}
++
+ /*
+  * Fills in the platform data either from the device tree or with the
+  * legacy path.
+@@ -574,6 +625,7 @@
+ 	}
+ 
+ 	/* VPR */
++	nvmap_vpr_fixed_admit(&nvmap_carveouts[2]);
+ 	if (!nvmap_carveouts[2].init_done) {
+ 		rmem.priv = &nvmap_carveouts[2];
+ 		err = nvmap_co_device_init(&rmem, &pdev->dev);
+--- a/drivers/video/tegra/nvmap/nvmap_dev.c
++++ b/drivers/video/tegra/nvmap/nvmap_dev.c
+@@ -65,6 +65,7 @@
+ #include "nvmap_ioctl.h"
+ #include "nvmap-debug-mapcount.h"
+ #include "nvmap-allocator-iommu.h"
++#include "nvmap-vpr-floor-provider.h"
+ 
+ #define NVMAP_CARVEOUT_KILLER_RETRY_TIME 100 /* msecs */
+ 
+@@ -1688,6 +1689,9 @@
+ 		return;
+ 	}
+ 
++	/* Close VPR leases and join their holders before heaps are destroyed. */
++	if (nvmap_vpr_fixed_retire())
++		retained = true;
+ #ifdef CONFIG_NVMAP_PAGE_POOLS
+ 	if (nvmap_page_pool_fini(dev))
+ 		retained = true;

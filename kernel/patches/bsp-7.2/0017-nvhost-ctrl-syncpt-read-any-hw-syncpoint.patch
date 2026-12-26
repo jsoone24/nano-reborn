@@ -1,0 +1,29 @@
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -1023,9 +1023,25 @@ static int nvc_ctrl_wait(struct platform_device *host1x_pdev, u32 id, u32 thresh
+ 
+ static int nvc_ctrl_read(u32 id, bool max, u32 *value)
+ {
++	struct host1x *host;
++	struct host1x_syncpt *sp;
++
+ 	if (max)
+ 		return NVC_WITH_SP(id, (*value = host1x_syncpt_read_max(sp), 0), -EINVAL);
+-	return NVC_WITH_SP(id, (*value = host1x_syncpt_read(sp), 0), -EINVAL);
++	if (!NVC_WITH_SP(id, (*value = host1x_syncpt_read(sp), 0), -EINVAL))
++		return 0;
++	/*
++	 * L4T nvhost_ioctl_ctrl_syncpt_read() reads any hardware syncpoint
++	 * below the count, allocated or not, id 0 included, and returns
++	 * its value (host1x.c). Read the hardware value here
++	 * too; the host1x device is bound while /dev/nvhost-ctrl exists.
++	 */
++	host = nvc_host1x ? platform_get_drvdata(nvc_host1x) : NULL;
++	sp = host ? host1x_syncpt_get_by_id_noref(host, id) : NULL;
++	if (!sp)
++		return -EINVAL;
++	*value = host1x_syncpt_read(sp);
++	return 0;
+ }
+ 
+ static __poll_t nvc_event_poll(struct file *filp, poll_table *wait)

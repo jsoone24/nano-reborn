@@ -1,0 +1,180 @@
+drm/tegra: nvhost: R32 multi-syncpoint submits on camera channels
+
+The shim refused every submit with more than one syncpoint increment. Stock
+R32 accepts several (bus_client.c submit_get_syncpoints()).
+
+On channels with an R32 module id (VI and ISP), translate every syncpoint
+increment (fd-owned, non-zero, as before; a repeated id is refused with a
+label) and add the further ones to the host1x job (BSP 0118), which then
+completes when all have ended. Deliver the fences as R32
+submit_deliver_fences():
+- fences[i] = end value of syncpt_incrs[i] (copy errors ignored).
+- with NVHOST_SUBMIT_FLAG_SYNC_FENCE_FD, one fence fd with all points.
+- otherwise args.fence = the end value for one syncpoint, 0 for several.
+
+Other channels (VIC, NVDEC, NVENC, NVJPG) keep the one-syncpoint path and
+its labelled refusal. With nvhost_trace, each syncpoint, increment count
+and fence of a multi-syncpoint submit is logged.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -610,11 +610,14 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 	struct nvhost_r32_fd_state fds = {
+ 		.engine_class = dev->engine_class,
+ 		.fd_timeout_ms = cfd->timeout_ms,
++		/* VI and ISP (R32 ISP startCapture submits two syncpoints). */
++		.multi_syncpt = dev->r32_moduleid != 0,
+ 	};
+ 	struct nvhost_bo_table *table;
+ 	struct nvhost_plan *plan;
+ 	struct host1x_job *job = NULL;
+ 	struct host1x_syncpt *sp;
++	u32 fences[NVHOST_PLAN_MAX_SYNCPTS];
+ 	unsigned int i;
+ 	int err = 0;
+ 
+@@ -742,6 +745,19 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 	job->syncpt_recovery = true;
+ 	job->timeout = plan->timeout_ms;
+ 	job->user_data = dev->client->dev;
++	/* Further syncpoints of a camera submit; completion waits for all. */
++	for (i = 1; i < plan->num_syncpts; i++) {
++		struct host1x_syncpt *xsp = host1x_syncpt_get_by_id(host1x, plan->syncpts[i].id);
++
++		err = xsp ? host1x_job_add_syncpt_incr(job, xsp, plan->syncpts[i].incrs) : -EINVAL;
++		if (err) {
++			if (xsp)
++				host1x_syncpt_put(xsp);
++			dev_warn_ratelimited(dev->client->dev, "nvhost: submit syncpt %u: %d\n",
++					     plan->syncpts[i].id, err);
++			goto put_job;
++		}
++	}
+ 
+ 	err = host1x_job_pin(job, dev->client->dev);
+ 	if (err) {
+@@ -774,21 +790,42 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		goto unpin;
+ 	}
+ 
+-	/* R32 fence delivery; fd errors are reported after submission. */
++	/*
++	 * R32 submit_deliver_fences(): fences[i] is the end value of
++	 * syncpt_incrs[i]; fd errors are reported after submission.
++	 */
++	fences[0] = job->syncpt_end;
++	for (i = 1; i < plan->num_syncpts; i++)
++		fences[i] = job->extra_syncpts[i - 1].end;
++	if (nvhost_trace && plan->num_syncpts > 1)
++		for (i = 0; i < plan->num_syncpts; i++)
++			dev_info(dev->client->dev, "nvhost: submit syncpt[%u] %u incrs %u fence %u\n",
++				 i, plan->syncpts[i].id, plan->syncpts[i].incrs, fences[i]);
+ 	if (plan->fences_array) {
++		u32 __user *ufences = u64_to_user_ptr(args->fences);
++
+ 		/* R32 ignores copy errors for fences[]. */
+-		if (put_user(job->syncpt_end, (u32 __user *)u64_to_user_ptr(args->fences)))
+-			dev_dbg(dev->client->dev, "nvhost: fences[] not writable\n");
++		for (i = 0; i < plan->num_syncpts; i++) {
++			if (put_user(fences[i], ufences + i)) {
++				dev_dbg(dev->client->dev, "nvhost: fences[] not writable\n");
++				break;
++			}
++		}
+ 	}
+ 	if (plan->fence_fd) {
+-		struct nvhost_compat_fence_pt pt = { plan->syncpt_id, job->syncpt_end };
++		struct nvhost_compat_fence_pt pts[NVHOST_PLAN_MAX_SYNCPTS];
+ 		int fence_fd;
+ 
+-		err = nvhost_compat_fence_create_fd(&pt, 1, "fence", &fence_fd);
++		for (i = 0; i < plan->num_syncpts; i++)
++			pts[i] = (struct nvhost_compat_fence_pt){ plan->syncpts[i].id, fences[i] };
++		err = nvhost_compat_fence_create_fd(pts, plan->num_syncpts, "fence", &fence_fd);
+ 		if (!err)
+ 			args->fence = fence_fd;
++	} else if (plan->num_syncpts == 1) {
++		args->fence = fences[0];
+ 	} else {
+-		args->fence = job->syncpt_end;
++		/* R32: the single fence is defined for one syncpoint only. */
++		args->fence = 0;
+ 	}
+ 	host1x_job_put(job);
+ 	goto free_plan;
+--- a/drivers/gpu/drm/tegra/nvhost_translate.c
++++ b/drivers/gpu/drm/tegra/nvhost_translate.c
+@@ -90,13 +90,34 @@ int nvhost_r32_translate_submit(const struct nvhost_r32_submit_in *in,
+ 		if (!id || !fd_owns_syncpt(fd, id))
+ 			return -EINVAL;
+ 	}
+-	if (args->num_syncpt_incrs != 1) {
+-		/* A host1x job has one syncpoint. */
++	if (args->num_syncpt_incrs != 1 && !fd->multi_syncpt) {
++		/*
++		 * Engines other than the camera ones submit one syncpoint;
++		 * the job completes on its own syncpoint only.
++		 */
+ 		plan->refusal = "more than one syncpoint increment";
+ 		return -EINVAL;
+ 	}
+-	plan->syncpt_id = in->syncpt_incrs[0].syncpt_id;
+-	plan->syncpt_incrs = in->syncpt_incrs[0].syncpt_incrs;
++	/*
++	 * Camera channels (R32 ISP startCapture): every syncpoint gets its
++	 * end value and the job completes when all are reached, as in R32.
++	 */
++	for (i = 0; i < args->num_syncpt_incrs; i++) {
++		unsigned int j;
++
++		for (j = 0; j < i; j++) {
++			if (plan->syncpts[j].id == in->syncpt_incrs[i].syncpt_id) {
++				/* R32 sums them; GET_SYNCPOINT never repeats an id. */
++				plan->refusal = "repeated syncpoint";
++				return -EINVAL;
++			}
++		}
++		plan->syncpts[i].id = in->syncpt_incrs[i].syncpt_id;
++		plan->syncpts[i].incrs = in->syncpt_incrs[i].syncpt_incrs;
++	}
++	plan->num_syncpts = args->num_syncpt_incrs;
++	plan->syncpt_id = plan->syncpts[0].id;
++	plan->syncpt_incrs = plan->syncpts[0].incrs;
+ 
+ 	/* R32 step 9: timeout. */
+ 	plan->timeout_ms = fd->fd_timeout_ms;
+--- a/drivers/gpu/drm/tegra/nvhost_translate.h
++++ b/drivers/gpu/drm/tegra/nvhost_translate.h
+@@ -113,6 +113,7 @@ struct nvhost_r32_fd_state {
+ 	u32 engine_class;
+ 	u32 reserved_syncpts[NVHOST_SHIM_FD_SYNCPTS];	/* from GET_SYNCPOINT; 0 = none */
+ 	u32 fd_timeout_ms;				/* default 10000 */
++	bool multi_syncpt;	/* camera channels: R32 multi-syncpoint submits */
+ };
+ 
+ struct nvhost_plan_gather {
+@@ -123,13 +124,23 @@ struct nvhost_plan_gather {
+ 	s32 pre_fence;	/* -1: none */
+ };
+ 
++/* Syncpoint increments of a plan; [0] is the host1x job syncpoint. */
++#define NVHOST_PLAN_MAX_SYNCPTS		NVHOST_R32_MAX_SYNCPT_INCRS
++
++struct nvhost_plan_syncpt {
++	u32 id;
++	u32 incrs;
++};
++
+ struct nvhost_plan {
+ 	unsigned int num_gathers;
+ 	struct nvhost_plan_gather gathers[NVHOST_SHIM_MAX_CMDBUFS];
+ 	unsigned int num_relocs;	/* relocs/shifts used as given */
+ 	unsigned int num_waitchks;
+-	u32 syncpt_id;
++	u32 syncpt_id;			/* = syncpts[0] */
+ 	u32 syncpt_incrs;
++	unsigned int num_syncpts;	/* > 1 only with fd->multi_syncpt */
++	struct nvhost_plan_syncpt syncpts[NVHOST_PLAN_MAX_SYNCPTS];
+ 	u32 timeout_ms;
+ 	bool fence_fd;			/* return a sync_fence fd in args.fence */
+ 	bool fences_array;		/* write fences[] */

@@ -1,0 +1,55 @@
+{
+ "edits": [
+  {
+   "after_sha256": "0b655628ce5ff9d2d205f86125edea8ccd506c043d0187ba8637a7aee1e15bd4",
+   "before_sha256": "6a297b8a2388377f9db2e91bb6204138fc7ad2665b9dde8db13e835a1d627fbd",
+   "edition": "common",
+   "kit_component": "mmapi",
+   "mode": "0644",
+   "path": "/usr/src/jetson_multimedia_api/samples/Rules.mk",
+   "replace": [
+    [
+     "# All common dependent libraries\n",
+     "# All common dependent libraries\n# Nano Reborn: NVIDIA's bundle and Ubuntu both have a libv4l2.so.0; the RUNPATH of\n# the samples picks NVIDIA's.\nLDFLAGS += -Wl,-rpath,/opt/nvidia-gfx-r36/current/lib:/opt/nano-reborn/sdk-kit/r36/lib\n\n"
+    ]
+   ],
+   "source": {
+    "archive": "pool/main/n/nvidia-l4t-jetson-multimedia-api/nvidia-l4t-jetson-multimedia-api_36.4.4-20250616085344_arm64.deb",
+    "kit_input": "mmapi-r36",
+    "member": "usr/src/jetson_multimedia_api/samples/Rules.mk"
+   }
+  },
+  {
+   "after_sha256": "37065da3174b9e1ecddd62aca2d6f74f7462debcc74a30ca6c544582f73accab",
+   "before_sha256": "e8311ab5f2a21b2b5181fd6901a57fcaf5f18a7822f41796def8dd842825b3aa",
+   "edition": "common",
+   "kit_component": "vpi1-island",
+   "mode": "0644",
+   "path": "/opt/nano-reborn/sdk-kit/vpi1-r32/lib64/cmake/vpi/vpi-config.cmake",
+   "replace": [
+    [
+     "set(_IMPORT_PREFIX \"/opt/nvidia/vpi1\")\n",
+     "set(_IMPORT_PREFIX \"/opt/nano-reborn/sdk-kit/vpi1-r32\")\n"
+    ],
+    [
+     "\nset_target_properties(vpi PROPERTIES\n",
+     "\n# Nano Reborn: the island links against R32 libraries that are not on the edition loader path;\n# rpath-link lets the linker find the R32 libraries (link time only). Run with jsdk-vpi1-run.\nset_target_properties(vpi PROPERTIES\n"
+    ],
+    [
+     "  INTERFACE_INCLUDE_DIRECTORIES \"${_IMPORT_PREFIX}/include\"\n",
+     "  INTERFACE_INCLUDE_DIRECTORIES \"${_IMPORT_PREFIX}/include\"\n  INTERFACE_LINK_OPTIONS \"-Wl,-rpath-link,/opt/nano-reborn/sdk-kit/vpi1-r32/lib64:/opt/nvidia-gfx-r32/current/lib\"\n"
+    ]
+   ],
+   "source": {
+    "archive": "pool/main/v/vpi1-dev/vpi1-dev_1.2.3_arm64.deb",
+    "kit_input": "vpi1-dev",
+    "member": "usr/share/vpi1/cmake/vpi-config.cmake"
+   }
+  }
+ ],
+ "kit_commit": "d73b0725",
+ "kit_tar_sha256": "6e4a12ed3788894ca9684db0742f2e9761168e2428fb19c45bdf75f5044bd88b",
+ "note": "NVIDIA original member placed by the installer, then these literal replacements (activation step edit); remove restores the original bytes",
+ "rows_manifest_sha256": "979468ac011932063cfe22e79cf2fd72a8cd3015c87be253a0be4611af904725",
+ "schema": "nano-reborn-kit-installer-edits-v1"
+}

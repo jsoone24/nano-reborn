@@ -1,0 +1,446 @@
+media: tegra-video: VI write ISO bandwidth and SMMU-translation EMC floor
+
+The VI write client is isochronous. At a low EMC rate the SMMU PTC/TLB misses
+and page-table walks add latency; bandwidth is not the limit (1080p30 RG10 is
+~124 MB/s of pixel data).
+
+Stock R32 gives every camera stream an ISO EMC request
+(tegra_camera_platform.c tegra_camera_update_isobw(): sensor pixel rate x VI
+peak bytes per pixel x (100 + vi_bw_margin_pct 25) / 100, max with the
+user-space SET_BW ISO value, zero when no stream runs) and sets the VI_W
+latency allowance / VE PTSA.
+
+tegra-video now:
+- requests the stream's ISO bandwidth with the stock formula (V4L2 PIXEL_RATE
+  of the source subdev, else the frame interval x width x height, else 30 fps)
+  on the MC "viw" interconnect path ("write" in the board DT); the tegra210 MC
+  tags swgroup VI as ISO and tegra210-emc adds it to its ISO rate with
+  iso_margin_pct (BSP 0067/0069).
+- adds /dev/tegra_camera_ctrl SET_BW (BSP 0087, previously recorded only)
+  while a stream runs: ISO as peak (max with the stream estimate, as stock),
+  non-ISO as average.
+- while a stream runs with VI in a DMA-API (translated) IOMMU domain, holds an
+  EMC minimum of tegra_video.smmu_emc_floor_khz (default 408000) on its own
+  EMC clock consumer. Rationale: the stock VI_W LA entry (init 128 ticks of 30
+  ns at la_ref_clk_mhz 800, scaled 800/f) saturates the 8-bit LA field below
+  128 * 800 / 255 = 402 MHz, so below ~402 MHz even stock cannot express the
+  VI latency budget, before the SMMU walk is added; 408 MHz is the T210 DVFS
+  step above it. tegra210-emc rounds up to the next trained rate; where the
+  boot chain trains only 204 and 1600 MHz this is 1600 MHz for the stream's
+  lifetime only.
+- releases both at stream off (bandwidth after the floor, so EMC is
+  re-evaluated down).
+
+Not ported: tegra210_mc_icc_set() is a no-op (no LA/PTSA via ICC in 7.2.8).
+The VI2_0 latency allowance and PTSA grant decrement are already written per
+EMC rate from the cboot trained tables (la_scale_regs), as on stock; the
+stock per-request VE PTSA rate is not programmed.
+
+Parameters (0644, applied at the next stream start/stop): tegra_video.iso_bw
+(1; 0 = pre-0084 behaviour), tegra_video.iso_margin_pct (25),
+tegra_video.smmu_emc_floor_khz (408000; 0 = bandwidth only). Physical VI
+(tegra_smmu.translate without "vi") takes no floor.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -385,6 +385,16 @@
+ 	interconnect-names = "dma-mem";
+ };
+ 
++/*
++ * BSP 0084: VI requests the isochronous bandwidth of its memory write client
++ * (viw, swgroup VI) while a stream runs, as stock R32 camera ISO bandwidth;
++ * tegra-video adds the EMC floor for SMMU-translated VI.
++ */
++&{/host1x@50000000/vi@54080000} {
++	interconnects = <&mc TEGRA210_MC_VIW &emc>;
++	interconnect-names = "write";
++};
++
+ /*
+  * Raspberry Pi Camera Module v2 (Sony IMX219, I2C 0x10, 2-lane MIPI CSI-2,
+  * onboard 24 MHz oscillator and 2.8/1.8/1.2 V LDOs fed from the connector
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -213,10 +213,13 @@ static long tegra_camctrl_ioctl(struct file *file, unsigned int cmd,
+ 		mutex_unlock(&va->lock);
+ 		/*
+ 		 * R32 sets the EMC rate ((bw + 15) / 16 kHz) or the ISO
+-		 * bandwidth. Here the request is recorded only: EMC is owned
+-		 * by the tegra210-emc driver and its scaling policy.
++		 * bandwidth. BSP 0084: the request (kB/s) joins the VI write
++		 * interconnect request while a stream runs (ISO as peak, the
++		 * maximum with the V4L2 stream estimate as stock; non-ISO as
++		 * average); tegra210-emc converts it to a rate.
+ 		 */
+-		dev_dbg(va->vi->dev, "camera_ctrl: %s bw %llu (%llu kHz) recorded\n",
++		tegra_vi_set_argus_bw(va->vi, kcopy.is_iso, kcopy.bw);
++		dev_dbg(va->vi->dev, "camera_ctrl: %s bw %llu (%llu kHz) requested\n",
+ 			kcopy.is_iso ? "iso" : "non-iso", kcopy.bw,
+ 			div_u64(kcopy.bw + EMC_BYTES_PER_CLK - 1, EMC_BYTES_PER_CLK));
+ 		return 0;
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -7,9 +7,12 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/host1x.h>
++#include <linux/interconnect.h>
++#include <linux/iommu.h>
+ #include <linux/lcm.h>
+ #include <linux/list.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
+ #include <linux/of_platform.h>
+@@ -258,6 +261,216 @@ void tegra_channel_release_buffers(struct tegra_vi_channel *chan,
+ 	spin_unlock(&chan->done_lock);
+ }
+ 
++/*
++ * BSP 0084: VI write isochronous bandwidth and SMMU-translation EMC floor.
++ *
++ * Stock R32 (tegra_camera_platform.c tegra_camera_update_isobw()) gives
++ * every active camera stream an isochronous EMC request: the sensor pixel
++ * rate times the VI peak bytes per pixel with vi_bw_margin_pct (25 % in the
++ * porg camera DT), the maximum of the V4L2 path and the user-space
++ * TEGRA_CAMERA_IOCTL_SET_BW (bypass) ISO value, and zero once no stream is
++ * active. It also programs the VI_W latency allowance and the VE PTSA ring.
++ *
++ * Here the stream requests ISO peak bandwidth on the MC "viw" client
++ * interconnect path ("write"; the tegra210 MC tags swgroup VI as ISO and
++ * tegra210-emc folds it into its ISO rate with iso_margin_pct, BSP 0067 and
++ * 0069). The Argus non-ISO SET_BW goes in as average bandwidth. Both are
++ * dropped at stream off.
++ *
++ * The bandwidth alone does not keep a translated VI fed at low EMC. 1080p30
++ * RG10 is ~0.46 GB/s with the stock formula and maps to the lowest EMC table
++ * rate (204 MHz). With VI behind the SMMU (BSP 0082) every VI write first needs
++ * a PTC/TLB hit or a page-table walk (one or two serialised DRAM reads on the
++ * PTC client) before the write is issued. The stock VI_W latency allowance
++ * entry (tegra21x_la.c: init 128 ticks of 30 ns at la_ref_clk_mhz 800, scaled
++ * by 800 / f below 800 MHz) saturates the 8-bit field (255) below 128 * 800 /
++ * 255 = 402 MHz, i.e. below 402 MHz even stock cannot express the VI latency
++ * budget any more, before any SMMU walk is added. So while a stream runs with
++ * VI in a DMA-API (translated) IOMMU domain, VI also holds an EMC minimum of
++ * smmu_emc_floor_khz (default 408000, the T210 DVFS step above 402 MHz; 0
++ * disables) as a clock-framework minimum on its own EMC clock handle.
++ * tegra210-emc rounds it up to the next trained rate: on Nanos whose cboot
++ * trains only 204 and 1600 MHz that is 1600 MHz while the stream runs, and EMC
++ * scales down again at stream off. Physical VI (tegra_smmu.translate without
++ * "vi") takes no floor.
++ *
++ * Not ported: the MC latency allowance and PTSA. tegra210_mc_icc_set() is
++ * a no-op (BSP 0067); the VI2_0 latency allowance and the PTSA grant
++ * decrement are written per EMC rate from the cboot trained tables
++ * (la_scale_regs, tegra210-emc-cc-r21021.c), as stock does on a rate
++ * change; the stock per-request VE PTSA rate is not programmed.
++ *
++ * Module parameters (writable; applied at the next stream start or stop):
++ *   iso_bw             - 0: no VI bandwidth request or floor (pre-0084).
++ *   iso_margin_pct     - stock vi_bw_margin_pct (25).
++ *   smmu_emc_floor_khz - EMC minimum while translated VI streams.
++ */
++static bool tegra_vi_iso_bw = true;
++module_param_named(iso_bw, tegra_vi_iso_bw, bool, 0644);
++MODULE_PARM_DESC(iso_bw, "request VI write ISO bandwidth / EMC floor while streaming (BSP 0084, default 1)");
++static unsigned int tegra_vi_iso_margin_pct = 25;
++module_param_named(iso_margin_pct, tegra_vi_iso_margin_pct, uint, 0644);
++MODULE_PARM_DESC(iso_margin_pct, "VI ISO bandwidth margin, percent (default 25 = stock vi_bw_margin_pct)");
++static unsigned int tegra_vi_smmu_emc_floor_khz = 408000;
++module_param_named(smmu_emc_floor_khz, tegra_vi_smmu_emc_floor_khz, uint, 0644);
++MODULE_PARM_DESC(smmu_emc_floor_khz, "EMC minimum while VI streams through the SMMU, kHz (default 408000, 0: none)");
++
++static bool tegra_vi_translated(struct tegra_vi *vi)
++{
++	struct iommu_domain *domain = iommu_get_domain_for_dev(vi->dev);
++
++	return domain && iommu_is_dma_domain(domain);
++}
++
++/* Bytes per second of one stream, the stock R32 VI ISO model. */
++static u32 tegra_channel_iso_kbps(struct tegra_vi_channel *chan)
++{
++	struct v4l2_subdev *subdev = tegra_channel_get_remote_source_subdev(chan);
++	u64 pixel_rate = 0, bw;
++	struct v4l2_ctrl *ctrl;
++
++	if (subdev && subdev->ctrl_handler) {
++		ctrl = v4l2_ctrl_find(subdev->ctrl_handler, V4L2_CID_PIXEL_RATE);
++		if (ctrl) {
++			s64 rate = v4l2_ctrl_g_ctrl_int64(ctrl);
++
++			if (rate > 0)
++				pixel_rate = rate;
++		}
++	}
++
++	if (!pixel_rate) {
++		struct v4l2_subdev_frame_interval fi = {
++			.pad = 0,
++			.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		};
++		u64 pixels = (u64)chan->format.width * chan->format.height;
++
++		if (subdev &&
++		    !v4l2_subdev_call_state_active(subdev, pad,
++						   get_frame_interval, &fi) &&
++		    fi.interval.numerator && fi.interval.denominator)
++			pixel_rate = div_u64(pixels * fi.interval.denominator,
++					     fi.interval.numerator);
++		else
++			pixel_rate = pixels * 30;
++	}
++
++	bw = pixel_rate * (chan->fmtinfo ? chan->fmtinfo->bpp : 2);
++	bw = div_u64(bw * (100 + READ_ONCE(tegra_vi_iso_margin_pct)), 100);
++
++	return min_t(u64, DIV_ROUND_UP_ULL(bw, 1000), U32_MAX);
++}
++
++static void tegra_vi_bw_update(struct tegra_vi *vi)
++{
++	struct tegra_vi_channel *chan;
++	unsigned long floor = 0;
++	unsigned int active = 0;
++	u64 peak = 0, avg = 0;
++	bool changed = false;
++	int err;
++
++	lockdep_assert_held(&vi->bw_lock);
++
++	list_for_each_entry(chan, &vi->vi_chans, list) {
++		if (chan->bw_active) {
++			peak += chan->iso_kbps;
++			active++;
++		}
++	}
++
++	if (active) {
++		peak = max_t(u64, peak, vi->argus_iso_kbps);
++		avg = vi->argus_noniso_kbps;
++		if (vi->emc_floor && tegra_vi_translated(vi))
++			floor = READ_ONCE(tegra_vi_smmu_emc_floor_khz) * 1000UL;
++	}
++	peak = min_t(u64, peak, U32_MAX);
++
++	/* Drop the floor before the bandwidth so EMC is re-evaluated low. */
++	if (floor < vi->emc_floor_hz) {
++		err = clk_set_min_rate(vi->emc_floor, floor);
++		if (err < 0)
++			dev_err(vi->dev, "failed to drop EMC floor: %d\n", err);
++		else
++			vi->emc_floor_hz = floor;
++		changed = true;
++	}
++
++	if (peak != vi->icc_peak_kbps || avg != vi->icc_avg_kbps) {
++		err = icc_set_bw(vi->icc_write, kBps_to_icc(avg),
++				 kBps_to_icc(peak));
++		if (err < 0) {
++			dev_err(vi->dev, "failed to set VI bandwidth %llu/%llu kB/s: %d\n",
++				avg, peak, err);
++		} else {
++			vi->icc_peak_kbps = peak;
++			vi->icc_avg_kbps = avg;
++		}
++		changed = true;
++	}
++
++	if (floor > vi->emc_floor_hz) {
++		err = clk_set_min_rate(vi->emc_floor, floor);
++		if (err < 0)
++			dev_err(vi->dev, "failed to set EMC floor %lu kHz: %d\n",
++				floor / 1000, err);
++		else
++			vi->emc_floor_hz = floor;
++		changed = true;
++	}
++
++	if (changed)
++		dev_info(vi->dev, "VI bandwidth: %u stream(s), ISO %u kB/s, avg %u kB/s, EMC floor %lu kHz (%s, %s)\n",
++			 active, vi->icc_peak_kbps, vi->icc_avg_kbps,
++			 vi->emc_floor_hz / 1000,
++			 tegra_vi_translated(vi) ? "translated" : "physical",
++			 vi->icc_write ? "icc" : "no icc path");
++}
++
++static void tegra_channel_bw_start(struct tegra_vi_channel *chan)
++{
++	struct tegra_vi *vi = chan->vi;
++
++	if (!READ_ONCE(tegra_vi_iso_bw))
++		return;
++
++	mutex_lock(&vi->bw_lock);
++	chan->iso_kbps = tegra_channel_iso_kbps(chan);
++	chan->bw_active = true;
++	tegra_vi_bw_update(vi);
++	mutex_unlock(&vi->bw_lock);
++}
++
++static void tegra_channel_bw_stop(struct tegra_vi_channel *chan)
++{
++	struct tegra_vi *vi = chan->vi;
++
++	mutex_lock(&vi->bw_lock);
++	if (chan->bw_active) {
++		chan->bw_active = false;
++		chan->iso_kbps = 0;
++		tegra_vi_bw_update(vi);
++	}
++	mutex_unlock(&vi->bw_lock);
++}
++
++/* R32 TEGRA_CAMERA_IOCTL_SET_BW (kB/s), effective while a stream runs. */
++void tegra_vi_set_argus_bw(struct tegra_vi *vi, bool is_iso, u64 kbps)
++{
++	u32 val = min_t(u64, kbps, U32_MAX);
++
++	mutex_lock(&vi->bw_lock);
++	if (is_iso)
++		vi->argus_iso_kbps = val;
++	else
++		vi->argus_noniso_kbps = val;
++	if (READ_ONCE(tegra_vi_iso_bw))
++		tegra_vi_bw_update(vi);
++	mutex_unlock(&vi->bw_lock);
++}
++
+ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ {
+ 	struct tegra_vi_channel *chan = vb2_get_drv_priv(vq);
+@@ -272,6 +485,8 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 		ret = tegra_argus_start_streaming(chan);
+ 		if (ret < 0)
+ 			tegra_channel_release_buffers(chan, VB2_BUF_STATE_QUEUED);
++		else
++			tegra_channel_bw_start(chan);
+ 		return ret;
+ 	}
+ 
+@@ -281,9 +496,14 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 		return ret;
+ 	}
+ 
++	/* Bandwidth and EMC floor before the sensor streams (BSP 0084). */
++	tegra_channel_bw_start(chan);
++
+ 	ret = chan->vi->ops->vi_start_streaming(vq, count);
+-	if (ret < 0)
++	if (ret < 0) {
++		tegra_channel_bw_stop(chan);
+ 		pm_runtime_put(chan->vi->dev);
++	}
+ 
+ 	return ret;
+ }
+@@ -295,10 +515,12 @@ static void tegra_channel_stop_streaming(struct vb2_queue *vq)
+ 	if (tegra_argus_streaming(chan)) {
+ 		tegra_argus_stop_streaming(chan);
+ 		tegra_channel_release_buffers(chan, VB2_BUF_STATE_ERROR);
++		tegra_channel_bw_stop(chan);
+ 		return;
+ 	}
+ 
+ 	chan->vi->ops->vi_stop_streaming(vq);
++	tegra_channel_bw_stop(chan);
+ 	pm_runtime_put(chan->vi->dev);
+ }
+ 
+@@ -1894,6 +2116,37 @@ static const struct host1x_client_ops vi_client_ops = {
+ 	.exit = tegra_vi_exit,
+ };
+ 
++static void tegra_vi_put_emc_floor(void *data)
++{
++	clk_put(data);
++}
++
++/*
++ * A separate consumer handle of the EMC clock: its minimum is VI's own
++ * clock-framework constraint, dropped at stream off (BSP 0084).
++ */
++static int tegra_vi_get_emc_floor(struct device *dev, struct tegra_vi *vi)
++{
++	struct device_node *np;
++	struct clk *clk;
++
++	np = of_find_compatible_node(NULL, NULL, "nvidia,tegra210-emc");
++	if (!np)
++		return 0;
++	clk = of_clk_get_by_name(np, "emc");
++	of_node_put(np);
++	if (IS_ERR(clk)) {
++		if (PTR_ERR(clk) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		dev_info(dev, "no EMC clock (%ld): no SMMU EMC floor\n",
++			 PTR_ERR(clk));
++		return 0;
++	}
++
++	vi->emc_floor = clk;
++	return devm_add_action_or_reset(dev, tegra_vi_put_emc_floor, clk);
++}
++
+ static int tegra_vi_probe(struct platform_device *pdev)
+ {
+ 	struct tegra_vi *vi;
+@@ -1916,6 +2169,16 @@ static int tegra_vi_probe(struct platform_device *pdev)
+ 		return ret;
+ 	}
+ 
++	/* BSP 0084: VI write bandwidth path and EMC floor handle. */
++	mutex_init(&vi->bw_lock);
++	vi->icc_write = devm_of_icc_get(&pdev->dev, "write");
++	if (IS_ERR(vi->icc_write))
++		return dev_err_probe(&pdev->dev, PTR_ERR(vi->icc_write),
++				     "failed to get write interconnect\n");
++	ret = tegra_vi_get_emc_floor(&pdev->dev, vi);
++	if (ret < 0)
++		return ret;
++
+ 	if (!pdev->dev.pm_domain) {
+ 		ret = -ENOENT;
+ 		dev_warn(&pdev->dev, "PM domain is not attached: %d\n", ret);
+--- a/drivers/staging/media/tegra-video/vi.h
++++ b/drivers/staging/media/tegra-video/vi.h
+@@ -111,6 +111,20 @@ struct tegra_vi {
+ 	struct list_head vi_chans;
+ 	/* L4T R32 Argus support (argus.c), NULL when disabled */
+ 	struct tegra_vi_argus *argus;
++
++	/*
++	 * BSP 0084: VI write (MC client viw) isochronous bandwidth and the
++	 * SMMU-translation EMC floor, see tegra_vi_bw_update(). @bw_lock
++	 * protects the fields below and every channel's @iso_kbps/@bw_active.
++	 */
++	struct mutex bw_lock;
++	struct icc_path *icc_write;
++	struct clk *emc_floor;
++	unsigned long emc_floor_hz;
++	u32 icc_peak_kbps;
++	u32 icc_avg_kbps;
++	u32 argus_iso_kbps;
++	u32 argus_noniso_kbps;
+ };
+ 
+ /**
+@@ -234,6 +248,10 @@ struct tegra_vi_channel {
+ 
+ 	/* L4T R32 Argus channel state (argus.c), NULL when not used */
+ 	struct tegra_argus_chan *argus;
++
++	/* BSP 0084: ISO request while streaming, under vi->bw_lock */
++	u32 iso_kbps;
++	bool bw_active;
+ };
+ 
+ /**
+@@ -315,4 +333,5 @@ int tegra_channel_set_stream(struct tegra_vi_channel *chan, bool on);
+ void tegra_channel_release_buffers(struct tegra_vi_channel *chan,
+ 				   enum vb2_buffer_state state);
+ void tegra_channels_cleanup(struct tegra_vi *vi);
++void tegra_vi_set_argus_bw(struct tegra_vi *vi, bool is_iso, u64 kbps);
+ #endif

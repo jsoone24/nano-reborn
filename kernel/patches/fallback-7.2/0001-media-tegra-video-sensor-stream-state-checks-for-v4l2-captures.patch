@@ -1,0 +1,70 @@
+media: tegra-video: sensor stream state checks around a plain V4L2 capture (fallback kernel)
+
+Fallback kernel only: the tegra-video part of public-7.2/0183. The other parts
+of 0183 change the host1x timeout recovery, which this kernel does not have.
+
+A capture through /dev/videoN without the Argus bypass stops the sensor through
+the CSI subdevice, so a failed sensor stop leaves the stream state set in the
+same way as in 0177. tegra_argus_raw_check() runs the 0177 checks before the
+stream-on and after the stream-off of such a capture. The stream-on is not
+refused here.
+
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -1232,6 +1232,27 @@ put_vi:
+ 	return ret;
+ }
+ 
++/*
++ * BSP 0183: the same checks around a plain V4L2 (non-bypass) capture, whose
++ * sensor stream-off goes through the CSI subdev (vi.c, csi.c) and can leave the
++ * sensor wedged in the same way. @start: before the VI/CSI stream-on; detection
++ * is counted and logged, and with argus_wedge_repair=1 the stale state is
++ * cleared. The stream-on is not refused here: without the repair it fails in
++ * the sensor's s_stream as before. !@start: after the stream-off.
++ */
++void tegra_argus_raw_check(struct tegra_vi_channel *chan, bool start)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++	bool repaired = false;
++
++	if (!ac || !ac->ready || !ac->sensor)
++		return;
++	if (start)
++		tegra_argus_sensor_precheck(ac, "raw capture", &repaired);
++	else
++		tegra_argus_sensor_stop_check(ac);
++}
++
+ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan)
+ {
+ 	struct tegra_argus_chan *ac = chan->argus;
+--- a/drivers/staging/media/tegra-video/argus.h
++++ b/drivers/staging/media/tegra-video/argus.h
+@@ -23,5 +23,6 @@ bool tegra_argus_bypass(struct tegra_vi_channel *chan);
+ bool tegra_argus_streaming(struct tegra_vi_channel *chan);
+ int tegra_argus_start_streaming(struct tegra_vi_channel *chan);
+ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan);
++void tegra_argus_raw_check(struct tegra_vi_channel *chan, bool start);
+ 
+ #endif
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -496,6 +496,9 @@ static int tegra_channel_start_streaming(struct vb2_queue *vq, u32 count)
+ 		return ret;
+ 	}
+ 
++	/* BSP 0183: a sensor left streaming by a failed stop (0177) */
++	tegra_argus_raw_check(chan, true);
++
+ 	/* Bandwidth and EMC floor before the sensor streams (BSP 0084). */
+ 	tegra_channel_bw_start(chan);
+ 
+@@ -520,6 +523,7 @@ static void tegra_channel_stop_streaming(struct vb2_queue *vq)
+ 	}
+ 
+ 	chan->vi->ops->vi_stop_streaming(vq);
++	tegra_argus_raw_check(chan, false);	/* BSP 0183 */
+ 	tegra_channel_bw_stop(chan);
+ 	pm_runtime_put(chan->vi->dev);
+ }

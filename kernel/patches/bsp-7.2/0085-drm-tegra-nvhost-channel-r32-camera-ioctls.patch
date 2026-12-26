@@ -1,0 +1,994 @@
+drm/tegra: nvhost channel: R32 camera ioctls for non-DRM host1x clients
+
+The L4T R32 nvhost driver gives user space VI, CSI and ISP through channel
+nodes: /dev/nvhost-vi, /dev/nvhost-isp(.1) and their ctrl nodes
+(drivers/video/tegra/host). Generalise the BSP 0011 nvhost
+shim so host1x clients outside tegra-drm (tegra-video VI, BSP 0087) and
+the T210 ISP (BSP 0086) can publish such nodes, and add the R32 ioctls of
+those nodes:
+
+- tegra_nvhost_channel_register_ext(struct tegra_nvhost_chan_desc): client,
+  channel, clock, class, R32 module id, module aperture for REGRDWR,
+  module mutex ids, keepalive (module powered while a channel fd is open)
+  and power_get/power_put callbacks; tegra_nvhost_channel_unregister() is
+  exported for modular callers.
+- channel: GET_SYNCPOINTS/WAITBASES/MODMUTEXES, GET_WAITBASE, GET_MODMUTEX,
+  GET/FREE_CLIENT_MANAGED_SYNCPOINT (one per fd as R32
+  ctx->client_managed_syncpt), MODULE_REGRDWR (64- and 32-bit) on the
+  module aperture, CHANNEL_OPEN (a further fd on the same device),
+  SET_TIMEOUT/GET_TIMEDOUT, and accepted no-ops SET_NVMAP_FD,
+  SET_SYNCPOINT_NAME and SET_ERROR_NOTIFIER. SET_PRIORITY stays -EINVAL.
+- ctrl (host1x nvhost-compat): SYNCPT_INCR on registered syncpoints,
+  MODULE_MUTEX as a per-file software lock over the 16 R32 module mutexes
+  (R32 used the host1x MLOCK registers; nothing in the upstream host1x job
+  path takes them on Tegra210, so only CPU users exclude each other),
+  CHECK_MODULE_SUPPORT and MODULE_REGRDWR (64- and 32-bit) over modules a
+  shim published with nvhost_compat_module_register().
+
+Request numbers and argument layouts are the R32 nvhost_ioctl.h values,
+checked with static_assert. Existing DRM engines (NVENC/NVDEC/NVJPG/VIC)
+keep their behaviour.
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -21,11 +21,21 @@
+  * fences[] and/or as an nvhost-compat sync_fence fd. Other R32 channel
+  * ioctls return -ENOTTY.
+  *
++ * Camera engines (BSP 0085, tegra_nvhost_channel_register_ext()) add the
++ * R32 ioctls of /dev/nvhost-vi and /dev/nvhost-isp:
++ * GET_SYNCPOINTS/WAITBASES/MODMUTEXES, GET_MODMUTEX, client-managed
++ * syncpoints (one per fd, as R32 ctx->client_managed_syncpt), MODULE_REGRDWR
++ * (64- and 32-bit) on the module aperture, CHANNEL_OPEN (a further fd on the
++ * same device), SET_TIMEOUT/GET_TIMEDOUT, and accepted no-ops
++ * SET_NVMAP_FD/SET_SYNCPOINT_NAME/SET_ERROR_NOTIFIER. SET_PRIORITY stays
++ * -EINVAL (R32 without channel priorities).
++ *
+  * Lifetime: the device is registered when the engine client initialises
+  * and unregistered (new opens refused, open fds fail with -ENODEV, the
+  * call drains in-flight ioctls) before the client releases its channel.
+  * Submitted jobs hold their own channel, buffer and runtime-PM references.
+  */
++#include <linux/anon_inodes.h>
+ #include <linux/clk.h>
+ #include <linux/dma-buf.h>
+ #include <linux/dma-mapping.h>
+@@ -76,6 +86,108 @@ struct nvhost_r32_set_timeout_ex_args {
+ #define NVHOST_IOCTL_CHANNEL_SET_TIMEOUT_EX	_IOWR(NVHOST_IOCTL_MAGIC, 18, struct nvhost_r32_set_timeout_ex_args)
+ #define NVHOST_IOCTL_CHANNEL_SUBMIT		_IOWR(NVHOST_IOCTL_MAGIC, 26, struct nvhost_r32_submit_args)
+ 
++/* R32 camera-userspace channel ioctls (BSP 0085). */
++struct nvhost_r32_get_param_args {
++	__u32 value;
++} __packed;
++
++struct nvhost_r32_set_nvmap_fd_args {
++	__u32 fd;
++} __packed;
++
++struct nvhost_r32_set_timeout_args {
++	__u32 timeout;
++} __packed;
++
++struct nvhost_r32_set_priority_args {
++	__u32 priority;
++} __packed;
++
++struct nvhost32_r32_regrdwr_args {
++	__u32 id;
++	__u32 num_offsets;
++	__u32 block_size;
++	__u32 offsets;
++	__u32 values;
++	__u32 write;
++};
++
++struct nvhost_r32_regrdwr_args {
++	__u32 id;
++	__u32 num_offsets;
++	__u32 block_size;
++	__u32 write;
++	__u64 offsets;
++	__u64 values;
++};
++
++struct nvhost_r32_get_client_syncpt_args {
++	__u64 name;
++	__u32 param;
++	__u32 value;
++};
++
++struct nvhost_r32_free_client_syncpt_args {
++	__u32 param;
++	__u32 value;
++};
++
++struct nvhost_r32_set_syncpt_name_args {
++	__u64 name;
++	__u32 syncpt_id;
++	__u32 padding;
++};
++
++struct nvhost_r32_set_error_notifier {
++	__u64 offset;
++	__u64 size;
++	__u32 mem;
++	__u32 padding;
++};
++
++struct nvhost_r32_channel_open_args {
++	__s32 channel_fd;
++};
++
++#define NVHOST_IOCTL_CHANNEL_GET_SYNCPOINTS	_IOR(NVHOST_IOCTL_MAGIC, 2, struct nvhost_r32_get_param_args)
++#define NVHOST_IOCTL_CHANNEL_GET_WAITBASES	_IOR(NVHOST_IOCTL_MAGIC, 3, struct nvhost_r32_get_param_args)
++#define NVHOST_IOCTL_CHANNEL_GET_MODMUTEXES	_IOR(NVHOST_IOCTL_MAGIC, 4, struct nvhost_r32_get_param_args)
++#define NVHOST_IOCTL_CHANNEL_SET_NVMAP_FD	_IOW(NVHOST_IOCTL_MAGIC, 5, struct nvhost_r32_set_nvmap_fd_args)
++#define NVHOST_IOCTL_CHANNEL_SET_TIMEOUT	_IOW(NVHOST_IOCTL_MAGIC, 11, struct nvhost_r32_set_timeout_args)
++#define NVHOST_IOCTL_CHANNEL_GET_TIMEDOUT	_IOR(NVHOST_IOCTL_MAGIC, 12, struct nvhost_r32_get_param_args)
++#define NVHOST_IOCTL_CHANNEL_SET_PRIORITY	_IOW(NVHOST_IOCTL_MAGIC, 13, struct nvhost_r32_set_priority_args)
++#define NVHOST32_IOCTL_CHANNEL_MODULE_REGRDWR	_IOWR(NVHOST_IOCTL_MAGIC, 14, struct nvhost32_r32_regrdwr_args)
++#define NVHOST_IOCTL_CHANNEL_GET_WAITBASE	_IOWR(NVHOST_IOCTL_MAGIC, 17, struct nvhost_r32_get_param_arg)
++#define NVHOST_IOCTL_CHANNEL_GET_CLIENT_MANAGED_SYNCPOINT \
++	_IOWR(NVHOST_IOCTL_MAGIC, 19, struct nvhost_r32_get_client_syncpt_args)
++#define NVHOST_IOCTL_CHANNEL_FREE_CLIENT_MANAGED_SYNCPOINT \
++	_IOWR(NVHOST_IOCTL_MAGIC, 20, struct nvhost_r32_free_client_syncpt_args)
++#define NVHOST_IOCTL_CHANNEL_GET_MODMUTEX	_IOWR(NVHOST_IOCTL_MAGIC, 23, struct nvhost_r32_get_param_arg)
++#define NVHOST_IOCTL_CHANNEL_MODULE_REGRDWR	_IOWR(NVHOST_IOCTL_MAGIC, 27, struct nvhost_r32_regrdwr_args)
++#define NVHOST_IOCTL_CHANNEL_SET_SYNCPOINT_NAME	_IOW(NVHOST_IOCTL_MAGIC, 30, struct nvhost_r32_set_syncpt_name_args)
++#define NVHOST_IOCTL_CHANNEL_SET_ERROR_NOTIFIER	_IOWR(NVHOST_IOCTL_MAGIC, 111, struct nvhost_r32_set_error_notifier)
++#define NVHOST_IOCTL_CHANNEL_OPEN		_IOR(NVHOST_IOCTL_MAGIC, 112, struct nvhost_r32_channel_open_args)
++
++/* R32 nvhost_ioctl.h request numbers (aarch64). */
++static_assert(NVHOST_IOCTL_CHANNEL_GET_SYNCPOINTS == 0x80044802);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_WAITBASES == 0x80044803);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_MODMUTEXES == 0x80044804);
++static_assert(NVHOST_IOCTL_CHANNEL_SET_NVMAP_FD == 0x40044805);
++static_assert(NVHOST_IOCTL_CHANNEL_SET_TIMEOUT == 0x4004480b);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_TIMEDOUT == 0x8004480c);
++static_assert(NVHOST_IOCTL_CHANNEL_SET_PRIORITY == 0x4004480d);
++static_assert(NVHOST32_IOCTL_CHANNEL_MODULE_REGRDWR == 0xc018480e);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_WAITBASE == 0xc0084811);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_CLIENT_MANAGED_SYNCPOINT == 0xc0104813);
++static_assert(NVHOST_IOCTL_CHANNEL_FREE_CLIENT_MANAGED_SYNCPOINT == 0xc0084814);
++static_assert(NVHOST_IOCTL_CHANNEL_GET_MODMUTEX == 0xc0084817);
++static_assert(NVHOST_IOCTL_CHANNEL_MODULE_REGRDWR == 0xc020481b);
++static_assert(NVHOST_IOCTL_CHANNEL_SET_SYNCPOINT_NAME == 0x4010481e);
++static_assert(NVHOST_IOCTL_CHANNEL_SET_ERROR_NOTIFIER == 0xc018486f);
++static_assert(NVHOST_IOCTL_CHANNEL_OPEN == 0x80044870);
++
++#define NVHOST_R32_SYNCPT_NAME_LEN	32
++
+ /* Request numbers of L4T R32.7.6 nvhost_ioctl.h. */
+ static_assert(NVHOST_IOCTL_CHANNEL_SUBMIT == 0xc080481a);
+ static_assert(NVHOST_IOCTL_CHANNEL_SET_CLK_RATE == 0x4008480a);
+@@ -113,6 +225,7 @@ bool tegra_nvhost_trace(void)
+ /* L4T <linux/nvhost.h> API exported by nvhost-compat (BSP 0008). */
+ u32 nvhost_get_syncpt_host_managed(struct platform_device *pdev, u32 param,
+ 				   const char *syncpt_name);
++u32 nvhost_get_syncpt_client_managed(struct platform_device *pdev, const char *syncpt_name);
+ void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id);
+ 
+ struct nvhost_chan_dev {
+@@ -130,6 +243,17 @@ struct nvhost_chan_dev {
+ 	unsigned int inflight;
+ 	struct list_head fds;
+ 	wait_queue_head_t drain_wq;
++	/* BSP 0085 camera engines; see struct tegra_nvhost_chan_desc. */
++	bool drm;
++	void __iomem *regs;
++	resource_size_t regs_size;
++	u32 r32_moduleid;
++	u32 modmutexes[TEGRA_NVHOST_CHAN_MODMUTEXES];
++	unsigned int num_modmutexes;
++	bool keepalive;
++	int (*power_get)(void *data);
++	void (*power_put)(void *data);
++	void *power_data;
+ };
+ 
+ struct nvhost_chan_fd {
+@@ -139,6 +263,8 @@ struct nvhost_chan_fd {
+ 	u32 syncpts[NVHOST_SHIM_FD_SYNCPTS];
+ 	u32 timeout_ms;
+ 	u32 clk_request;
++	u32 client_syncpt;		/* R32 ctx->client_managed_syncpt */
++	bool powered;			/* keepalive reference held */
+ };
+ 
+ /* ---- dma-buf as host1x_bo ------------------------------------------------ */
+@@ -492,8 +618,11 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 		err = -ENOMEM;
+ 		goto free_plan;
+ 	}
+-	table->import_dev = dev->client->host;
+-	table->tegra = ((struct drm_device *)dev_get_drvdata(dev->client->host))->dev_private;
++	if (dev->drm) {
++		table->import_dev = dev->client->host;
++		table->tegra = ((struct drm_device *)dev_get_drvdata(dev->client->host))->dev_private;
++	}
++	/* else: buffers are mapped with the DMA API on the client device. */
+ 	err = nvhost_r32_translate_submit(&in, &fds, plan);
+ 	if (err) {
+ 		if (plan->refusal)
+@@ -664,8 +793,185 @@ static int nvhost_chan_get_syncpoint(struct nvhost_chan_fd *cfd, struct nvhost_r
+ 	return 0;
+ }
+ 
++static int nvhost_chan_power_get(struct nvhost_chan_dev *dev)
++{
++	if (dev->power_get)
++		return dev->power_get(dev->power_data);
++	return pm_runtime_resume_and_get(dev->client->dev);
++}
++
++static void nvhost_chan_power_put(struct nvhost_chan_dev *dev)
++{
++	if (dev->power_put)
++		dev->power_put(dev->power_data);
++	else
++		pm_runtime_put_autosuspend(dev->client->dev);
++}
++
++/*
++ * nvhost_compat_regrdwr_fn on the module aperture. Called from a channel
++ * ioctl (device in-flight) or from the ctrl node (module registered, i.e.
++ * before tegra_nvhost_channel_unregister() withdrew it).
++ */
++static int nvhost_chan_regrdwr(void *data, bool write, u32 offset, u32 *values, u32 count)
++{
++	struct nvhost_chan_dev *dev = data;
++	u32 i;
++	int err;
++
++	if (!dev->regs || offset % 4 || (u64)offset + (u64)count * 4 > dev->regs_size)
++		return -EINVAL;
++	err = nvhost_chan_power_get(dev);
++	if (err)
++		return err;
++	for (i = 0; i < count; i++) {
++		if (write)
++			writel(values[i], dev->regs + offset + 4 * i);
++		else
++			values[i] = readl(dev->regs + offset + 4 * i);
++	}
++	nvhost_chan_power_put(dev);
++	return 0;
++}
++
++static int nvhost_chan_get_client_syncpt(struct nvhost_chan_fd *cfd,
++					 struct nvhost_r32_get_client_syncpt_args *a)
++{
++	char name[NVHOST_R32_SYNCPT_NAME_LEN] = "";
++	char full[NVHOST_R32_SYNCPT_NAME_LEN * 2];
++
++	if (a->name && strncpy_from_user(name, u64_to_user_ptr(a->name), sizeof(name) - 1) < 0)
++		return -EFAULT;
++	if (!cfd->client_syncpt) {
++		/* R32: "<device name>_<user name>". */
++		snprintf(full, sizeof(full), "%s_%s", cfd->dev->name + strlen("nvhost-"), name);
++		cfd->client_syncpt = nvhost_get_syncpt_client_managed(cfd->dev->host1x_pdev, full);
++		if (!cfd->client_syncpt)
++			return -EAGAIN;
++	}
++	a->value = cfd->client_syncpt;
++	return 0;
++}
++
++static int nvhost_chan_fd_new(struct nvhost_chan_dev *dev, struct nvhost_chan_fd **out);
++static void nvhost_chan_fd_free(struct nvhost_chan_fd *cfd);
++static const struct file_operations nvhost_chan_fops;
++
++/* R32 CHANNEL_OPEN: a further independent fd (context) on the same device. */
++static int nvhost_chan_open_fd(struct nvhost_chan_dev *dev, struct nvhost_r32_channel_open_args *a)
++{
++	struct nvhost_chan_fd *cfd;
++	struct file *file;
++	int fd, err;
++
++	fd = get_unused_fd_flags(O_RDWR | O_CLOEXEC);
++	if (fd < 0)
++		return fd;
++	err = nvhost_chan_fd_new(dev, &cfd);
++	if (err) {
++		put_unused_fd(fd);
++		return err;
++	}
++	file = anon_inode_getfile(dev->name, &nvhost_chan_fops, cfd, O_RDWR);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		nvhost_chan_fd_free(cfd);
++		return PTR_ERR(file);
++	}
++	fd_install(fd, file);
++	a->channel_fd = fd;
++	return 0;
++}
++
++static long nvhost_chan_dispatch_camera(struct nvhost_chan_fd *cfd, unsigned int cmd, void *buf)
++{
++	struct nvhost_chan_dev *dev = cfd->dev;
++	unsigned int i;
++
++	switch (cmd) {
++	case NVHOST_IOCTL_CHANNEL_GET_SYNCPOINTS: {
++		struct nvhost_r32_get_param_args *a = buf;
++
++		a->value = 0;
++		for (i = 0; i < NVHOST_SHIM_FD_SYNCPTS; i++)
++			if (cfd->syncpts[i] && cfd->syncpts[i] < 32)
++				a->value |= BIT(cfd->syncpts[i]);
++		return 0;
++	}
++	case NVHOST_IOCTL_CHANNEL_GET_WAITBASES:
++	case NVHOST_IOCTL_CHANNEL_GET_TIMEDOUT:
++		((struct nvhost_r32_get_param_args *)buf)->value = 0;
++		return 0;
++	case NVHOST_IOCTL_CHANNEL_GET_MODMUTEXES: {
++		struct nvhost_r32_get_param_args *a = buf;
++
++		a->value = 0;
++		for (i = 0; i < dev->num_modmutexes; i++)
++			a->value |= BIT(dev->modmutexes[i]);
++		return 0;
++	}
++	case NVHOST_IOCTL_CHANNEL_GET_MODMUTEX: {
++		struct nvhost_r32_get_param_arg *a = buf;
++
++		if (a->param >= dev->num_modmutexes)
++			return -EINVAL;
++		a->value = dev->modmutexes[a->param];
++		return 0;
++	}
++	case NVHOST_IOCTL_CHANNEL_GET_WAITBASE:
++		return -EINVAL;	/* T210 R32: no wait bases on these engines */
++	case NVHOST_IOCTL_CHANNEL_GET_CLIENT_MANAGED_SYNCPOINT:
++		return nvhost_chan_get_client_syncpt(cfd, buf);
++	case NVHOST_IOCTL_CHANNEL_FREE_CLIENT_MANAGED_SYNCPOINT: {
++		struct nvhost_r32_free_client_syncpt_args *a = buf;
++
++		if (!a->value || a->value != cfd->client_syncpt)
++			return -EINVAL;
++		nvhost_syncpt_put_ref_ext(dev->host1x_pdev, cfd->client_syncpt);
++		cfd->client_syncpt = 0;
++		return 0;
++	}
++	case NVHOST_IOCTL_CHANNEL_MODULE_REGRDWR: {
++		struct nvhost_r32_regrdwr_args *a = buf;
++
++		return nvhost_compat_regrdwr_user(a->num_offsets, a->block_size, a->write,
++						  u64_to_user_ptr(a->offsets),
++						  u64_to_user_ptr(a->values),
++						  nvhost_chan_regrdwr, dev);
++	}
++	case NVHOST32_IOCTL_CHANNEL_MODULE_REGRDWR: {
++		struct nvhost32_r32_regrdwr_args *a = buf;
++
++		return nvhost_compat_regrdwr_user(a->num_offsets, a->block_size, a->write,
++						  u64_to_user_ptr((u64)a->offsets),
++						  u64_to_user_ptr((u64)a->values),
++						  nvhost_chan_regrdwr, dev);
++	}
++	case NVHOST_IOCTL_CHANNEL_OPEN:
++		return nvhost_chan_open_fd(dev, buf);
++	case NVHOST_IOCTL_CHANNEL_SET_TIMEOUT:
++		cfd->timeout_ms = ((struct nvhost_r32_set_timeout_args *)buf)->timeout;
++		return 0;
++	case NVHOST_IOCTL_CHANNEL_SET_NVMAP_FD:
++	case NVHOST_IOCTL_CHANNEL_SET_SYNCPOINT_NAME:
++	case NVHOST_IOCTL_CHANNEL_SET_ERROR_NOTIFIER:
++		return 0;	/* accepted: nvmap fds are dma-bufs, no error notifier */
++	case NVHOST_IOCTL_CHANNEL_SET_PRIORITY:
++		return -EINVAL;
++	default:
++		return -ENOTTY;
++	}
++}
++
+ static long nvhost_chan_dispatch(struct nvhost_chan_fd *cfd, unsigned int cmd, void *buf)
+ {
++	long err;
++
++	if (cfd->dev->r32_moduleid) {
++		err = nvhost_chan_dispatch_camera(cfd, cmd, buf);
++		if (err != -ENOTTY)
++			return err;
++	}
+ 	switch (cmd) {
+ 	case NVHOST_IOCTL_CHANNEL_SUBMIT:
+ 		return nvhost_chan_submit(cfd, buf);
+@@ -754,13 +1060,16 @@ static void nvhost_chan_fd_put_syncpts(struct nvhost_chan_fd *cfd)
+ 			nvhost_syncpt_put_ref_ext(cfd->dev->host1x_pdev, cfd->syncpts[i]);
+ 		cfd->syncpts[i] = 0;
+ 	}
++	if (cfd->client_syncpt)
++		nvhost_syncpt_put_ref_ext(cfd->dev->host1x_pdev, cfd->client_syncpt);
++	cfd->client_syncpt = 0;
+ }
+ 
+-static int nvhost_chan_open(struct inode *inode, struct file *file)
++/* A new fd context; with keepalive the module is powered until release. */
++static int nvhost_chan_fd_new(struct nvhost_chan_dev *dev, struct nvhost_chan_fd **out)
+ {
+-	struct nvhost_chan_dev *dev = container_of(file->private_data,
+-						   struct nvhost_chan_dev, misc);
+ 	struct nvhost_chan_fd *cfd = kzalloc(sizeof(*cfd), GFP_KERNEL);
++	int err;
+ 
+ 	if (!cfd)
+ 		return -ENOMEM;
+@@ -773,24 +1082,55 @@ static int nvhost_chan_open(struct inode *inode, struct file *file)
+ 		kfree(cfd);
+ 		return -ENODEV;
+ 	}
++	if (dev->keepalive) {
++		err = nvhost_chan_power_get(dev);
++		if (err) {
++			mutex_unlock(&dev->lock);
++			kfree(cfd);
++			return err;
++		}
++		cfd->powered = true;
++	}
+ 	kref_get(&dev->ref);
+ 	list_add(&cfd->node, &dev->fds);
+ 	mutex_unlock(&dev->lock);
++	*out = cfd;
++	return 0;
++}
++
++static int nvhost_chan_open(struct inode *inode, struct file *file)
++{
++	struct nvhost_chan_dev *dev = container_of(file->private_data,
++						   struct nvhost_chan_dev, misc);
++	struct nvhost_chan_fd *cfd;
++	int err;
++
++	err = nvhost_chan_fd_new(dev, &cfd);
++	if (err)
++		return err;
+ 	file->private_data = cfd;
+ 	return 0;
+ }
+ 
+-static int nvhost_chan_release(struct inode *inode, struct file *file)
++static void nvhost_chan_fd_free(struct nvhost_chan_fd *cfd)
+ {
+-	struct nvhost_chan_fd *cfd = file->private_data;
+ 	struct nvhost_chan_dev *dev = cfd->dev;
+ 
+ 	mutex_lock(&dev->lock);
+ 	list_del(&cfd->node);
+ 	nvhost_chan_fd_put_syncpts(cfd);
++	/* After unregister the keepalive reference was already returned. */
++	if (cfd->powered)
++		nvhost_chan_power_put(dev);
++	cfd->powered = false;
+ 	mutex_unlock(&dev->lock);
+ 	kfree(cfd);
+ 	kref_put(&dev->ref, nvhost_chan_dev_release);
++}
++
++static int nvhost_chan_release(struct inode *inode, struct file *file)
++{
++	nvhost_chan_fd_free(file->private_data);
+ 	return 0;
+ }
+ 
+@@ -826,21 +1166,48 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register(struct host1x_client *clie
+ 						      struct clk *clk, u32 engine_class,
+ 						      const char *engine)
+ {
++	struct tegra_nvhost_chan_desc desc = {
++		.client = client,
++		.channel = channel,
++		.clk = clk,
++		.engine_class = engine_class,
++		.engine = engine,
++		.drm = true,
++	};
++
++	return tegra_nvhost_channel_register_ext(&desc);
++}
++
++struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvhost_chan_desc *desc)
++{
++	struct host1x_client *client = desc->client;
+ 	struct nvhost_chan_dev *dev;
+ 	int err;
+ 
++	if (desc->num_modmutexes > TEGRA_NVHOST_CHAN_MODMUTEXES)
++		return ERR_PTR(-EINVAL);
+ 	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+ 	if (!dev)
+ 		return ERR_PTR(-ENOMEM);
+-	snprintf(dev->name, sizeof(dev->name), "nvhost-%s", engine);
++	snprintf(dev->name, sizeof(dev->name), "nvhost-%s", desc->engine);
+ 	kref_init(&dev->ref);
+ 	dev->client = client;
+-	/* client->host is the logical DRM device; host1x is its parent. */
++	/* client->host is the logical host1x device; host1x is its parent. */
+ 	dev->host1x_pdev = to_platform_device(client->host->parent);
+-	dev->channel = channel;
+-	dev->clk = clk;
++	dev->channel = desc->channel;
++	dev->clk = desc->clk;
+ 	dev->emc_clk = nvhost_chan_get_emc_clk(client->dev);
+-	dev->engine_class = engine_class;
++	dev->engine_class = desc->engine_class;
++	dev->drm = desc->drm;
++	dev->regs = desc->regs;
++	dev->regs_size = desc->regs_size;
++	dev->r32_moduleid = desc->r32_moduleid;
++	memcpy(dev->modmutexes, desc->modmutexes, sizeof(dev->modmutexes));
++	dev->num_modmutexes = desc->num_modmutexes;
++	dev->keepalive = desc->keepalive;
++	dev->power_get = desc->power_get;
++	dev->power_put = desc->power_put;
++	dev->power_data = desc->power_data;
+ 	mutex_init(&dev->lock);
+ 	INIT_LIST_HEAD(&dev->fds);
+ 	init_waitqueue_head(&dev->drain_wq);
+@@ -854,8 +1221,19 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register(struct host1x_client *clie
+ 		kfree(dev);
+ 		return ERR_PTR(err);
+ 	}
++	if (dev->r32_moduleid) {
++		err = nvhost_compat_module_register(dev->r32_moduleid, nvhost_chan_regrdwr, dev);
++		if (err) {
++			nvhost_compat_detach(dev->host1x_pdev);
++			clk_put(dev->emc_clk);
++			kfree(dev);
++			return ERR_PTR(err);
++		}
++	}
+ 	err = misc_register(&dev->misc);
+ 	if (err) {
++		if (dev->r32_moduleid)
++			nvhost_compat_module_unregister(dev->r32_moduleid);
+ 		nvhost_compat_detach(dev->host1x_pdev);
+ 		clk_put(dev->emc_clk);
+ 		kfree(dev);
+@@ -863,6 +1241,7 @@ struct nvhost_chan_dev *tegra_nvhost_channel_register(struct host1x_client *clie
+ 	}
+ 	return dev;
+ }
++EXPORT_SYMBOL_GPL(tegra_nvhost_channel_register_ext);
+ 
+ /*
+  * Before the client releases its channel and syncpoint: refuse new opens
+@@ -877,13 +1256,22 @@ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev)
+ 	if (IS_ERR_OR_NULL(dev))
+ 		return;
+ 	misc_deregister(&dev->misc);
++	/* Returns after running ctrl-node REGRDWR calls on this module. */
++	if (dev->r32_moduleid)
++		nvhost_compat_module_unregister(dev->r32_moduleid);
+ 	mutex_lock(&dev->lock);
+ 	dev->dying = true;
+ 	mutex_unlock(&dev->lock);
+ 	wait_event(dev->drain_wq, !READ_ONCE(dev->inflight));
+ 	mutex_lock(&dev->lock);
+-	list_for_each_entry(cfd, &dev->fds, node)
++	list_for_each_entry(cfd, &dev->fds, node) {
+ 		nvhost_chan_fd_put_syncpts(cfd);
++		/* Keepalive power is the client's; return it before it goes. */
++		if (cfd->powered)
++			nvhost_chan_power_put(dev);
++		cfd->powered = false;
++	}
++	dev->regs = NULL;
+ 	dev->client = NULL;
+ 	dev->channel = NULL;
+ 	dev->clk = NULL;
+@@ -894,3 +1282,4 @@ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev)
+ 	nvhost_compat_detach(dev->host1x_pdev);
+ 	kref_put(&dev->ref, nvhost_chan_dev_release);
+ }
++EXPORT_SYMBOL_GPL(tegra_nvhost_channel_unregister);
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -10,11 +10,47 @@ struct host1x_channel;
+ struct host1x_client;
+ struct nvhost_chan_dev;
+ 
++#define TEGRA_NVHOST_CHAN_MODMUTEXES	4
++
++/*
++ * Extended registration (BSP 0085) for the R32 camera engines (VI, ISP):
++ * - drm: the client is a tegra-drm engine (shared IOVA domain via the DRM
++ *   device); false for host1x clients outside tegra-drm (tegra-video VI),
++ *   whose buffers are mapped with the DMA API on the client device.
++ * - regs/regs_size: the full R32 module aperture for MODULE_REGRDWR;
++ *   r32_moduleid != 0 also publishes it to /dev/nvhost-ctrl
++ *   (CHECK_MODULE_SUPPORT, ctrl MODULE_REGRDWR).
++ * - modmutexes: R32 GET_MODMUTEX(ES) answers (indices into the 16
++ *   nvhost-ctrl MODULE_MUTEX locks).
++ * - keepalive: R32 pdata->keepalive, the module stays powered while any
++ *   channel fd is open (register state written via REGRDWR persists).
++ * - power_get/power_put: module power for REGRDWR and keepalive; NULL uses
++ *   runtime PM of the client device.
++ */
++struct tegra_nvhost_chan_desc {
++	struct host1x_client *client;
++	struct host1x_channel *channel;
++	struct clk *clk;
++	u32 engine_class;
++	const char *engine;
++	bool drm;
++	void __iomem *regs;
++	resource_size_t regs_size;
++	u32 r32_moduleid;
++	u32 modmutexes[TEGRA_NVHOST_CHAN_MODMUTEXES];
++	unsigned int num_modmutexes;
++	bool keepalive;
++	int (*power_get)(void *data);
++	void (*power_put)(void *data);
++	void *power_data;
++};
++
+ #if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
+ struct nvhost_chan_dev *tegra_nvhost_channel_register(struct host1x_client *client,
+ 						      struct host1x_channel *channel,
+ 						      struct clk *clk, u32 engine_class,
+ 						      const char *engine);
++struct nvhost_chan_dev *tegra_nvhost_channel_register_ext(const struct tegra_nvhost_chan_desc *desc);
+ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev);
+ bool tegra_nvhost_trace(void);
+ #else
+@@ -24,6 +60,11 @@ tegra_nvhost_channel_register(struct host1x_client *client, struct host1x_channe
+ {
+ 	return NULL;
+ }
++static inline struct nvhost_chan_dev *
++tegra_nvhost_channel_register_ext(const struct tegra_nvhost_chan_desc *desc)
++{
++	return NULL;
++}
+ static inline void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev) {}
+ static inline bool tegra_nvhost_trace(void) { return false; }
+ #endif
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -30,6 +30,14 @@
+  * The R36.4.4 /dev/host1x-fence node (see its section) is published and
+  * withdrawn together with /dev/nvhost-ctrl.
+  *
++ * Camera additions (R32 nvhost-ctrl, BSP 0085): CTRL SYNCPT_INCR on
++ * registered syncpoints, MODULE_MUTEX as a per-file software lock over the
++ * 16 R32 module mutexes (R32 used the host1x MLOCK registers; nothing in the
++ * upstream host1x job path takes them on Tegra210, so CPU users only
++ * exclude each other), CHECK_MODULE_SUPPORT and CTRL MODULE_REGRDWR
++ * (64- and 32-bit) over modules a channel shim published with
++ * nvhost_compat_module_register().
++ *
+  * Lifetime: consumers attach with the host1x device; the first attach
+  * publishes /dev/nvhost-ctrl. The last detach withdraws the node, fails new
+  * ioctls with -ENODEV, wakes and drains in-flight ioctls, completes every
+@@ -54,6 +62,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/poll.h>
++#include <linux/rwsem.h>
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+@@ -151,6 +160,51 @@ struct nvhost_ctrl_poll_fd_create_args {
+ #define NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS	_IOWR(NVHOST_IOCTL_MAGIC, 14, struct nvhost_ctrl_get_characteristics)
+ #define NVHOST_IOCTL_CTRL_POLL_FD_CREATE	_IOR(NVHOST_IOCTL_MAGIC, 16, struct nvhost_ctrl_poll_fd_create_args)
+ #define NVHOST_IOCTL_CTRL_LAST			31
++
++/* R32 ctrl ioctls used by the camera userspace (BSP 0085). */
++struct nvhost_ctrl_syncpt_incr_args {
++	__u32 id;
++} __packed;
++
++struct nvhost_ctrl_module_mutex_args {
++	__u32 id;
++	__u32 lock;
++};
++
++struct nvhost_ctrl_check_module_support_args {
++	__u32 module_id;
++	__u32 value;
++};
++
++struct nvhost32_ctrl_module_regrdwr_args {
++	__u32 id;
++	__u32 num_offsets;
++	__u32 block_size;
++	__u32 offsets;
++	__u32 values;
++	__u32 write;
++};
++
++struct nvhost_ctrl_module_regrdwr_args {
++	__u32 id;
++	__u32 num_offsets;
++	__u32 block_size;
++	__u32 write;
++	__u64 offsets;
++	__u64 values;
++};
++
++#define NVHOST_IOCTL_CTRL_SYNCPT_INCR		_IOW(NVHOST_IOCTL_MAGIC, 2, struct nvhost_ctrl_syncpt_incr_args)
++#define NVHOST_IOCTL_CTRL_MODULE_MUTEX		_IOWR(NVHOST_IOCTL_MAGIC, 4, struct nvhost_ctrl_module_mutex_args)
++#define NVHOST32_IOCTL_CTRL_MODULE_REGRDWR	_IOWR(NVHOST_IOCTL_MAGIC, 5, struct nvhost32_ctrl_module_regrdwr_args)
++#define NVHOST_IOCTL_CTRL_MODULE_REGRDWR	_IOWR(NVHOST_IOCTL_MAGIC, 12, struct nvhost_ctrl_module_regrdwr_args)
++#define NVHOST_IOCTL_CTRL_CHECK_MODULE_SUPPORT	_IOWR(NVHOST_IOCTL_MAGIC, 15, struct nvhost_ctrl_check_module_support_args)
++
++static_assert(NVHOST_IOCTL_CTRL_SYNCPT_INCR == 0x40044802);
++static_assert(NVHOST_IOCTL_CTRL_MODULE_MUTEX == 0xc0084804);
++static_assert(NVHOST32_IOCTL_CTRL_MODULE_REGRDWR == 0xc0184805);
++static_assert(NVHOST_IOCTL_CTRL_MODULE_REGRDWR == 0xc020480c);
++static_assert(NVHOST_IOCTL_CTRL_CHECK_MODULE_SUPPORT == 0xc008480f);
+ #define NVHOST_IOCTL_CTRL_MAX_ARG_SIZE		sizeof(struct nvhost_ctrl_syncpt_waitmex_args)
+ 
+ #define NVHOST_CHARACTERISTICS_GFILTER				(1 << 0)
+@@ -257,6 +311,152 @@ static struct host1x *nvc_host(struct platform_device *pdev)
+ 	return pdev ? platform_get_drvdata(pdev) : NULL;
+ }
+ 
++/* ---- R32 modules published by channel shims (CHECK_MODULE_SUPPORT, REGRDWR) */
++
++#define NVC_MODULES	8
++#define NVC_MLOCKS	16	/* nvhost_compat_char.num_mlocks */
++
++struct nvc_module {
++	u32 moduleid;
++	nvhost_compat_regrdwr_fn regrdwr;
++	void *data;
++};
++
++/* Write-held while a module is published or withdrawn, read-held per call. */
++static DECLARE_RWSEM(nvc_mod_rwsem);
++static struct nvc_module nvc_modules[NVC_MODULES];
++static struct file *nvc_mlock_owner[NVC_MLOCKS];	/* under nvc_lock */
++
++int nvhost_compat_module_register(u32 moduleid, nvhost_compat_regrdwr_fn regrdwr, void *data)
++{
++	unsigned int i;
++	int err = -ENOSPC;
++
++	if (!moduleid)
++		return -EINVAL;
++	down_write(&nvc_mod_rwsem);
++	for (i = 0; i < NVC_MODULES; i++) {
++		if (nvc_modules[i].moduleid == moduleid) {
++			err = -EEXIST;
++			break;
++		}
++	}
++	for (i = 0; err == -ENOSPC && i < NVC_MODULES; i++) {
++		if (!nvc_modules[i].moduleid) {
++			nvc_modules[i] = (struct nvc_module){ moduleid, regrdwr, data };
++			err = 0;
++		}
++	}
++	up_write(&nvc_mod_rwsem);
++	return err;
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_module_register);
++
++/* Returns after every running REGRDWR call on the module finished. */
++void nvhost_compat_module_unregister(u32 moduleid)
++{
++	unsigned int i;
++
++	down_write(&nvc_mod_rwsem);
++	for (i = 0; i < NVC_MODULES; i++)
++		if (moduleid && nvc_modules[i].moduleid == moduleid)
++			memset(&nvc_modules[i], 0, sizeof(nvc_modules[i]));
++	up_write(&nvc_mod_rwsem);
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_module_unregister);
++
++/* Caller holds nvc_mod_rwsem. */
++static struct nvc_module *nvc_module_find(u32 moduleid)
++{
++	unsigned int i;
++
++	for (i = 0; i < NVC_MODULES; i++)
++		if (moduleid && nvc_modules[i].moduleid == moduleid)
++			return &nvc_modules[i];
++	return NULL;
++}
++
++/*
++ * R32 nvhost_ioctl_ctrl_module_regrdwr(): num_offsets > 0, block_size a
++ * multiple of 4; per offset block_size / 4 consecutive words, copied in
++ * batches of 64 words; reads are copied back word block by block.
++ */
++#define NVC_REGRDWR_BATCH	64
++
++int nvhost_compat_regrdwr_user(u32 num_offsets, u32 block_size, bool write,
++			       const u32 __user *offsets, u32 __user *values,
++			       nvhost_compat_regrdwr_fn regrdwr, void *data)
++{
++	u32 buf[NVC_REGRDWR_BATCH];
++	u32 i;
++	int err;
++
++	if (!num_offsets || !block_size || block_size % 4)
++		return -EINVAL;
++	for (i = 0; i < num_offsets; i++) {
++		u32 offset, remaining = block_size / 4;
++
++		if (get_user(offset, offsets + i))
++			return -EFAULT;
++		while (remaining) {
++			u32 batch = min_t(u32, remaining, NVC_REGRDWR_BATCH);
++
++			if (write) {
++				if (copy_from_user(buf, values, batch * 4))
++					return -EFAULT;
++				err = regrdwr(data, true, offset, buf, batch);
++				if (err)
++					return err;
++			} else {
++				err = regrdwr(data, false, offset, buf, batch);
++				if (err)
++					return err;
++				if (copy_to_user(values, buf, batch * 4))
++					return -EFAULT;
++			}
++			values += batch;
++			offset += batch * 4;
++			remaining -= batch;
++		}
++	}
++	return 0;
++}
++EXPORT_SYMBOL_GPL(nvhost_compat_regrdwr_user);
++
++static int nvc_ctrl_regrdwr(u32 id, u32 num_offsets, u32 block_size, bool write,
++			    const u32 __user *offsets, u32 __user *values)
++{
++	struct nvc_module *mod;
++	int err = -EINVAL;
++
++	down_read(&nvc_mod_rwsem);
++	mod = nvc_module_find(id);
++	if (mod && mod->regrdwr)
++		err = nvhost_compat_regrdwr_user(num_offsets, block_size, write, offsets,
++						 values, mod->regrdwr, mod->data);
++	up_read(&nvc_mod_rwsem);
++	return err;
++}
++
++static int nvc_ctrl_module_mutex(struct file *filp, struct nvhost_ctrl_module_mutex_args *args)
++{
++	int err = 0;
++
++	if (args->id >= NVC_MLOCKS || args->lock > 1)
++		return -EINVAL;
++	mutex_lock(&nvc_lock);
++	if (args->lock) {
++		if (!nvc_mlock_owner[args->id])
++			nvc_mlock_owner[args->id] = filp;
++		else if (nvc_mlock_owner[args->id] != filp)
++			err = -EBUSY;	/* R32 nvhost_mutex_try_lock() */
++	} else if (nvc_mlock_owner[args->id] == filp) {
++		nvc_mlock_owner[args->id] = NULL;
++	}
++	mutex_unlock(&nvc_lock);
++	return err;
++}
++
+ /* Referenced registered syncpoint. */
+ static struct host1x_syncpt *nvc_syncpt_get(u32 id, bool *client_managed)
+ {
+@@ -1081,9 +1281,49 @@ static int nvc_ctrl_fence_create(struct nvhost_ctrl_sync_fence_create_args *args
+ 	return err;
+ }
+ 
+-static long nvc_ctrl_dispatch(struct platform_device *host1x_pdev, unsigned int cmd, void *buf)
++static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_pdev,
++			      unsigned int cmd, void *buf)
+ {
+ 	switch (cmd) {
++	case NVHOST_IOCTL_CTRL_SYNCPT_INCR: {
++		struct nvhost_ctrl_syncpt_incr_args *args = buf;
++		bool client_managed = false;
++		struct host1x_syncpt *sp = nvc_syncpt_get(args->id, &client_managed);
++		int err;
++
++		if (!sp)
++			return -EINVAL;
++		/* R32 nvhost_syncpt_incr(): a host-managed point also moves max. */
++		if (!client_managed)
++			host1x_syncpt_incr_max(sp, 1);
++		err = host1x_syncpt_incr(sp);
++		host1x_syncpt_put(sp);
++		return err;
++	}
++	case NVHOST_IOCTL_CTRL_MODULE_MUTEX:
++		return nvc_ctrl_module_mutex(filp, buf);
++	case NVHOST_IOCTL_CTRL_CHECK_MODULE_SUPPORT: {
++		struct nvhost_ctrl_check_module_support_args *args = buf;
++
++		down_read(&nvc_mod_rwsem);
++		args->value = nvc_module_find(args->module_id) != NULL;
++		up_read(&nvc_mod_rwsem);
++		return 0;
++	}
++	case NVHOST_IOCTL_CTRL_MODULE_REGRDWR: {
++		struct nvhost_ctrl_module_regrdwr_args *args = buf;
++
++		return nvc_ctrl_regrdwr(args->id, args->num_offsets, args->block_size,
++					args->write, u64_to_user_ptr(args->offsets),
++					u64_to_user_ptr(args->values));
++	}
++	case NVHOST32_IOCTL_CTRL_MODULE_REGRDWR: {
++		struct nvhost32_ctrl_module_regrdwr_args *args = buf;
++
++		return nvc_ctrl_regrdwr(args->id, args->num_offsets, args->block_size,
++					args->write, u64_to_user_ptr((u64)args->offsets),
++					u64_to_user_ptr((u64)args->values));
++	}
+ 	case NVHOST_IOCTL_CTRL_GET_VERSION:
+ 		((struct nvhost_get_param_args *)buf)->value = NVHOST_SUBMIT_VERSION_MAX;
+ 		return 0;
+@@ -1183,7 +1423,7 @@ static long nvc_ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
+ 	host1x_pdev = nvc_enter();
+ 	if (!host1x_pdev)
+ 		return -ENODEV;
+-	err = nvc_ctrl_dispatch(host1x_pdev, cmd, buf);
++	err = nvc_ctrl_dispatch(filp, host1x_pdev, cmd, buf);
+ 	nvc_exit();
+ 
+ 	if (!err && (_IOC_DIR(cmd) & _IOC_READ) &&
+@@ -1192,8 +1432,22 @@ static long nvc_ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
+ 	return err;
+ }
+ 
++/* R32 releases the module mutexes a closing ctrl file still holds. */
++static int nvc_ctrl_release(struct inode *inode, struct file *filp)
++{
++	unsigned int i;
++
++	mutex_lock(&nvc_lock);
++	for (i = 0; i < NVC_MLOCKS; i++)
++		if (nvc_mlock_owner[i] == filp)
++			nvc_mlock_owner[i] = NULL;
++	mutex_unlock(&nvc_lock);
++	return 0;
++}
++
+ static const struct file_operations nvc_ctrl_fops = {
+ 	.owner = THIS_MODULE,
++	.release = nvc_ctrl_release,
+ 	.unlocked_ioctl = nvc_ctrl_ioctl,
+ 	.compat_ioctl = nvc_ctrl_ioctl,
+ };
+--- a/include/linux/nvhost-compat.h
++++ b/include/linux/nvhost-compat.h
+@@ -7,6 +7,7 @@
+ #ifndef __LINUX_NVHOST_COMPAT_H
+ #define __LINUX_NVHOST_COMPAT_H
+ 
++#include <linux/compiler_types.h>
+ #include <linux/types.h>
+ 
+ struct platform_device;
+@@ -26,4 +27,20 @@ int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
+ 				  u32 num_pts, const char *name, int *fence_fd);
+ int nvhost_compat_fence_set_name(int fence_fd, const char *name);
+ 
++/*
++ * R32 module register access (MODULE_REGRDWR): 'count' consecutive 32-bit
++ * words at byte 'offset' of the module aperture. Returns 0 or -errno.
++ */
++typedef int (*nvhost_compat_regrdwr_fn)(void *data, bool write, u32 offset,
++					u32 *values, u32 count);
++
++/* Publish an R32 module id for CHECK_MODULE_SUPPORT and ctrl REGRDWR. */
++int nvhost_compat_module_register(u32 moduleid, nvhost_compat_regrdwr_fn regrdwr, void *data);
++void nvhost_compat_module_unregister(u32 moduleid);
++
++/* R32 REGRDWR argument walk shared by the ctrl node and channel shims. */
++int nvhost_compat_regrdwr_user(u32 num_offsets, u32 block_size, bool write,
++			       const u32 __user *offsets, u32 __user *values,
++			       nvhost_compat_regrdwr_fn regrdwr, void *data);
++
+ #endif

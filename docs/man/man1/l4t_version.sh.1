@@ -1,0 +1,42 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH L4T_VERSION.SH 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+l4t_version.sh \- tell which Jetson Linux release the NVIDIA driver files come from
+.SH SYNOPSIS
+.B l4t_version.sh
+.br
+.B . l4t_version.sh
+.SH DESCRIPTION
+The first form prints the values. The second form sets them as variables in a shell script. Build scripts for Jetson use these names:
+.TP
+.B L4T_VERSION
+The release, for example 36.4.4.
+.TP
+.BR L4T_RELEASE ", " L4T_REVISION
+Its two parts, for example 36 and 4.4.
+.TP
+.BR L4T_REVISION_MAJOR ", " L4T_REVISION_MINOR
+The two parts of the revision, for example 4 and 4.
+.TP
+.B L4T_VERSION_STRING
+The text that the release was read from.
+.TP
+.B L4T_VERSION_SOURCE
+The file or package that has this text.
+.PP
+The release is that of the main driver files, which CUDA uses. The camera programs and the video encoder use files of R32.7.6, and the kernel is not a Jetson Linux kernel.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+No Jetson Linux release was found.
+.SH FILES
+The program reads the first of these that exists:
+.IR /etc/nv_tegra_release ,
+the version of the package nvidia\-l4t\-core, and
+.IR /opt/nvidia\-gfx\-r36/current/BUNDLE.json .
+.SH SEE ALSO
+.BR nano\-reborn (7)

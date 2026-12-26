@@ -1,0 +1,122 @@
+--- a/nvmap.c
++++ b/nvmap.c
+@@ -75,7 +75,7 @@
+ 		kaddr = (unsigned long)h->vaddr + pagenum * PAGE_SIZE;
+ 	} else {
+ 		prot = nvmap_pgprot(h, PG_PROT_KERNEL);
+-		area = alloc_vm_area(PAGE_SIZE, NULL);
++		area = get_vm_area(PAGE_SIZE, VM_IOREMAP);
+ 		if (!area)
+ 			goto out;
+ 		kaddr = (ulong)area->addr;
+@@ -86,7 +86,10 @@
+ 		else
+ 			paddr = h->carveout->base + pagenum * PAGE_SIZE;
+ 
+-		ioremap_page_range(kaddr, kaddr + PAGE_SIZE, paddr, prot);
++		if (ioremap_page_range(kaddr, kaddr + PAGE_SIZE, paddr, prot)) {
++			free_vm_area(area);
++			goto out;
++		}
+ 	}
+ 	return (void *)kaddr;
+ out:
+@@ -121,11 +124,7 @@
+ 
+ 	if (h->flags != NVMAP_HANDLE_UNCACHEABLE &&
+ 	    h->flags != NVMAP_HANDLE_WRITE_COMBINE) {
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+-		__dma_flush_range(addr, addr + PAGE_SIZE);
+-#else
+-		__dma_flush_area(addr, PAGE_SIZE);
+-#endif
++		inner_cache_maint(NVMAP_CACHE_OP_WB_INV, addr, PAGE_SIZE);
+ 		outer_flush_range(paddr, paddr + PAGE_SIZE); /* FIXME */
+ 	}
+ 
+@@ -167,8 +166,9 @@
+ 	if (!(h->heap_type & nvmap_dev->cpu_access_mask))
+ 		goto put_handle;
+ 
+-	if (h->vaddr)
+-		return h->vaddr;
++	vaddr = READ_ONCE(h->vaddr);
++	if (vaddr)
++		return vaddr;
+ 
+ 	nvmap_kmaps_inc(h);
+ 	prot = nvmap_pgprot(h, PG_PROT_KERNEL);
+@@ -178,16 +178,22 @@
+ 		if (!pages)
+ 			goto out;
+ 
+-		vaddr = vm_map_ram(pages, h->size >> PAGE_SHIFT, -1, prot);
++		vaddr = vmap(pages, h->size >> PAGE_SHIFT, VM_MAP, prot);
+ 		nvmap_altfree(pages, (h->size >> PAGE_SHIFT) * sizeof(*pages));
+-		if (!vaddr && !h->vaddr)
+-			goto out;
+-
+-		if (vaddr && atomic_long_cmpxchg(&h->vaddr, 0, (long)vaddr)) {
++		if (!vaddr) {
++			/* This attempt owns no mapping, even if a peer published one. */
+ 			nvmap_kmaps_dec(h);
+-			vm_unmap_ram(vaddr, h->size >> PAGE_SHIFT);
++			vaddr = READ_ONCE(h->vaddr);
++			if (vaddr)
++				return vaddr;
++			goto put_handle;
+ 		}
+-		return h->vaddr;
++
++		if (cmpxchg(&h->vaddr, NULL, vaddr)) {
++			nvmap_kmaps_dec(h);
++			vunmap(vaddr);
++		}
++		return READ_ONCE(h->vaddr);
+ 	}
+ 
+ 	/* carveout - explicitly map the pfns into a vmalloc area */
+@@ -195,15 +201,18 @@
+ 	adj_size += h->size;
+ 	adj_size = PAGE_ALIGN(adj_size);
+ 
+-	v = alloc_vm_area(adj_size, NULL);
++	v = get_vm_area(adj_size, VM_IOREMAP);
+ 	if (!v)
+ 		goto out;
+ 
+ 	vaddr = v->addr + (h->carveout->base & ~PAGE_MASK);
+-	ioremap_page_range((ulong)v->addr, (ulong)v->addr + adj_size,
+-		h->carveout->base & PAGE_MASK, prot);
+-
+-	if (vaddr && atomic_long_cmpxchg(&h->vaddr, 0, (long)vaddr)) {
++	if (ioremap_page_range((ulong)v->addr, (ulong)v->addr + adj_size,
++		h->carveout->base & PAGE_MASK, prot)) {
++		free_vm_area(v);
++		goto out;
++	}
++
++	if (vaddr && cmpxchg(&h->vaddr, NULL, vaddr)) {
+ 		struct vm_struct *vm;
+ 
+ 		vaddr -= (h->carveout->base & ~PAGE_MASK);
+@@ -216,7 +225,7 @@
+ 	/* leave the handle ref count incremented by 1, so that
+ 	 * the handle will not be freed while the kernel mapping exists.
+ 	 * nvmap_handle_put will be called by unmapping this address */
+-	return h->vaddr;
++	return READ_ONCE(h->vaddr);
+ out:
+ 	nvmap_kmaps_dec(h);
+ put_handle:
+--- a/nvmap_alloc.c
++++ b/nvmap_alloc.c
+@@ -965,7 +965,7 @@
+ 	if (h->vaddr) {
+ 		nvmap_kmaps_dec(h);
+ 
+-		vm_unmap_ram(h->vaddr, h->size >> PAGE_SHIFT);
++		vunmap(h->vaddr);
+ 		h->vaddr = NULL;
+ 	}
+ 

@@ -1,0 +1,140 @@
+watchdog: tegra: software expiry when the PMC2CAR reset does not reset the board
+
+On the p3450 Nano the PMC belongs to the secure firmware ("access to PMC is
+restricted to TZ", drivers/soc/tegra/pmc.c), so a PMC2CAR reset of the
+watchdog may not reset the board while the kernel restarts. The stock L4T
+kernel uses the same PMC2CAR path and never enables the SoC watchdog on this
+board (tegra-wdt-t21x node disabled; stock systemd sets no RuntimeWatchdog),
+so there is no stock mechanism to copy. BSP 0048 forced emergency_restart() a
+fixed 60 s after SYS_RESTART, which covered only restart hangs and cut off a
+slow but progressing shutdown.
+
+Add a hard hrtimer that mirrors the hardware deadline instead: armed by every
+start and ping, cancelled by stop and suspend, expiring soft_expiry_margin (1
+s) after the hardware reset would have fired, and then forcing
+emergency_restart() (PSCI SYSTEM_RESET, the path every normal reboot uses).
+The contract that user space arms is then honoured: systemd RuntimeWatchdogSec
+covers a hung PID 1 and RebootWatchdogSec a hung shutdown, both while the
+kernel takes timer interrupts. A CPU wedged with interrupts off is not
+covered, as before. A board whose PMC2CAR reset works resets 1 s earlier in
+hardware.
+
+restart_deadline (BSP 0048) now defaults to 0; tegra_wdt.restart_deadline=60
+restores it, tegra_wdt.soft_expiry=0 disables the new timer.
+
+--- a/drivers/watchdog/tegra_wdt.c
++++ b/drivers/watchdog/tegra_wdt.c
+@@ -63,8 +63,61 @@ struct tegra_wdt {
+ 	struct watchdog_device	wdd;
+ 	void __iomem		*wdt_regs;
+ 	void __iomem		*tmr_regs;
++	struct hrtimer		soft_expiry_timer;
+ };
+ 
++/*
++ * Software expiry. On the p3450 Nano the PMC is owned by the secure firmware,
++ * so the reset at the end of the WDT0 count (PMC2CAR) is outside the kernel's
++ * control. Without a working reset the watchdog contract that userspace relies
++ * on (systemd RuntimeWatchdogSec / RebootWatchdogSec) is void.
++ *
++ * Keep the hardware path armed and add a hard hrtimer that mirrors the
++ * hardware deadline: (re)armed by every start and ping, cancelled by stop,
++ * and expiring soft_expiry_margin seconds after the hardware reset would have
++ * fired. On expiry it forces emergency_restart(), the PSCI SYSTEM_RESET that
++ * every normal reboot uses. A board whose PMC2CAR reset works resets first.
++ * This covers hangs with a live timer interrupt (userspace or restart path
++ * hung, kernel alive), including a restart that hangs in device_shutdown()
++ * while systemd-shutdown left the watchdog armed; a CPU wedged with
++ * interrupts off is not covered. It replaces the fixed 60 s restart deadline
++ * of BSP 0048, which now defaults to off.
++ */
++static bool soft_expiry = true;
++module_param(soft_expiry, bool, 0644);
++MODULE_PARM_DESC(soft_expiry,
++		 "Force an emergency restart when an active watchdog is not pinged within its timeout (default true)");
++
++static unsigned int soft_expiry_margin = 1;
++module_param(soft_expiry_margin, uint, 0644);
++MODULE_PARM_DESC(soft_expiry_margin,
++		 "Seconds after the hardware deadline before the software expiry fires (default 1)");
++
++static void tegra_wdt_soft_expiry_arm(struct tegra_wdt *wdt)
++{
++	if (!READ_ONCE(soft_expiry)) {
++		hrtimer_cancel(&wdt->soft_expiry_timer);
++		return;
++	}
++
++	hrtimer_start(&wdt->soft_expiry_timer,
++		      ktime_set((u64)wdt->wdd.timeout +
++				READ_ONCE(soft_expiry_margin), 0),
++		      HRTIMER_MODE_REL_HARD);
++}
++
++static enum hrtimer_restart tegra_wdt_soft_expired(struct hrtimer *timer)
++{
++	struct tegra_wdt *wdt = container_of(timer, struct tegra_wdt,
++					     soft_expiry_timer);
++
++	pr_emerg("tegra-wdt: watchdog%d not pinged for %u s and no hardware reset, forcing emergency restart\n",
++		 wdt->wdd.id, wdt->wdd.timeout + READ_ONCE(soft_expiry_margin));
++	emergency_restart();
++
++	return HRTIMER_NORESTART;
++}
++
+ #define WDT_HEARTBEAT 120
+ static int heartbeat = WDT_HEARTBEAT;
+ module_param(heartbeat, int, 0);
+@@ -107,6 +160,8 @@ static int tegra_wdt_start(struct watchdog_device *wdd)
+ 
+ 	writel(WDT_CMD_START_COUNTER, wdt->wdt_regs + WDT_CMD);
+ 
++	tegra_wdt_soft_expiry_arm(wdt);
++
+ 	return 0;
+ }
+ 
+@@ -114,6 +169,8 @@ static int tegra_wdt_stop(struct watchdog_device *wdd)
+ {
+ 	struct tegra_wdt *wdt = watchdog_get_drvdata(wdd);
+ 
++	hrtimer_cancel(&wdt->soft_expiry_timer);
++
+ 	writel(WDT_UNLOCK_PATTERN, wdt->wdt_regs + WDT_UNLOCK);
+ 	writel(WDT_CMD_DISABLE_COUNTER, wdt->wdt_regs + WDT_CMD);
+ 	writel(0, wdt->tmr_regs + TIMER_PTV);
+@@ -127,6 +184,8 @@ static int tegra_wdt_ping(struct watchdog_device *wdd)
+ 
+ 	writel(WDT_CMD_START_COUNTER, wdt->wdt_regs + WDT_CMD);
+ 
++	tegra_wdt_soft_expiry_arm(wdt);
++
+ 	return 0;
+ }
+ 
+@@ -191,10 +250,12 @@ static const struct watchdog_ops tegra_wdt_ops = {
+  * restart begins (reboot notifiers run before device_shutdown) and force
+  * emergency_restart(), i.e. the PSCI SYSTEM_RESET that every normal reboot
+  * uses, if the restart has not completed by then. This covers kernel-alive
+- * hangs only; a wedged CPU or interrupt path is not covered.
+- * restart_deadline=0 disables it.
++ * hangs only; a wedged CPU or interrupt path is not covered. Default off since
++ * the software expiry above follows the watchdog timeout that userspace armed
++ * (RebootWatchdogSec) instead of a fixed 60 s, so a slow but progressing
++ * shutdown is not cut off; restart_deadline=60 restores the old behaviour.
+  */
+-static unsigned int restart_deadline = 60;
++static unsigned int restart_deadline;
+ module_param(restart_deadline, uint, 0644);
+ MODULE_PARM_DESC(restart_deadline,
+ 		 "Seconds after a restart begins before forcing an emergency restart (0 = off)");
+@@ -249,6 +310,8 @@ static int tegra_wdt_probe(struct platform_device *pdev)
+ 	/* Initialize struct tegra_wdt. */
+ 	wdt->wdt_regs = regs + WDT_BASE;
+ 	wdt->tmr_regs = regs + WDT_TIMER_BASE;
++	hrtimer_setup(&wdt->soft_expiry_timer, tegra_wdt_soft_expired,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_HARD);
+ 
+ 	/* Initialize struct watchdog_device. */
+ 	wdd = &wdt->wdd;

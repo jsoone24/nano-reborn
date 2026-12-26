@@ -1,0 +1,44 @@
+--- a/drivers/soc/tegra/fuse/tegra-apbmisc.c
++++ b/drivers/soc/tegra/fuse/tegra-apbmisc.c
+@@ -46,6 +46,19 @@
+ 
+ 	return chipid;
+ }
++
++/* Read-only compatibility snapshot. No mapping or register write is added. */
++int tegra_read_chipid_checked(u32 *value)
++{
++	if (!value)
++		return -EINVAL;
++	if (!apbmisc_base)
++		return -EPROBE_DEFER;
++
++	*value = tegra_read_chipid();
++	return 0;
++}
++EXPORT_SYMBOL_GPL(tegra_read_chipid_checked);
+ 
+ u8 tegra_get_chip_id(void)
+ {
+--- a/include/soc/tegra/fuse.h
++++ b/include/soc/tegra/fuse.h
+@@ -75,6 +75,7 @@
+ int tegra_fuse_clock_enable(void);
+ int tegra_fuse_clock_disable(void);
+ u32 tegra_read_chipid(void);
++int tegra_read_chipid_checked(u32 *value);
+ u8 tegra_get_chip_id(void);
+ u8 tegra_get_platform(void);
+ bool tegra_is_silicon(void);
+@@ -103,6 +104,11 @@
+ }
+ 
+ static inline int tegra_fuse_clock_disable(void)
++{
++	return -ENODEV;
++}
++
++static inline int tegra_read_chipid_checked(u32 *value)
+ {
+ 	return -ENODEV;
+ }

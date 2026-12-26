@@ -1,0 +1,2 @@
+# Start GDM when a monitor is plugged in after a headless boot.
+ACTION=="change", SUBSYSTEM=="drm", KERNEL=="card0", ENV{HOTPLUG}=="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="jnr-gdm-launch.service"

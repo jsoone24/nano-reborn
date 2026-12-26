@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# NvV4l2ElementPlane (NVIDIA's published class) reads the bool `streamon` without
+# its lock. NvV4l2Element::dqEvent() polls it in the capture thread while the close
+# sets it; either value only ends or continues that poll loop.
+race:NvV4l2ElementPlane::getStreamStatus

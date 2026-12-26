@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Chromium Web Browser
+Comment=Chromium (deb from the xtradeb applications PPA; L4T R32 put Chromium on the desktop the same way)
+Icon=chromium
+Exec=chromium %U
+Terminal=false
+StartupNotify=true
+Categories=Network;WebBrowser;
+X-Nano-Reborn=jetson-desktop

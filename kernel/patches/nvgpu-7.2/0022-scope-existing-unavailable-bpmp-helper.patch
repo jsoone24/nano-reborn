@@ -1,0 +1,21 @@
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -5,6 +5,7 @@
+ ccflags-y += -I$(srctree.nvgpu)/include
+ ccflags-y += -I$(srctree.nvgpu)/include/uapi
+ # Downstream platform declarations; implementations still require a real port.
++ccflags-y += -I$(srctree.nvgpu)/compat/include
+ ccflags-y += -I$(srctree.nvidia)/include
+ ccflags-y += -I$(srctree.nvidia)/../../hardware/nvidia/soc/tegra/kernel-include
+ ccflags-y += -I$(srctree.nvgpu-next)/drivers/gpu/nvgpu
+--- a/compat/include/soc/tegra/tegra_bpmp.h
++++ b/compat/include/soc/tegra/tegra_bpmp.h
+@@ -67,7 +67,7 @@
+ static inline void tegra_bpmp_free_coherent(size_t size, void *vaddr,
+ 		dma_addr_t phys) { }
+ #ifdef CONFIG_DEBUG_FS
+-struct dentry *tegra_bpmp_debugfs_add_file(char *name,
++static inline struct dentry *tegra_bpmp_debugfs_add_file(char *name,
+ 	umode_t mode, void *data, const struct file_operations *fops)
+ { return NULL; }
+ #endif

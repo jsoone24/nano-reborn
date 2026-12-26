@@ -1,0 +1,564 @@
+gpu: host1x: CDMA timeout dump level, no command FIFO peek by default
+
+One module parameter, host1x.timeout_dump (uint 0..3, 0644, read once per
+timeout), selects what cdma_timeout_handler() dumps, so one build covers the
+arms.
+
+Why: upstream cdma_timeout_handler() (hw/cdma_hw.c) calls host1x_debug_dump()
+as its first statement, before it takes the channel's cdma lock, before
+cdma_hw_cmdproc_stop() and before it knows whether the job has completed.
+host1x_debug_dump() -> show_all(show_fifo=true) walks all 14 T210 channels;
+for each channel with a non-empty command FIFO,
+host1x_debug_show_channel_fifo() (hw/debug_hw_1x01.c, used by host1x05) writes
+CFPEEK_CTRL twice and reads CFPEEK_READ once per FIFO word, over a rd/wr
+pointer snapshot, with every other channel still running and the timed-out
+channel's DMA still fetching. R32 nvhost does not do this:
+cdma_handle_timeout() stops the channel first (CMDPROC_STOP) and then calls
+nvhost_debug_dump_locked() -> show_all_no_fifo(), which reads channel
+registers and gathers but never peeks a FIFO; its CFPEEK walk exists only
+behind debugfs status_all and is capped at 64 words.
+
+Change:
+1. debug.c: host1x.timeout_dump, default 1. 0: no dump (the timeout lines
+   below only). 1: after the stop, for a job that really timed out: one
+   register line per active channel (DMAPUT, DMAGET, DMACTRL, CBREAD, CBSTAT,
+   the channel's CMDPROC_STAT bad-opcode bit: the R32 register set, plus
+   FIFOSTAT; plain reads), the syncpoints with pending work, waiters or a
+   channel command processor waiting on them (from CBREAD for host1x class
+   WAIT_SYNCPT, WAIT_SYNCPT_BASE, WAIT_SYNCPT_32), and the timed-out channel's
+   job headers with their extra syncpoints. No CFPEEK, no gather words. 2: the
+   unchanged upstream host1x_debug_dump() at the upstream position (control
+   arm), preceded by one "timeout work: channel N (dev),
+   host1x.timeout_dump=2, upstream dump follows (BSP 0168)" line. 3: after the
+   stop: mlocks, every active channel's register line and show_channel_cdma
+   (registers, jobs, gather words), all syncpoints. R32-like
+   (show_all_no_fifo) without the intr state. No CFPEEK. Levels 1 and 3 hold
+   the timed-out channel's cdma lock (taken by the handler) and debug_lock.
+   They never get or put a reference on the timed-out channel. The other
+   channels' references are handed back to the handler, which drops them only
+   after mutex_unlock(&cdma->lock): the last put runs release_channel() ->
+   cdma_stop(), which takes that channel's cdma lock and may wait. Another
+   channel is skipped unless its push buffer is mapped, checked before any
+   register read, dev_name() or trylock; other cdma locks are only tried (R32
+   show_channels uses down_write_trylock). Syncpoint names are copied under
+   syncpt_mutex (syncpt_release() frees them under it; nothing takes a cdma
+   lock under syncpt_mutex). The dump is skipped when host1x is
+   runtime-suspended (pm_runtime_get_if_active() 0, or <0 with the status
+   suspended).
+2. dev.h, hw/debug_hw.c, hw/debug_hw_1x01.c, hw/debug_hw_1x06.c: debug op
+   show_channel_regs (one line, no FIFO peek; returns the waited-on syncpoint
+   or -1; 1x06 reads its own CMDP and CMDFIFO_STAT registers and returns -1).
+   CMDPROC_STAT (0xa8) and WAIT_SYNCPT_32 (0x50) come from the R32 hw_host1x04
+   headers; the upstream host1x01-05 headers lack them.
+3. hw/cdma_hw.c: the upstream "cdma_timeout_handler: timeout: <id> (<name>),
+   HW thresh <v>, done <end>" line is unchanged; it is followed by "timeout:
+   channel <n> (<dev>), syncpt <id> value <v> threshold <end>, armed <ms> ms
+   before the timeout work ran, host1x.timeout_dump=<l> (BSP 0168)" for every
+   real timeout (not for the no-client and already-completed exits). "armed"
+   uses ktime_get() at handler entry, so it excludes the level-2 dump time.
+   The stop, freeze, MLOCK release and update_sync_queue (with the BSP
+   0120/0165/0167 engine reset) are unchanged. debugfs status/status_all are
+   unchanged (status_all still peeks every FIFO).
+
+--- a/drivers/gpu/host1x/debug.c	2026-11-18 13:37:21.843784939 +0900
++++ b/drivers/gpu/host1x/debug.c	2026-11-18 14:08:31.924590976 +0900
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <linux/debugfs.h>
++#include <linux/moduleparam.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/seq_file.h>
+ #include <linux/uaccess.h>
+@@ -21,6 +22,39 @@
+ 
+ unsigned int host1x_debug_trace_cmdbuf;
+ 
++/*
++ * BSP 0168: what the CDMA timeout handler (hw/cdma_hw.c) dumps.
++ * 0: nothing beyond the timeout lines.
++ * 1: after the timed-out channel's command processor is stopped (R32 order),
++ *    for a job that has really not completed: one register line per active
++ *    channel, the syncpoints with pending work, waiters or a channel waiting
++ *    on them, and the timed-out channel's job headers. No command FIFO peek
++ *    (CFPEEK), no gather words.
++ * 2: upstream: host1x_debug_dump() at the top of the handler, before the
++ *    channel is stopped, with the CFPEEK walk of every non-empty channel FIFO.
++ * 3: after the stop (as 1): mlocks, all syncpoints, and for every active
++ *    channel the register line plus registers, jobs and gather words. R32-like
++ *    (nvhost_debug_dump_locked -> show_all_no_fifo) without the intr state.
++ *    No CFPEEK.
++ * Writable at runtime; read once per timeout.
++ */
++unsigned int host1x_debug_timeout_dump = 1;
++
++static int host1x_timeout_dump_set(const char *val,
++				   const struct kernel_param *kp)
++{
++	return param_set_uint_minmax(val, kp, 0, 3);
++}
++
++static const struct kernel_param_ops host1x_timeout_dump_ops = {
++	.set = host1x_timeout_dump_set,
++	.get = param_get_uint,
++};
++module_param_cb(timeout_dump, &host1x_timeout_dump_ops,
++		&host1x_debug_timeout_dump, 0644);
++MODULE_PARM_DESC(timeout_dump,
++		 "CDMA timeout dump: 0 none, 1 channel registers + syncpoints after the channel stop (default, no FIFO peek), 2 upstream full dump with FIFO peek before the stop, 3 R32-like registers, jobs and gathers after the stop (no FIFO peek) (BSP 0168)");
++
+ static pid_t host1x_debug_force_timeout_pid;
+ static u32 host1x_debug_force_timeout_val;
+ static u32 host1x_debug_force_timeout_channel;
+@@ -216,3 +250,193 @@
+ 
+ 	show_all(host1x, &o, true);
+ }
++
++/* BSP 0168: is syncpoint @id in @ids[0..n)? */
++static bool timeout_dump_waited(const int *ids, unsigned int n, unsigned int id)
++{
++	unsigned int i;
++
++	for (i = 0; i < n; i++)
++		if ((unsigned int)ids[i] == id)
++			return true;
++
++	return false;
++}
++
++/*
++ * BSP 0168, level 1: syncpoints that have work outstanding, waiters, or a
++ * channel's command processor waiting on them, plus the timed-out one. The
++ * name is copied under syncpt_mutex, which syncpt_release() holds while it
++ * frees it; host1x_syncpt_alloc() and syncpt_release() take no other lock
++ * under syncpt_mutex, so the order cdma.lock -> debug_lock -> syncpt_mutex
++ * cannot invert.
++ */
++static void show_pending_syncpts(struct host1x *m, struct output *o,
++				 struct host1x_syncpt *timed_out,
++				 const int *waited, unsigned int n_waited)
++{
++	unsigned long irqflags;
++	struct list_head *pos;
++	char name[32];
++	unsigned int i;
++
++	host1x_debug_output(o, "---- syncpts with pending work or a waiting channel ----\n");
++
++	for (i = 0; i < host1x_syncpt_nb_pts(m); i++) {
++		struct host1x_syncpt *sp = m->syncpt + i;
++		unsigned int waiters = 0;
++		bool chan_wait;
++		u32 min, max;
++
++		mutex_lock(&m->syncpt_mutex);
++		if (!kref_read(&sp->ref)) {
++			mutex_unlock(&m->syncpt_mutex);
++			continue;
++		}
++		strscpy(name, sp->name ? sp->name : "", sizeof(name));
++		mutex_unlock(&m->syncpt_mutex);
++
++		max = host1x_syncpt_read_max(sp);
++		min = host1x_syncpt_load(sp);
++
++		spin_lock_irqsave(&sp->fences.lock, irqflags);
++		list_for_each(pos, &sp->fences.list)
++			waiters++;
++		spin_unlock_irqrestore(&sp->fences.lock, irqflags);
++
++		chan_wait = timeout_dump_waited(waited, n_waited, i);
++		if (min == max && !waiters && !chan_wait && sp != timed_out)
++			continue;
++
++		host1x_debug_output(o, "id %u (%s) min %d max %d (%d waiters)%s%s\n",
++				    i, name, min, max, waiters,
++				    chan_wait ? " channel waits" : "",
++				    sp == timed_out ? " timed out" : "");
++	}
++}
++
++/* BSP 0168, level 1: the timed-out channel's queue, headers only. */
++static void show_job_headers(struct host1x_channel *ch, struct output *o)
++{
++	struct host1x_job *job;
++	unsigned int n = 0, k;
++
++	list_for_each_entry(job, &ch->cdma.sync_queue, list) {
++		if (n++ >= 32)
++			continue;
++		host1x_debug_output(o, "JOB, syncpt %u: %u timeout: %u num_slots: %u first_get: %#x extra: %u\n",
++				    job->syncpt->id, job->syncpt_end,
++				    job->timeout, job->num_slots,
++				    job->first_get, job->num_extra_syncpts);
++		for (k = 0; k < job->num_extra_syncpts && k < 8; k++)
++			host1x_debug_output(o, "  extra syncpt %u: %u\n",
++					    job->extra_syncpts[k].syncpt->id,
++					    job->extra_syncpts[k].end);
++	}
++	if (n > 32)
++		host1x_debug_output(o, "(%u more jobs not shown)\n", n - 32);
++}
++
++/*
++ * BSP 0168: dump for host1x.timeout_dump=1 or 3. Called by the CDMA timeout
++ * handler with locked->cdma.lock held, after cdma_hw_cmdproc_stop(locked)
++ * and only for a job that has really not completed. Never peeks a command
++ * FIFO.
++ *
++ * References: @locked is used as is (the handler already relies on it). Every
++ * other channel's reference from host1x_channel_get_index() is stored in
++ * @refs and returned to the caller, which drops them after it has unlocked
++ * locked->cdma.lock: the last put runs release_channel() -> cdma_stop(),
++ * which takes that channel's cdma lock and may wait, so no put may run here
++ * under debug_lock or the caller's cdma lock.
++ *
++ * Other channels: skipped unless their push buffer is mapped, checked before
++ * any register read, dev_name() or lock; their cdma locks are only tried
++ * (R32 show_channels uses down_write_trylock), because blocking on one while
++ * holding locked->cdma.lock could deadlock against a second channel's
++ * timeout work.
++ *
++ * Returns the number of references stored in @refs.
++ */
++unsigned int host1x_debug_dump_timeout(struct host1x *host1x,
++				       struct host1x_channel *locked,
++				       unsigned int level,
++				       struct host1x_channel **refs,
++				       unsigned int max_refs)
++{
++	struct output o = {
++		.fn = write_to_printk
++	};
++	int waited[HOST1X_DEBUG_TIMEOUT_REFS];
++	unsigned int i, n_refs = 0, n_waited = 0;
++	int pm, wait;
++
++	pm = pm_runtime_get_if_active(host1x->dev);
++	if (pm == 0 || (pm < 0 && pm_runtime_status_suspended(host1x->dev))) {
++		host1x_debug_output(&o, "host1x timeout dump %u: host1x runtime-suspended, skipped (BSP 0168)\n",
++				    level);
++		return 0;
++	}
++
++	mutex_lock(&debug_lock);
++
++	host1x_debug_output(&o, "---- host1x timeout dump %u, channel %u, no FIFO peek (BSP 0168) ----\n",
++			    level, locked->id);
++
++	if (level >= 3)
++		host1x_hw_show_mlocks(host1x, &o);
++
++	host1x_debug_output(&o, "---- channels ----\n");
++
++	for (i = 0; i < host1x->info->nb_channels; i++) {
++		struct host1x_channel *ch;
++
++		if (i == locked->id) {
++			ch = locked;
++		} else {
++			if (n_refs >= max_refs)
++				break;
++			ch = host1x_channel_get_index(host1x, i);
++			if (!ch)
++				continue;
++			refs[n_refs++] = ch;
++			if (!READ_ONCE(ch->cdma.push_buffer.mapped))
++				continue;
++		}
++
++		wait = host1x_hw_show_channel_regs(host1x, ch, &o,
++						   ch == locked);
++		if (wait >= 0 && n_waited < ARRAY_SIZE(waited))
++			waited[n_waited++] = wait;
++
++		if (level < 3)
++			continue;
++
++		if (ch == locked) {
++			host1x_hw_show_channel_cdma(host1x, ch, &o);
++		} else if (mutex_trylock(&ch->cdma.lock)) {
++			host1x_hw_show_channel_cdma(host1x, ch, &o);
++			mutex_unlock(&ch->cdma.lock);
++		} else {
++			host1x_debug_output(&o, "%u-%s: cdma lock busy, skipped\n\n",
++					    ch->id, dev_name(ch->dev));
++		}
++	}
++
++	if (level >= 3) {
++		show_syncpts(host1x, &o, true);
++	} else {
++		show_pending_syncpts(host1x, &o, locked->cdma.timeout.syncpt,
++				     waited, n_waited);
++		show_job_headers(locked, &o);
++	}
++
++	host1x_debug_output(&o, "---- end of host1x timeout dump (BSP 0168) ----\n");
++
++	mutex_unlock(&debug_lock);
++
++	if (pm > 0)
++		pm_runtime_put(host1x->dev);
++
++	return n_refs;
++}
+diff -ru a/drivers/gpu/host1x/debug.h b/drivers/gpu/host1x/debug.h
+--- a/drivers/gpu/host1x/debug.h	2026-11-18 13:37:21.845210101 +0900
++++ b/drivers/gpu/host1x/debug.h	2026-11-18 14:08:17.942410032 +0900
+@@ -38,8 +38,21 @@
+ 
+ extern unsigned int host1x_debug_trace_cmdbuf;
+ 
++/* BSP 0168: host1x.timeout_dump, see debug.c */
++extern unsigned int host1x_debug_timeout_dump;
++
+ void host1x_debug_init(struct host1x *host1x);
+ void host1x_debug_deinit(struct host1x *host1x);
+ void host1x_debug_dump(struct host1x *host1x);
+ 
++/* BSP 0168: channel references handed back by the timeout dump */
++#define HOST1X_DEBUG_TIMEOUT_REFS 64
++
++struct host1x_channel;
++unsigned int host1x_debug_dump_timeout(struct host1x *host1x,
++				       struct host1x_channel *locked,
++				       unsigned int level,
++				       struct host1x_channel **refs,
++				       unsigned int max_refs);
++
+ #endif
+diff -ru a/drivers/gpu/host1x/dev.h b/drivers/gpu/host1x/dev.h
+--- a/drivers/gpu/host1x/dev.h	2026-11-18 13:37:21.846511928 +0900
++++ b/drivers/gpu/host1x/dev.h	2026-11-18 14:08:17.942830775 +0900
+@@ -60,7 +60,13 @@
+ 				  struct host1x_channel *ch,
+ 				  struct output *o);
+ 	void (*show_mlocks)(struct host1x *host, struct output *output);
+-
++	/*
++	 * BSP 0168: one status line, no command FIFO peek. Returns the id of
++	 * the syncpoint the channel's command processor waits on, or -1.
++	 */
++	int (*show_channel_regs)(struct host1x *host,
++				 struct host1x_channel *ch,
++				 struct output *o, bool timed_out);
+ };
+ 
+ struct host1x_syncpt_ops {
+@@ -357,6 +363,17 @@
+ 	host->debug_op->show_mlocks(host, o);
+ }
+ 
++static inline int host1x_hw_show_channel_regs(struct host1x *host,
++					      struct host1x_channel *channel,
++					      struct output *o,
++					      bool timed_out)
++{
++	if (!host->debug_op->show_channel_regs)
++		return -1;
++
++	return host->debug_op->show_channel_regs(host, channel, o, timed_out);
++}
++
+ extern struct platform_driver tegra_mipi_driver;
+ 
+ #endif
+diff -ru a/drivers/gpu/host1x/hw/cdma_hw.c b/drivers/gpu/host1x/hw/cdma_hw.c
+--- a/drivers/gpu/host1x/hw/cdma_hw.c	2026-11-18 13:37:21.847774116 +0900
++++ b/drivers/gpu/host1x/hw/cdma_hw.c	2026-11-18 14:08:17.944614233 +0900
+@@ -292,13 +292,31 @@
+ 	struct host1x_cdma *cdma;
+ 	struct host1x *host1x;
+ 	struct host1x_channel *ch;
++	struct host1x_channel *refs[HOST1X_DEBUG_TIMEOUT_REFS];
++	unsigned int dump, n_refs = 0, i;
++	ktime_t entry = ktime_get();
+ 
+ 	cdma = container_of(to_delayed_work(work), struct host1x_cdma,
+ 			    timeout.wq);
+ 	host1x = cdma_to_host1x(cdma);
+ 	ch = cdma_to_channel(cdma);
+ 
+-	host1x_debug_dump(cdma_to_host1x(cdma));
++	/*
++	 * BSP 0168: host1x.timeout_dump=2 is the upstream dump here, before
++	 * the channel is stopped; it peeks the command FIFO of every channel
++	 * (debug_hw_1x01.c CFPEEK loop). The other levels dump below, after
++	 * cdma_hw_cmdproc_stop(), without a FIFO peek. R32 nvhost dumps only
++	 * after the stop and never peeks a FIFO from the timeout path
++	 * (host1x_cdma.c cdma_handle_timeout -> nvhost_debug_dump_locked ->
++	 * show_all_no_fifo).
++	 */
++	dump = READ_ONCE(host1x_debug_timeout_dump);
++	if (dump == 2) {
++		dev_warn(host1x->dev,
++			 "timeout work: channel %u (%s), host1x.timeout_dump=2, upstream dump follows (BSP 0168)\n",
++			 ch->id, dev_name(ch->dev));
++		host1x_debug_dump(cdma_to_host1x(cdma));
++	}
+ 
+ 	mutex_lock(&cdma->lock);
+ 
+@@ -328,6 +346,16 @@
+ 		 __func__, cdma->timeout.syncpt->id, cdma->timeout.syncpt->name,
+ 		 syncpt_val, cdma->timeout.syncpt_val);
+ 
++	dev_warn(host1x->dev,
++		 "timeout: channel %u (%s), syncpt %u value %u threshold %u, armed %lld ms before the timeout work ran, host1x.timeout_dump=%u (BSP 0168)\n",
++		 ch->id, dev_name(ch->dev), cdma->timeout.syncpt->id,
++		 syncpt_val, cdma->timeout.syncpt_val,
++		 ktime_ms_delta(entry, cdma->timeout.start_ktime), dump);
++
++	if (dump == 1 || dump == 3)
++		n_refs = host1x_debug_dump_timeout(host1x, ch, dump, refs,
++						   ARRAY_SIZE(refs));
++
+ 	/* stop HW, resetting channel/module */
+ 	host1x_hw_cdma_freeze(host1x, cdma);
+ 
+@@ -336,6 +364,10 @@
+ 
+ 	host1x_cdma_update_sync_queue(cdma, ch->dev);
+ 	mutex_unlock(&cdma->lock);
++
++	/* BSP 0168: the dump's channel references, dropped without any lock */
++	for (i = 0; i < n_refs; i++)
++		host1x_channel_put(refs[i]);
+ }
+ 
+ /*
+diff -ru a/drivers/gpu/host1x/hw/debug_hw.c b/drivers/gpu/host1x/hw/debug_hw.c
+--- a/drivers/gpu/host1x/hw/debug_hw.c	2026-11-18 13:38:25.510902437 +0900
++++ b/drivers/gpu/host1x/hw/debug_hw.c	2026-11-18 14:08:17.942978325 +0900
+@@ -255,4 +255,5 @@
+ 	.show_channel_cdma = host1x_debug_show_channel_cdma,
+ 	.show_channel_fifo = host1x_debug_show_channel_fifo,
+ 	.show_mlocks = host1x_debug_show_mlocks,
++	.show_channel_regs = host1x_debug_show_channel_regs,
+ };
+diff -ru a/drivers/gpu/host1x/hw/debug_hw_1x01.c b/drivers/gpu/host1x/hw/debug_hw_1x01.c
+--- a/drivers/gpu/host1x/hw/debug_hw_1x01.c	2026-11-18 13:37:21.849120892 +0900
++++ b/drivers/gpu/host1x/hw/debug_hw_1x01.c	2026-11-18 14:08:17.943100784 +0900
+@@ -127,6 +127,72 @@
+ 	host1x_sync_writel(host, 0x0, HOST1X_SYNC_CFPEEK_CTRL);
+ }
+ 
++/*
++ * BSP 0168: register offsets of R32 nvhost (host1x/hw_host1x0[1-4]_sync.h,
++ * _uclass.h; T210 uses host1x04) that the upstream host1x01-05 headers lack.
++ */
++#define JNR_HOST1X_SYNC_CMDPROC_STAT	0xa8
++#define JNR_HOST1X_UCLASS_WAIT_SYNCPT_32	0x50
++
++/*
++ * BSP 0168: the channel registers that the R32 nvhost timeout dump reads
++ * (t20_debug_show_channel_cdma: DMAPUT, DMAGET, DMACTRL, CBREAD, CBSTAT and
++ * the channel's CMDPROC_STAT "bad opcode" bit), plus FIFOSTAT, as one line.
++ * Plain status reads only: no CFPEEK_CTRL write or CFPEEK_READ, no push
++ * buffer or gather access, no lock needed. A channel other than the timed-out
++ * one is skipped, before any register read or dev_name(), unless its push
++ * buffer is mapped (host1x_cdma_init() maps it after the channel's regs and
++ * dev are set) and its DMA is not stopped. Returns the syncpoint the command
++ * processor waits on (host1x class WAIT_SYNCPT, WAIT_SYNCPT_BASE or
++ * WAIT_SYNCPT_32), or -1.
++ */
++static int host1x_debug_show_channel_regs(struct host1x *host,
++					  struct host1x_channel *ch,
++					  struct output *o, bool timed_out)
++{
++	u32 dmaput, dmaget, dmactrl, cbread, cbstat, fifostat, cmdstat;
++	u32 class, offset;
++	int wait = -1;
++
++	if (!timed_out) {
++		if (!READ_ONCE(ch->cdma.push_buffer.mapped))
++			return -1;
++		smp_rmb();
++	}
++
++	dmactrl = host1x_ch_readl(ch, HOST1X_CHANNEL_DMACTRL);
++	if (!timed_out && HOST1X_CHANNEL_DMACTRL_DMASTOP_V(dmactrl))
++		return -1;
++
++	dmaput = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAPUT);
++	dmaget = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
++	cbread = host1x_sync_readl(host, HOST1X_SYNC_CBREAD(ch->id));
++	cbstat = host1x_sync_readl(host, HOST1X_SYNC_CBSTAT(ch->id));
++	fifostat = host1x_ch_readl(ch, HOST1X_CHANNEL_FIFOSTAT);
++	cmdstat = host1x_sync_readl(host, JNR_HOST1X_SYNC_CMDPROC_STAT);
++
++	class = HOST1X_SYNC_CBSTAT_CBCLASS_V(cbstat);
++	offset = HOST1X_SYNC_CBSTAT_CBOFFSET_V(cbstat);
++	if (class == HOST1X_CLASS_HOST1X &&
++	    (offset == HOST1X_UCLASS_WAIT_SYNCPT ||
++	     offset == HOST1X_UCLASS_WAIT_SYNCPT_BASE))
++		wait = cbread >> 24;
++	else if (class == HOST1X_CLASS_HOST1X &&
++		 offset == JNR_HOST1X_UCLASS_WAIT_SYNCPT_32)
++		wait = cbread & 0x3ff;
++
++	host1x_debug_output(o, "%u-%s%s: DMAPUT %08x DMAGET %08x DMACTL %08x CBREAD %08x CBSTAT %08x (class %02x offset %04x) FIFOSTAT %08x%s%s\n",
++			    ch->id, dev_name(ch->dev),
++			    timed_out ? " (timed out)" : "",
++			    dmaput, dmaget, dmactrl, cbread, cbstat,
++			    class, offset, fifostat,
++			    HOST1X_CHANNEL_FIFOSTAT_CFEMPTY_V(fifostat) ?
++			    " empty" : "",
++			    (cmdstat & BIT(ch->id)) ? " bad opcode" : "");
++
++	return wait;
++}
++
+ static void host1x_debug_show_mlocks(struct host1x *host, struct output *o)
+ {
+ 	unsigned int i;
+diff -ru a/drivers/gpu/host1x/hw/debug_hw_1x06.c b/drivers/gpu/host1x/hw/debug_hw_1x06.c
+--- a/drivers/gpu/host1x/hw/debug_hw_1x06.c	2026-11-18 13:37:21.850364599 +0900
++++ b/drivers/gpu/host1x/hw/debug_hw_1x06.c	2026-11-18 14:08:17.943216564 +0900
+@@ -63,6 +63,44 @@
+ 	host1x_debug_output(o, "\n");
+ }
+ 
++/*
++ * BSP 0168: register-only status line, no command FIFO peek (see 1x01).
++ * These chips have no CBREAD, so the waited-on syncpoint is not known (-1).
++ */
++static int host1x_debug_show_channel_regs(struct host1x *host,
++					  struct host1x_channel *ch,
++					  struct output *o, bool timed_out)
++{
++	u32 dmaput, dmaget, dmactrl, offset, class, ch_stat, fifo_stat;
++
++	if (!timed_out) {
++		if (!READ_ONCE(ch->cdma.push_buffer.mapped))
++			return -1;
++		smp_rmb();
++	}
++
++	dmactrl = host1x_ch_readl(ch, HOST1X_CHANNEL_DMACTRL);
++	if (!timed_out && (dmactrl & HOST1X_CHANNEL_DMACTRL_DMASTOP))
++		return -1;
++
++	dmaput = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAPUT);
++	dmaget = host1x_ch_readl(ch, HOST1X_CHANNEL_DMAGET);
++	offset = host1x_ch_readl(ch, HOST1X_CHANNEL_CMDP_OFFSET);
++	class = host1x_ch_readl(ch, HOST1X_CHANNEL_CMDP_CLASS);
++	ch_stat = host1x_ch_readl(ch, HOST1X_CHANNEL_CHANNELSTAT);
++	fifo_stat = host1x_ch_readl(ch, HOST1X_CHANNEL_CMDFIFO_STAT);
++
++	host1x_debug_output(o, "%u-%s%s: DMAPUT %08x DMAGET %08x DMACTL %08x (class %02x offset %04x) CHANNELSTAT %02x CMDFIFO_STAT %08x%s\n",
++			    ch->id, dev_name(ch->dev),
++			    timed_out ? " (timed out)" : "",
++			    dmaput, dmaget, dmactrl, class, offset, ch_stat,
++			    fifo_stat,
++			    (fifo_stat & HOST1X_CHANNEL_CMDFIFO_STAT_EMPTY) ?
++			    " empty" : "");
++
++	return -1;
++}
++
+ static void host1x_debug_show_channel_fifo(struct host1x *host,
+ 					   struct host1x_channel *ch,
+ 					   struct output *o)

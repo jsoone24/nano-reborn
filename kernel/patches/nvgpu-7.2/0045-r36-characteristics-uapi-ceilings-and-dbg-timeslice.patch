@@ -1,0 +1,19 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -330,6 +330,16 @@
+ 	r36->ctxsw_ioctl_nr_last = 0;
+ 	r36->prof_ioctl_nr_last = 0;
+ 	r36->nvs_ioctl_nr_last = 0;
++	/*
++	 * nvgpu 0045: R36.4.4 reports its own uapi ceilings for every chip and
++	 * rejects unsupported feature requests in the handlers; our TSG/AS/dbg
++	 * dispatchers likewise refuse numbers they do not serve. R36 also
++	 * reports a fixed debugger TSG timeslice limit of 4 s on every chip.
++	 */
++	r36->tsg_ioctl_nr_last = 21;
++	r36->as_ioctl_nr_last = 14;
++	r36->dbg_gpu_ioctl_nr_last = 33;
++	r36->max_dbg_tsg_timeslice = 4000000;
+ }
+ 
+ static long

@@ -1,0 +1,175 @@
+media: tegra-video: argus: one "Exposure" control name for the R32 camera stack
+
+The video node has two controls named "Exposure", in different control
+classes.
+- tegra_channel_setup_ctrl_handler() inherits the sensor subdev controls into
+  the video node before tegra_argus_channel_setup() adds the camera-class
+  TEGRA_CAMERA_CID_* controls. The upstream imx219 registers the user-class
+  V4L2_CID_EXPOSURE (0x980911, lines) named "Exposure", the same name as
+  TEGRA_CAMERA_CID_EXPOSURE (0x9a200a, us). The user-class one comes first
+  (queries enumerate in id order), so a client that looks the control up by
+  name finds the wrong class.
+- "Exposure" is the only collision. imx219 + vi.c: Exposure, Analogue Gain,
+  Digital Gain, Horizontal/Vertical Blanking, Horizontal/Vertical Flip, Link
+  Frequency, Pixel Rate, Test Pattern, Red/Green (Red)/Green (Blue)/Blue Pixel
+  Value, Camera Orientation, Camera Sensor Rotation, Syncpt timeout retry.
+  Stock tegracam/channel list: Bypass Mode, EEPROM Data, Exposure Short,
+  Exposure, Frame Rate, Fuse ID, Gain, Group Hold, HDR enable, Height Align,
+  Low Latency Mode, OTP Data, Override Enable, Preferred Stride, Sensor
+  Control/DV Timings/Image/Signal Properties, Sensor Mode, Sensor Modes, Size
+  Align, Stereo EEPROM. "Gain" vs "Analogue Gain" and "Frame Rate" have no
+  counterpart.
+
+Fix: tegra_video.argus_rename_exposure (bool 0444, default Y). On a channel
+that got the Argus controls, the inherited V4L2_CID_EXPOSURE is renamed
+"Exposure Lines" (same id, class, range and behaviour), so the only control
+named "Exposure" is the camera-class one. The control is not removed: V4L2
+users that address it by id keep it, and by name it is exposure_lines (lines)
+next to exposure (camera class, us, applied through the same sensor control by
+tegra_argus_apply_exposure). A channel without R32 mode nodes (no Argus
+controls) is not touched. The original name is restored on the sensor's
+notifier unbind (new tegra_vi_async_ops.unbind, which also runs at VI notifier
+unregister) and, as a fallback, at channel cleanup, so the sensor control
+never points at a string of a removed tegra-video. N: the previous behaviour.
+One dev_info line per renamed channel.
+
+Not changed (recorded): ac->sd_* pointers to sensor controls are still
+used after a sensor sysfs unbind, as before this patch.
+
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -70,6 +70,23 @@ module_param(argus, int, 0444);
+ MODULE_PARM_DESC(argus,
+ 		 "R32 Argus support: -1 auto (/tegra-camera-platform in DT), 0 off, 1 on");
+ 
++/*
++ * BSP 0166: the video node inherits the upstream sensor's user-class
++ * V4L2_CID_EXPOSURE, named "Exposure" like the camera-class
++ * TEGRA_CAMERA_CID_EXPOSURE. nvargus-daemon then logs "Exposure Control class
++ * inconsistent" and Argus AE drives only gain. "Exposure" is the only name the
++ * inherited imx219 controls share with the stock tegracam list. Y: on a channel
++ * with Argus controls, the inherited user-class control is renamed "Exposure
++ * Lines" (same id, units and behaviour; restored at cleanup). N: the inherited
++ * name.
++ */
++static bool argus_rename_exposure = true;
++module_param(argus_rename_exposure, bool, 0444);
++MODULE_PARM_DESC(argus_rename_exposure,
++		 "Rename the inherited V4L2_CID_EXPOSURE \"Exposure Lines\" on Argus channels so R32 finds the camera-class Exposure (BSP 0166, default Y)");
++
++#define TEGRA_ARGUS_EXPOSURE_LINES_NAME	"Exposure Lines"
++
+ #define R32_VI_CLASS		0x30
+ #define R32_VI_MODULEID		2
+ #define R32_VI_MODMUTEX		8
+@@ -133,6 +150,8 @@ struct tegra_argus_chan {
+ 	struct v4l2_ctrl *sd_exposure;
+ 	struct v4l2_ctrl *sd_vblank;
+ 	struct v4l2_ctrl *sd_hblank;
++	/* BSP 0166: name of sd_exposure before the rename; NULL: not renamed */
++	const char *sd_exposure_name;
+ 
+ 	bool streaming;
+ 	bool mipi_on;
+@@ -862,6 +881,19 @@ int tegra_argus_channel_setup(struct tegra_vi_channel *chan)
+ 	}
+ 	ac->ready = true;
+ 
++	/* BSP 0166: one control named "Exposure" for R32, the camera-class one. */
++	if (READ_ONCE(argus_rename_exposure) && ac->sd_exposure && ac->ctrl_exposure) {
++		v4l2_ctrl_lock(ac->sd_exposure);
++		ac->sd_exposure_name = ac->sd_exposure->name;
++		ac->sd_exposure->name = TEGRA_ARGUS_EXPOSURE_LINES_NAME;
++		v4l2_ctrl_unlock(ac->sd_exposure);
++		dev_info(chan->vi->dev,
++			 "argus: %s: V4L2_CID_EXPOSURE %#x \"%s\" renamed \"%s\"; \"%s\" is %#x (camera class, us) (BSP 0166)\n",
++			 sensor->name, V4L2_CID_EXPOSURE, ac->sd_exposure_name,
++			 TEGRA_ARGUS_EXPOSURE_LINES_NAME, ac->ctrl_exposure->name,
++			 TEGRA_CAMERA_CID_EXPOSURE);
++	}
++
+ 	/* R32 video node name (vi/channel.c). */
+ 	snprintf(chan->video.name, sizeof(chan->video.name), "vi-output, %s",
+ 		 sensor->name);
+@@ -870,6 +902,31 @@ int tegra_argus_channel_setup(struct tegra_vi_channel *chan)
+ 	return 0;
+ }
+ 
++/* BSP 0166: undo the rename while the sensor's control still exists. */
++static void tegra_argus_restore_exposure_name(struct tegra_argus_chan *ac)
++{
++	if (!ac->sd_exposure_name)
++		return;
++	v4l2_ctrl_lock(ac->sd_exposure);
++	ac->sd_exposure->name = ac->sd_exposure_name;
++	v4l2_ctrl_unlock(ac->sd_exposure);
++	ac->sd_exposure_name = NULL;
++}
++
++/*
++ * BSP 0166: notifier unbind of the sensor (sensor driver unbind, or the VI
++ * notifier unregister at remove). The sensor frees its controls after this
++ * returns, so the name is restored here and channel cleanup skips it.
++ */
++void tegra_argus_sensor_unbind(struct tegra_vi_channel *chan,
++			       struct v4l2_subdev *sd)
++{
++	struct tegra_argus_chan *ac = chan->argus;
++
++	if (ac && ac->sensor == sd)
++		tegra_argus_restore_exposure_name(ac);
++}
++
+ void tegra_argus_channel_cleanup(struct tegra_vi_channel *chan)
+ {
+ 	struct tegra_argus_chan *ac = chan->argus;
+@@ -877,6 +934,8 @@ void tegra_argus_channel_cleanup(struct tegra_vi_channel *chan)
+ 	if (!ac)
+ 		return;
+ 	chan->argus = NULL;
++	/* BSP 0166: the sensor (and its control) can outlive this channel. */
++	tegra_argus_restore_exposure_name(ac);
+ 	kfree(ac->modes);
+ 	kfree(ac);
+ }
+--- a/drivers/staging/media/tegra-video/argus.h
++++ b/drivers/staging/media/tegra-video/argus.h
+@@ -10,12 +10,15 @@
+ 
+ struct tegra_vi;
+ struct tegra_vi_channel;
++struct v4l2_subdev;
+ 
+ int tegra_vi_argus_init(struct tegra_vi *vi);
+ void tegra_vi_argus_exit(struct tegra_vi *vi);
+ void tegra_argus_channel_init(struct tegra_vi_channel *chan);
+ int tegra_argus_channel_setup(struct tegra_vi_channel *chan);
+ void tegra_argus_channel_cleanup(struct tegra_vi_channel *chan);
++void tegra_argus_sensor_unbind(struct tegra_vi_channel *chan,
++			       struct v4l2_subdev *sd);
+ bool tegra_argus_bypass(struct tegra_vi_channel *chan);
+ bool tegra_argus_streaming(struct tegra_vi_channel *chan);
+ int tegra_argus_start_streaming(struct tegra_vi_channel *chan);
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -1923,8 +1923,20 @@ static int tegra_vi_graph_notify_bound(struct v4l2_async_notifier *notifier,
+ 	return 0;
+ }
+ 
++/* BSP 0166: let the Argus channel drop its hold on the sensor's controls. */
++static void tegra_vi_graph_notify_unbind(struct v4l2_async_notifier *notifier,
++					 struct v4l2_subdev *subdev,
++					 struct v4l2_async_connection *asd)
++{
++	struct tegra_vi_channel *chan =
++		container_of(notifier, struct tegra_vi_channel, notifier);
++
++	tegra_argus_sensor_unbind(chan, subdev);
++}
++
+ static const struct v4l2_async_notifier_operations tegra_vi_async_ops = {
+ 	.bound = tegra_vi_graph_notify_bound,
++	.unbind = tegra_vi_graph_notify_unbind,
+ 	.complete = tegra_vi_graph_notify_complete,
+ };
+ 

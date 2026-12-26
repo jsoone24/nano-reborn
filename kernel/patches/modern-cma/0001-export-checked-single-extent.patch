@@ -1,0 +1,39 @@
+--- a/include/linux/cma.h
++++ b/include/linux/cma.h
+@@ -25,6 +25,7 @@
+ extern unsigned long totalcma_pages;
+ extern phys_addr_t cma_get_base(const struct cma *cma);
+ extern unsigned long cma_get_size(const struct cma *cma);
++int cma_get_single_extent(const struct cma *cma, phys_addr_t *base, unsigned long *size);
+ extern const char *cma_get_name(const struct cma *cma);
+ 
+ extern int __init cma_declare_contiguous_nid(phys_addr_t base,
+--- a/mm/cma.c
++++ b/mm/cma.c
+@@ -47,6 +47,26 @@
+ {
+ 	return cma->count << PAGE_SHIFT;
+ }
++
++/* Existing single-extent clients must reject multi-range CMA areas. */
++int cma_get_single_extent(const struct cma *cma, phys_addr_t *base,
++                          unsigned long *size)
++{
++    unsigned long limit = (phys_addr_t)~0ULL >> PAGE_SHIFT;
++
++    if (!cma || !base || !size)
++        return -EINVAL;
++    if (cma->nranges != 1)
++        return -EOPNOTSUPP;
++    if (!cma->count || cma->ranges[0].count != cma->count)
++        return -EINVAL;
++    if (cma->count > limit || cma->ranges[0].base_pfn > limit - cma->count)
++        return -EOVERFLOW;
++    *base = PFN_PHYS(cma->ranges[0].base_pfn);
++    *size = cma->count << PAGE_SHIFT;
++    return 0;
++}
++EXPORT_SYMBOL_GPL(cma_get_single_extent);
+ 
+ const char *cma_get_name(const struct cma *cma)
+ {

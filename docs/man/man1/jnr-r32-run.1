@@ -1,0 +1,40 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-R32\-RUN 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jnr\-r32\-run \- run a program that was built for JetPack 4.6
+.SH SYNOPSIS
+.B /opt/nano\-reborn/sdk\-kit/bin/jnr\-r32\-run
+.I program
+.RI [ argument ...]
+.SH DESCRIPTION
+The image has the driver files of Jetson Linux R32.7.6 (JetPack 4.6) and of R36.4.4. A program can use only one of them.
+.B jnr\-r32\-run
+starts
+.I program
+in a clean environment that has only the R32 files, CUDA 10.2 and the camera library Argus.
+.BR "jnr\-samples run" " uses it for the samples of the sets mmapi, argus and cuda\-10.2."
+.PP
+If DISPLAY is set, windows of the program appear on that X11 display.
+.SH ENVIRONMENT
+.TP
+.BI JNR_R32_KEEP_ENV= NAME\fR[\fB,\fINAME\fR...]
+Pass these variables to the program. Variables that change libraries (LD_, EGL_, PYTHON and others) are refused.
+.SH EXIT STATUS
+.TP
+.B 64
+No program was given.
+.TP
+.B 65
+A variable was refused.
+.TP
+.B 69
+The R32 driver files are missing.
+.TP
+.B 127
+The program was not found.
+.PP
+Other values come from the program that it starts.
+.SH SEE ALSO
+.BR jnr\-samples (1),
+.BR nano\-reborn\-sdk (8)

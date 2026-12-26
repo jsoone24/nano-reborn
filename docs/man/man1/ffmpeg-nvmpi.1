@@ -1,0 +1,40 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH FFMPEG\-NVMPI 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+ffmpeg\-nvmpi, ffprobe\-nvmpi \- FFmpeg with the video hardware of the Jetson Nano
+.SH SYNOPSIS
+.B ffmpeg\-nvmpi
+.RI [ option ...]
+.br
+.B ffprobe\-nvmpi
+.RI [ option ...]
+.SH DESCRIPTION
+These are FFmpeg programs with codecs for the video hardware. The options are those of
+.B ffmpeg
+and
+.BR ffprobe ;
+.B ffmpeg\-nvmpi \-h
+shows them, and https://ffmpeg.org/documentation.html describes them. If you install the package ffmpeg of Ubuntu, it does not change these programs.
+.PP
+To list the hardware codecs:
+.PP
+.nf
+ffmpeg\-nvmpi \-hide_banner \-decoders | grep nvmpi
+ffmpeg\-nvmpi \-hide_banner \-encoders | grep jnrhwenc
+.fi
+.PP
+Use the encoders
+.B h264_jnrhwenc
+and
+.BR hevc_jnrhwenc .
+They start
+.BR jnr\-hwenc (1),
+which uses the encoder driver that works on this board.
+.SH EXAMPLES
+.nf
+ffmpeg\-nvmpi \-c:v h264_nvmpi \-i in.mp4 \-f null \-
+ffmpeg\-nvmpi \-c:v h264_nvmpi \-i in.mp4 \-c:v hevc_jnrhwenc \-b:v 4M out.mp4
+.fi
+.SH SEE ALSO
+.BR jnr\-hwenc (1)

@@ -1,0 +1,115 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+#
+# gst-install: build a GStreamer version from its source and install it into its own folder.
+#
+#   gst-install [--prefix=DIR] [--version=VERSION] [--jobs=N] [--keep] [--no-packages]
+#
+#   --prefix       where to install             (default: ~/gst-VERSION)
+#   --version      1.16 or newer                (default: the version of this system)
+#   --jobs         programs compiled at once    (default: 2; each one can take 500 MB of memory)
+#   --keep         keep the source and build folder
+#   --no-packages  do not install the packages that the build needs
+#
+# The sources come from https://gstreamer.freedesktop.org/src/ and are checked with the SHA-256 files there. The build
+# needs several GB of space and a long time on a Jetson Nano. Afterwards the program prints the variables that
+# make other programs use the new version. The GStreamer of the system is not changed.
+set -eu
+BASE=${GST_INSTALL_URL:-https://gstreamer.freedesktop.org/src}
+TOOLS='build-essential meson ninja-build flex bison pkg-config curl xz-utils libglib2.0-dev libdrm-dev libgudev-1.0-dev
+ liborc-0.4-dev libasound2-dev libpulse-dev libx11-dev libxext-dev libxv-dev libgl-dev libegl-dev libgles-dev
+ libwayland-dev wayland-protocols libogg-dev libvorbis-dev libopus-dev libtheora-dev libvpx-dev libx264-dev libflac-dev
+ libmp3lame-dev libmpg123-dev libjpeg-dev libpng-dev libsoup-3.0-dev libssl-dev libv4l-dev libsrtp2-dev libnice-dev
+ libavcodec-dev libavfilter-dev libavformat-dev'
+# core first: every module is built against the ones before it
+MODULES='gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav'
+
+die() { echo "gst-install: $1" >&2; exit "${2:-1}"; }
+usage() { sed -n '5,18s/^# \{0,1\}//p' "$0"; }
+
+prefix='' version='' jobs=2 keep='' packages=1
+while [ $# -gt 0 ]; do
+	case $1 in
+	--prefix=*) prefix=${1#*=} ;;
+	--version=*) version=${1#*=} ;;
+	--jobs=*) jobs=${1#*=} ;;
+	--prefix | --version | --jobs)
+		[ $# -gt 1 ] || die "$1 needs a value" 64
+		case $1 in --prefix) prefix=$2 ;; --version) version=$2 ;; *) jobs=$2 ;; esac
+		shift ;;
+	--keep) keep=1 ;;
+	--no-packages) packages='' ;;
+	-h | --help) usage; exit 0 ;;
+	*) usage >&2; exit 64 ;;
+	esac
+	shift
+done
+[ -n "$version" ] || version=$(pkg-config --modversion gstreamer-1.0 2> /dev/null) ||
+	version=$(gst-inspect-1.0 --version | sed -n 's/^GStreamer //p')
+printf '%s\n' "$version" | grep -qxE '1\.[0-9]+\.[0-9]+' || die "'$version' is not a GStreamer version such as 1.24.2" 64
+minor=${version#1.} minor=${minor%%.*}
+[ "$minor" -ge 16 ] || die "version $version is too old for this program; use 1.16 or newer" 64
+case $jobs in '' | *[!0-9]* | 0) die "--jobs needs a number" 64 ;; esac
+prefix=${prefix:-$HOME/gst-$version}
+case $prefix in /*) ;; *) prefix=$PWD/$prefix ;; esac
+case $prefix in / | /usr | /usr/ | /usr/local | /usr/local/) die "choose a folder of its own, not $prefix" 64 ;; esac
+
+if [ -n "$packages" ]; then
+	echo "Installing the packages that the build needs"
+	# shellcheck disable=SC2086
+	sudo apt-get install -y --no-install-recommends $TOOLS
+fi
+# the folder that NVIDIA's guide names for LD_LIBRARY_PATH, such as lib/aarch64-linux-gnu
+lib=lib/$(cc -print-multiarch)
+mkdir -p "$prefix"
+work=$(mktemp -d "${TMPDIR:-/var/tmp}/gst-install.XXXXXX")
+if [ -n "$keep" ]; then echo "Source and build folder: $work"; else trap 'rm -rf "${work:?}"' EXIT; fi
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+export PKG_CONFIG_PATH="$prefix/$lib/pkgconfig" LD_LIBRARY_PATH="$prefix/$lib" PATH="$prefix/bin:$PATH"
+left=''
+for m in $MODULES; do
+	f=$m-$version.tar.xz
+	echo "== $m $version"
+	curl -fsSL --retry 3 -o "$work/$f" "$BASE/$m/$f" || die "cannot download $BASE/$m/$f"
+	curl -fsSL --retry 3 -o "$work/$f.sha256sum" "$BASE/$m/$f.sha256sum" || die "cannot download the checksum of $f"
+	(cd "$work" && sha256sum --check --status "$f.sha256sum") || die "$f: wrong checksum"
+	tar -xJf "$work/$f" -C "$work"
+	# the install script of 1.16 does not know "none", a value that its own meson options allow
+	f=$work/$m-$version/libs/gst/helpers/ptp_helper_post_install.sh
+	if [ -f "$f" ] && ! grep -q '^  none)' "$f"; then sed -i 's/^  \*)$/  none) ;;\n  *)/' "$f"; fi
+	# an option that this version of the module does not have would stop meson
+	set --
+	for o in tests=disabled doc=disabled gtk_doc=disabled examples=disabled introspection=disabled gpl=enabled \
+		bash-completion=disabled ptp-helper-permissions=none; do
+		[ "$m $o" != 'gst-plugins-bad gpl=enabled' ] || continue
+		! grep -qs "option('${o%%=*}'" "$work/$m-$version"/meson_options.txt "$work/$m-$version"/meson.options ||
+			set -- "$@" "-D$o"
+	done
+	# the Vulkan plugin of 1.16 uses names that today's Vulkan headers no longer have
+	[ "$m" != gst-plugins-bad ] || [ "$minor" -ge 18 ] || set -- "$@" -Dvulkan=disabled
+	if meson setup "$work/b-$m" "$work/$m-$version" --prefix="$prefix" --libdir="$lib" --buildtype=release "$@" &&
+		ninja -C "$work/b-$m" -j "$jobs" && ninja -C "$work/b-$m" install; then continue; fi
+	# older versions of the last three do not always build with the libraries of Ubuntu 24.04; the rest works without them
+	case $m in
+	gst-plugins-bad | gst-plugins-ugly | gst-libav) left="$left $m" ;;
+	*) die "$m $version does not build" ;;
+	esac
+done
+
+[ -z "$left" ] || printf '\nLeft out, because version %s does not build here:%s\n' "$version" "$left"
+cat << END
+
+GStreamer $version is in $prefix. For the programs that shall use it, set:
+
+  export PATH=$prefix/bin:\$PATH
+  export LD_LIBRARY_PATH=$prefix/$lib
+  export GST_PLUGIN_PATH=$prefix/$lib/gstreamer-1.0
+  export GST_REGISTRY_1_0=\$HOME/.cache/gst-$version.registry
+
+To use this image's elements for the Jetson hardware (nvvidconv, nvv4l2decoder and others) with it, copy their files
+into the new folder. GStreamer refuses an element that was built for a newer version than its own:
+
+  cp /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstnv*.so $prefix/$lib/gstreamer-1.0/
+END

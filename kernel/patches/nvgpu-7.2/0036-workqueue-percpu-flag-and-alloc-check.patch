@@ -1,0 +1,24 @@
+--- a/drivers/gpu/nvgpu/os/linux/module.c
++++ b/drivers/gpu/nvgpu/os/linux/module.c
+@@ -310,8 +310,21 @@ int gk20a_pm_finalize_poweron(struct device *dev)
+ 
+ 	/* Enable interrupt workqueue */
+ 	if (!l->nonstall_work_queue) {
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		/*
++		 * 7.x requires WQ_PERCPU or WQ_UNBOUND (the 4.9 default was
++		 * per-CPU), and the allocation can fail.
++		 */
++		l->nonstall_work_queue = alloc_workqueue("%s",
++						WQ_HIGHPRI | WQ_PERCPU, 1, "mc_nonstall");
++		if (!l->nonstall_work_queue) {
++			err = -ENOMEM;
++			goto done;
++		}
++#else
+ 		l->nonstall_work_queue = alloc_workqueue("%s",
+ 						WQ_HIGHPRI, 1, "mc_nonstall");
++#endif
+ 		INIT_WORK(&l->nonstall_fn_work, nvgpu_intr_nonstall_cb);
+ 	}
+ 

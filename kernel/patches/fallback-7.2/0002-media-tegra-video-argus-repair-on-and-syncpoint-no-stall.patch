@@ -1,0 +1,80 @@
+media: tegra-video: argus: sensor repair on, R32 syncpoint no-stall at stream-on (fallback kernel)
+
+Fallback kernel only: two defaults of the default kernel that need nothing but
+this module.
+
+- tegra_video.argus_wedge_repair is 1, as bsp-7.2/0191 sets it: with 0 a sensor
+  whose stop failed stays unusable until the next boot.
+- tegra_video.argus_vi_syncpt_nostall (0644, default Y): write
+  VI_CFG_VI_INCR_SYNCPT_CNTRL = 0x100 at every Argus stream-on. L4T R32.7.6
+  does this in tegra_channel_ec_init(), which vi2_channel_start_streaming()
+  (vi2_fops.c) calls before its bypass branch. bsp-7.2/0188 does the same in
+  the default kernel.
+
+Not here: the VI reset after a channel timeout (0187 to 0192). It needs the
+changed host1x timeout recovery (0168 to 0184), which the display and the video
+engines share. This kernel recovers as it did: the VI is reset with its power
+partition when the last user of the camera closes it.
+
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -99,7 +99,7 @@
+  * argus_sensor_wedged[port] (0444): stream-offs after which the sensor on
+  * that CSI port was still streaming; argus_sensor_already[port] (0444):
+  * stream-ons that found it so. Counted and logged (KERN_ERR) always.
+- * argus_wedge_repair (0644): 0 (default) detect and log only; 1 also
++ * argus_wedge_repair (0644): 0 detect and log only; 1 (default) also
+  * forget the stale stream state (v4l2_subdev_clear_enabled_streams_locked())
+  * after the stream-off, and at a stream-on clear once and retry once. The
+  * sensor's runtime PM is never touched here: its .disable_streams() has
+@@ -121,7 +121,7 @@
+  */
+ #define TEGRA_ARGUS_PORTS	6
+ 
+-static unsigned int argus_wedge_repair;
++static unsigned int argus_wedge_repair = 1;
+ 
+ static int argus_wedge_repair_set(const char *val, const struct kernel_param *kp)
+ {
+@@ -134,7 +134,7 @@
+ };
+ module_param_cb(argus_wedge_repair, &argus_wedge_repair_ops, &argus_wedge_repair, 0644);
+ MODULE_PARM_DESC(argus_wedge_repair,
+-		 "Sensor left streaming by a failed stream-off: 0 detect and log (default), 1 also clear the stale stream state and retry a stream-on once (BSP 0177)");
++		 "Sensor left streaming by a failed stream-off: 0 detect and log, 1 (default) also clear the stale stream state and retry a stream-on once (BSP 0177)");
+ 
+ static unsigned int argus_sensor_wedged[TEGRA_ARGUS_PORTS];
+ module_param_array(argus_sensor_wedged, uint, NULL, 0444);
+@@ -161,6 +161,21 @@
+ MODULE_PARM_DESC(argus_wedge_repair_failed,
+ 		 "Per CSI port: clears after which the next stream-on still failed (BSP 0186)");
+ 
++/*
++ * R32 vi2_channel_start_streaming() calls tegra_channel_ec_init() before its
++ * bypass branch, so every stream-on, Argus included, writes 0x100 to
++ * VI_CFG_VI_INCR_SYNCPT_CNTRL: with it a full syncpoint FIFO drops the
++ * INCR_SYNCPT method and sets its bit in INCR_SYNCPT_ERROR instead of blocking
++ * the VI host interface. tegra210.c does the same for a V4L2 capture.
++ */
++#define VI_CFG_VI_INCR_SYNCPT_CNTRL	0x004
++#define VI_INCR_SYNCPT_NO_STALL		0x100
++
++static bool argus_vi_syncpt_nostall = true;
++module_param(argus_vi_syncpt_nostall, bool, 0644);
++MODULE_PARM_DESC(argus_vi_syncpt_nostall,
++		 "Write VI_CFG_VI_INCR_SYNCPT_CNTRL no-stall (0x100) at every Argus stream-on, as R32 (default Y)");
++
+ #define R32_VI_CLASS		0x30
+ #define R32_VI_MODULEID		2
+ #define R32_VI_MODMUTEX		8
+@@ -1230,6 +1245,10 @@
+ 			goto put_vi;
+ 	}
+ 
++	/* The VI is powered here: the runtime PM reference above. */
++	if (READ_ONCE(argus_vi_syncpt_nostall))
++		writel(VI_INCR_SYNCPT_NO_STALL, vi->iomem + VI_CFG_VI_INCR_SYNCPT_CNTRL);
++
+ 	/* BSP 0177: before the sensor mode, the MIPI calibration and the CIL */
+ 	ret = tegra_argus_sensor_precheck(ac, "precheck", &repaired);
+ 	if (ret < 0) {

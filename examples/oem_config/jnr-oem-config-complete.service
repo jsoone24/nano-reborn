@@ -1,0 +1,14 @@
+# Nano Reborn first-boot setup: see jnr-oem-config-complete.path.
+[Unit]
+Description=Nano Reborn system configuration: complete when an administrator account exists
+ConditionPathExists=/var/lib/nano-reborn/oem-config.pending
+# no start limit: the .path unit starts this for every write of /etc/passwd and /etc/group, and adduser/usermod make
+# several within seconds; with the default limit (5 in 10 s) this unit and its .path failed with start-limit-hit and the
+# boot ended degraded (seen in tests). Each run is idempotent.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# exit 1 (no administrator yet) is the normal answer while the account is being created
+SuccessExitStatus=1
+ExecStart=/usr/lib/nano-reborn/oem-config/jnr-oem-config-complete

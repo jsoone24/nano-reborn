@@ -1,0 +1,28 @@
+--- a/sound/hda/controllers/tegra.c
++++ b/sound/hda/controllers/tegra.c
+@@ -590,6 +590,7 @@
+ 	struct hda_tegra *hda = container_of(work, struct hda_tegra, probe_work);
+ 	struct azx *chip = &hda->chip;
+ 	struct platform_device *pdev = to_platform_device(hda->dev);
++	struct hda_codec *codec;
+ 	int err;
+ 
+ 	guard(pm_runtime_active)(hda->dev);
+@@ -602,6 +603,17 @@
+ 	if (err < 0)
+ 		return;
+ 
++	/*
++	 * Suspend the codecs synchronously. On Tegra210 (Jetson Nano) an async
++	 * codec system suspend racing the PM core's device walk corrupted a
++	 * child device's refcount after a few SC7 cycles (klist refcount
++	 * saturation, then use-after-free in dpm_suspend); with the codec
++	 * synchronous 6/6 SC7 cycles pass. Every other device in the HDA
++	 * chain here is already synchronous.
++	 */
++	list_for_each_codec(codec, &chip->bus)
++		device_disable_async_suspend(hda_codec_dev(codec));
++
+ 	err = azx_codec_configure(chip);
+ 	if (err < 0)
+ 		return;

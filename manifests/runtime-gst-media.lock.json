@@ -1,0 +1,51 @@
+{
+  "layer": "gst-media",
+  "provenance": "Versions, sizes and SHA-256 from Ubuntu's signed arm64 package indexes. The packages are unpacked, not installed.",
+  "packages": [
+    {
+      "package": "libgstreamer-plugins-base1.0-0",
+      "version": "1.24.2-1ubuntu0.5",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.24.2-1ubuntu0.5_arm64.deb",
+      "filename": "libgstreamer-plugins-base1.0-0_1.24.2-1ubuntu0.5_arm64.deb",
+      "bytes": 829566,
+      "sha256": "cf52b2547943fc6444a6d674c2fe1fc2f9cc9ff1e3ff5f4a88b8f07da4a55dd4"
+    },
+    {
+      "package": "libgstreamer-plugins-bad1.0-0",
+      "version": "1.24.2-1ubuntu4",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/universe/g/gst-plugins-bad1.0/libgstreamer-plugins-bad1.0-0_1.24.2-1ubuntu4_arm64.deb",
+      "filename": "libgstreamer-plugins-bad1.0-0_1.24.2-1ubuntu4_arm64.deb",
+      "bytes": 770868,
+      "sha256": "917784636880a70102884e4842b4bf226feafb5b29417fdd71522dff4253c2ec"
+    },
+    {
+      "package": "gstreamer1.0-plugins-base",
+      "version": "1.24.2-1ubuntu0.5",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/gst-plugins-base1.0/gstreamer1.0-plugins-base_1.24.2-1ubuntu0.5_arm64.deb",
+      "filename": "gstreamer1.0-plugins-base_1.24.2-1ubuntu0.5_arm64.deb",
+      "bytes": 691028,
+      "sha256": "dbbe644b135e95ef2cb035c27afb6eb05ba91c72ef63ef12a15de221a264616e"
+    },
+    {
+      "package": "gstreamer1.0-plugins-bad",
+      "version": "1.24.2-1ubuntu4",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/universe/g/gst-plugins-bad1.0/gstreamer1.0-plugins-bad_1.24.2-1ubuntu4_arm64.deb",
+      "filename": "gstreamer1.0-plugins-bad_1.24.2-1ubuntu4_arm64.deb",
+      "bytes": 2821832,
+      "sha256": "4948ce79d4e173ec50605188784082f2161e7fd374a584e28db38d44e8cf46ff"
+    },
+    {
+      "package": "liborc-0.4-0t64",
+      "version": "1:0.4.38-1ubuntu0.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/orc/liborc-0.4-0t64_0.4.38-1ubuntu0.1_arm64.deb",
+      "filename": "liborc-0.4-0t64_0.4.38-1ubuntu0.1_arm64.deb",
+      "bytes": 204806,
+      "sha256": "fb8248d89d37a06145b8112aed200ffd2f4960d294d95ddc8471a0b43beafb3c"
+    }
+  ]
+}

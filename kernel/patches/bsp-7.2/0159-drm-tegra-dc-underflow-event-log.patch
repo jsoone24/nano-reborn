@@ -1,0 +1,231 @@
+drm/tegra: dc: time-stamped underflow and modeset event log
+
+The underflow stats file only has totals, so nothing tells when a burst
+happened relative to the modesets, the PTSA updates and the boot EMC hold. One
+underflow interrupt fires many times per frame, so a count is no duration
+either.
+
+- debugfs dri/<n>/crtc-<i>/underflow_log (always kept, 32 entries): 'U'
+  bursts (interrupts no more than 50 ms apart) with first/last boottime
+  ns, interrupt count, ORed WIN_A/B/C/HEAD underflow bits and the vblank
+  count; 'E' CRTC enable with mode and pixel clock; 'D' CRTC disable.
+- tegra_drm.underflow_log_kmsg (bool 0644, default N): one rate-limited
+  kernel log line per burst start and per enable/disable, for a boot
+  timeline next to the journal (set on the kernel command line).
+
+No behaviour change; diagnostics only.
+
+--- a/drivers/gpu/drm/tegra/dc.c
++++ b/drivers/gpu/drm/tegra/dc.c
+@@ -1820,6 +1820,114 @@ unlock:
+ 	return err;
+ }
+ 
++/*
++ * BSP 0159: kmsg line at the start of every underflow burst (rate limited),
++ * so a boot log places it against the modesets. The debugfs underflow_log
++ * ring is always kept. Default N: no change to the kernel log.
++ */
++static bool underflow_log_kmsg;
++module_param(underflow_log_kmsg, bool, 0644);
++MODULE_PARM_DESC(underflow_log_kmsg,
++		 "Log the start of each display underflow burst to the kernel log (BSP 0159, default N)");
++
++/* Caller holds dc->uf_lock. */
++static struct tegra_dc_uf_event *tegra_dc_uf_new(struct tegra_dc *dc, char type, u64 now)
++{
++	struct tegra_dc_uf_event *ev = &dc->uf_log[dc->uf_next];
++
++	dc->uf_next = (dc->uf_next + 1) % TEGRA_DC_UF_LOG_LEN;
++	dc->uf_events++;
++	memset(ev, 0, sizeof(*ev));
++	ev->type = type;
++	ev->first_ns = now;
++	ev->last_ns = now;
++	ev->vblank_total = dc->stats.vblank_total;
++	return ev;
++}
++
++/* From the interrupt handler. */
++static void tegra_dc_uf_irq(struct tegra_dc *dc, unsigned long bits)
++{
++	u64 now = ktime_get_boottime_ns();
++	struct tegra_dc_uf_event *ev;
++	bool start = false;
++
++	spin_lock(&dc->uf_lock);
++	ev = dc->uf_cur;
++	if (!ev || now - ev->last_ns > TEGRA_DC_UF_BURST_GAP_NS) {
++		ev = tegra_dc_uf_new(dc, 'U', now);
++		dc->uf_cur = ev;
++		start = true;
++	}
++	ev->last_ns = now;
++	ev->count++;
++	ev->status |= bits;
++	spin_unlock(&dc->uf_lock);
++
++	if (start && READ_ONCE(underflow_log_kmsg))
++		dev_info_ratelimited(dc->dev, "underflow burst start (status %#lx, vblank %lu, BSP 0159)\n",
++				     bits, dc->stats.vblank_total);
++}
++
++/* From atomic enable/disable. */
++static void tegra_dc_uf_mode(struct tegra_dc *dc, char type, const struct drm_display_mode *mode)
++{
++	struct tegra_dc_uf_event *ev;
++	unsigned long flags;
++
++	spin_lock_irqsave(&dc->uf_lock, flags);
++	ev = tegra_dc_uf_new(dc, type, ktime_get_boottime_ns());
++	if (mode) {
++		ev->hdisplay = mode->hdisplay;
++		ev->vdisplay = mode->vdisplay;
++		ev->vrefresh = drm_mode_vrefresh(mode);
++		ev->clock_khz = mode->clock;
++	}
++	dc->uf_cur = NULL;
++	spin_unlock_irqrestore(&dc->uf_lock, flags);
++
++	if (READ_ONCE(underflow_log_kmsg))
++		dev_info(dc->dev, "crtc %s %ux%u@%u (BSP 0159)\n", type == 'E' ? "enable" : "disable",
++			 mode ? mode->hdisplay : 0, mode ? mode->vdisplay : 0,
++			 mode ? drm_mode_vrefresh(mode) : 0);
++}
++
++static int tegra_dc_show_uf_log(struct seq_file *s, void *data)
++{
++	struct drm_info_node *node = s->private;
++	struct tegra_dc *dc = node->info_ent->data;
++	struct tegra_dc_uf_event *log;
++	unsigned long events, flags;
++	unsigned int next, i;
++
++	log = kmalloc_array(TEGRA_DC_UF_LOG_LEN, sizeof(*log), GFP_KERNEL);
++	if (!log)
++		return -ENOMEM;
++	spin_lock_irqsave(&dc->uf_lock, flags);
++	memcpy(log, dc->uf_log, sizeof(dc->uf_log));
++	next = dc->uf_next;
++	events = dc->uf_events;
++	spin_unlock_irqrestore(&dc->uf_lock, flags);
++
++	seq_printf(s, "events %lu kept %u pipe %d\n", events,
++		   (unsigned int)min_t(unsigned long, events, TEGRA_DC_UF_LOG_LEN), dc->pipe);
++	for (i = 0; i < TEGRA_DC_UF_LOG_LEN; i++) {
++		const struct tegra_dc_uf_event *ev = &log[(next + i) % TEGRA_DC_UF_LOG_LEN];
++
++		if (!ev->type)
++			continue;
++		if (ev->type == 'U')
++			seq_printf(s, "U first_ns=%llu last_ns=%llu count=%lu status=%#lx vblank=%lu\n",
++				   ev->first_ns, ev->last_ns, ev->count, ev->status, ev->vblank_total);
++		else
++			seq_printf(s, "%c t_ns=%llu mode=%ux%u@%u clock_khz=%u vblank=%lu\n", ev->type,
++				   ev->first_ns, ev->hdisplay, ev->vdisplay, ev->vrefresh,
++				   ev->clock_khz, ev->vblank_total);
++	}
++	kfree(log);
++	return 0;
++}
++
+ static int tegra_dc_show_stats(struct seq_file *s, void *data)
+ {
+ 	struct drm_info_node *node = s->private;
+@@ -1842,6 +1950,7 @@ static struct drm_info_list debugfs_files[] = {
+ 	{ "regs", tegra_dc_show_regs, 0, NULL },
+ 	{ "crc", tegra_dc_show_crc, 0, NULL },
+ 	{ "stats", tegra_dc_show_stats, 0, NULL },
++	{ "underflow_log", tegra_dc_show_uf_log, 0, NULL },
+ };
+ 
+ static int tegra_dc_late_register(struct drm_crtc *crtc)
+@@ -2232,6 +2341,8 @@ static void tegra_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	u32 value;
+ 	int err;
+ 
++	tegra_dc_uf_mode(dc, 'D', NULL);
++
+ 	if (!tegra_dc_idle(dc)) {
+ 		tegra_dc_stop(dc);
+ 
+@@ -2306,6 +2417,8 @@ static void tegra_crtc_atomic_enable(struct drm_crtc *crtc,
+ 	 */
+ 	tegra_crtc_update_memory_bandwidth(crtc, state, true);
+ 
++	tegra_dc_uf_mode(dc, 'E', mode);
++
+ 	/* apply PLL changes */
+ 	tegra_dc_set_clock_rate(dc, crtc_state);
+ 
+@@ -2703,6 +2816,8 @@ static irqreturn_t tegra_dc_irq(int irq, void *data)
+ 		*/
+ 		dc->stats.underflow_total++;
+ 		dc->stats.underflow++;
++		tegra_dc_uf_irq(dc, status & (WIN_A_UF_INT | WIN_B_UF_INT | WIN_C_UF_INT |
++					      HEAD_UF_INT));
+ 	}
+ 
+ 	if (status & (WIN_A_OF_INT | WIN_B_OF_INT | WIN_C_OF_INT)) {
+@@ -2717,6 +2832,9 @@ static irqreturn_t tegra_dc_irq(int irq, void *data)
+ 		dev_dbg_ratelimited(dc->dev, "%s(): head underflow\n", __func__);
+ 		dc->stats.underflow_total++;
+ 		dc->stats.underflow++;
++		/* Counted once above when a window underflowed as well. */
++		if (!(status & (WIN_A_UF_INT | WIN_B_UF_INT | WIN_C_UF_INT)))
++			tegra_dc_uf_irq(dc, HEAD_UF_INT);
+ 	}
+ 
+ 	return IRQ_HANDLED;
+@@ -3332,6 +3450,7 @@ static int tegra_dc_probe(struct platform_device *pdev)
+ 	dc->soc = of_device_get_match_data(&pdev->dev);
+ 
+ 	INIT_LIST_HEAD(&dc->list);
++	spin_lock_init(&dc->uf_lock);
+ 	dc->dev = &pdev->dev;
+ 
+ 	err = tegra_dc_parse_dt(dc);
+--- a/drivers/gpu/drm/tegra/dc.h
++++ b/drivers/gpu/drm/tegra/dc.h
+@@ -47,6 +47,27 @@ struct tegra_dc_stats {
+ 	unsigned long overflow_total;
+ };
+ 
++/*
++ * BSP 0159: time-stamped display events of one head (debugfs
++ * underflow_log). 'U' is one underflow burst (interrupts no further apart
++ * than TEGRA_DC_UF_BURST_GAP_NS), 'E' a CRTC enable with its mode, 'D' a
++ * CRTC disable.
++ */
++#define TEGRA_DC_UF_LOG_LEN		32
++#define TEGRA_DC_UF_BURST_GAP_NS	(50 * NSEC_PER_MSEC)
++
++struct tegra_dc_uf_event {
++	char type;
++	u64 first_ns;		/* boottime */
++	u64 last_ns;
++	unsigned long count;	/* underflow interrupts in the burst */
++	unsigned long status;	/* ORed DC_CMD_INT_STATUS underflow bits */
++	unsigned long vblank_total;
++	u16 hdisplay, vdisplay;
++	u16 vrefresh;
++	u32 clock_khz;
++};
++
+ struct tegra_windowgroup_soc {
+ 	unsigned int index;
+ 	unsigned int dc;
+@@ -99,6 +120,13 @@ struct tegra_dc {
+ 	struct tegra_dc_stats stats;
+ 	struct list_head list;
+ 
++	/* BSP 0159 */
++	spinlock_t uf_lock;
++	struct tegra_dc_uf_event uf_log[TEGRA_DC_UF_LOG_LEN];
++	unsigned int uf_next;		/* next slot */
++	unsigned long uf_events;	/* events ever logged */
++	struct tegra_dc_uf_event *uf_cur;	/* open 'U' burst or NULL */
++
+ 	struct drm_info_list *debugfs_files;
+ 
+ 	const struct tegra_dc_soc_info *soc;

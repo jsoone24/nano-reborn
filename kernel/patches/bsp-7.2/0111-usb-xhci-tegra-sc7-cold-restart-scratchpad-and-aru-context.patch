@@ -1,0 +1,129 @@
+usb: xhci-tegra: SC7 cold restart: zero scratchpad, skip ARU port context
+
+Two pieces of pre-SC7 controller state survive the 7.2.8 reset path and
+reach the reloaded firmware:
+
+ - the scratchpad buffers (HC-private memory, filled by CSS before SC7). The
+   7.2.8 xhci_resume() reset path keeps them; L4T 4.9 ran xhci_mem_cleanup() +
+   xhci_init(), which reallocated them zeroed.
+ - the FPCI ARU port context (XUSB_CFG_ARU_CONTEXT, _HS_PLS, _FS_PLS,
+   _HSFS_SPEED, _HSFS_PP). tegra_xusb_restore_context() writes it back
+   before the firmware boots and tells the firmware which ports were in U3
+   at which speed, which contradicts a reset controller.
+
+When 0110 has decided to reset (system resume, firmware reloaded, sc7_reset),
+skip the ARU port context (sc7_skip_aru, default Y) and zero the scratchpad
+buffers while the controller is still halted, before xhci_resume()
+(sc7_zero_scratch, default Y). Both are 0644 parameters for A/B tests.
+
+This is a hypothesis-driven change: the firmware is closed, so whether it
+consumes either piece of state is not known from source.
+
+--- a/drivers/usb/host/xhci-tegra.c
++++ b/drivers/usb/host/xhci-tegra.c
+@@ -47,6 +47,26 @@ static bool sc7_reset = true;
+ module_param(sc7_reset, bool, 0644);
+ MODULE_PARM_DESC(sc7_reset, "Reset the xHCI after a system resume that reloaded the XUSB firmware (default: Y)");
+ 
++/*
++ * BSP 0111. The sc7_reset path alone is not enough. Two pieces of pre-SC7
++ * controller state still reach the reloaded firmware on that path:
++ *  - the scratchpad buffers, HC-private memory that CSS filled before SC7 and
++ *    that the 7.2.8 reset path keeps (L4T 4.9 freed and reallocated them
++ *    through xhci_mem_cleanup()/xhci_mem_init()).
++ *  - the ARU port context (XUSB_CFG_ARU_CONTEXT*), written back before the
++ *    firmware boots and telling it which ports were in U3 at which speed.
++ * When the controller is going to be reset anyway, sc7_zero_scratch clears
++ * the scratchpad while the controller is halted, and sc7_skip_aru boots the
++ * firmware without the old port context, as on a cold probe.
++ */
++static bool sc7_zero_scratch = true;
++module_param(sc7_zero_scratch, bool, 0644);
++MODULE_PARM_DESC(sc7_zero_scratch, "With sc7_reset: zero the xHCI scratchpad buffers before the reset (default: Y)");
++
++static bool sc7_skip_aru = true;
++module_param(sc7_skip_aru, bool, 0644);
++MODULE_PARM_DESC(sc7_skip_aru, "With sc7_reset: do not restore the ARU port context before the firmware boots (default: Y)");
++
+ #define TEGRA_XHCI_SS_HIGH_SPEED 120000000
+ #define TEGRA_XHCI_SS_LOW_SPEED   12000000
+ 
+@@ -2109,15 +2129,33 @@ static void tegra_xusb_save_context(struct tegra_xusb *tegra)
+ 	}
+ }
+ 
+-static void tegra_xusb_restore_context(struct tegra_xusb *tegra)
++static bool tegra_xusb_is_aru_port_context(unsigned int offset)
++{
++	switch (offset) {
++	case XUSB_CFG_ARU_CONTEXT:
++	case XUSB_CFG_ARU_CONTEXT_HS_PLS:
++	case XUSB_CFG_ARU_CONTEXT_FS_PLS:
++	case XUSB_CFG_ARU_CONTEXT_HSFS_SPEED:
++	case XUSB_CFG_ARU_CONTEXT_HSFS_PP:
++		return true;
++	}
++
++	return false;
++}
++
++static void tegra_xusb_restore_context(struct tegra_xusb *tegra, bool skip_aru)
+ {
+ 	const struct tegra_xusb_context_soc *soc = tegra->soc->context;
+ 	struct tegra_xusb_context *ctx = &tegra->context;
+ 	unsigned int i;
+ 
+ 	if (soc->fpci.num_offsets > 0) {
+-		for (i = 0; i < soc->fpci.num_offsets; i++)
++		for (i = 0; i < soc->fpci.num_offsets; i++) {
++			if (skip_aru &&
++			    tegra_xusb_is_aru_port_context(soc->fpci.offsets[i]))
++				continue;
+ 			fpci_writel(tegra, ctx->fpci[i], soc->fpci.offsets[i]);
++		}
+ 	}
+ 
+ 	if (soc->ipfs.num_offsets > 0) {
+@@ -2358,11 +2396,14 @@ static int tegra_xusb_exit_elpg(struct tegra_xusb *tegra, bool is_auto_resume)
+ 		tegra_xhci_program_utmi_power_lp0_exit(tegra);
+ 
+ 	tegra_xusb_config(tegra);
+-	tegra_xusb_restore_context(tegra);
+ 
+ 	/* Same test as tegra_xusb_load_firmware_rom(): no ILOAD base = reload. */
+ 	if (tegra->soc->firmware)
+ 		fw_lost = csb_readl(tegra, XUSB_CSB_MP_ILOAD_BASE_LO) == 0;
++	if (!is_auto_resume && tegra->suspended)
++		power_lost = fw_lost && sc7_reset;
++
++	tegra_xusb_restore_context(tegra, power_lost && sc7_skip_aru);
+ 
+ 	err = tegra_xusb_load_firmware(tegra);
+ 	if (err < 0) {
+@@ -2371,10 +2412,25 @@ static int tegra_xusb_exit_elpg(struct tegra_xusb *tegra, bool is_auto_resume)
+ 	}
+ 
+ 	if (!is_auto_resume && tegra->suspended) {
+-		power_lost = fw_lost && sc7_reset;
++		unsigned int num_sp = HCS_MAX_SCRATCHPAD(xhci->hcs_params2);
++
+ 		dev_info(dev, "system resume: firmware %s, %s\n",
+ 			 fw_lost ? "reloaded" : "retained",
+ 			 power_lost ? "resetting xHCI" : "restoring xHCI state");
++		/* What the freshly booted controller sees before xhci_resume(). */
++		dev_info(dev, "system resume: USBCMD %#x USBSTS %#x CRCR %#llx DCBAAP %#llx sp %u aru %s\n",
++			 readl(&xhci->op_regs->command),
++			 readl(&xhci->op_regs->status),
++			 xhci_read_64(xhci, &xhci->op_regs->cmd_ring),
++			 xhci_read_64(xhci, &xhci->op_regs->dcbaa_ptr),
++			 num_sp, power_lost && sc7_skip_aru ? "skipped" : "restored");
++
++		if (power_lost && sc7_zero_scratch && xhci->scratchpad) {
++			for (i = 0; i < num_sp; i++)
++				memset(xhci->scratchpad->sp_buffers[i], 0,
++				       xhci->page_size);
++			wmb();
++		}
+ 	}
+ 
+ 	err = __tegra_xusb_enable_firmware_messages(tegra);

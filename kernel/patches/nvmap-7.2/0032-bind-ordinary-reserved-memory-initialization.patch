@@ -1,0 +1,258 @@
+--- a/nvmap_init.c
++++ b/nvmap_init.c
+@@ -18,8 +18,11 @@
+ #include <linux/of_fdt.h>
+ #include <linux/of_platform.h>
+ #include <linux/nvmap.h>
++#if IS_ENABLED(CONFIG_TEGRA_VIRTUALIZATION)
+ #include <linux/tegra-ivc.h>
+-#include <linux/dma-contiguous.h>
++#endif
++#include <linux/dma-map-ops.h>
++#include <linux/of_device.h>
+ #include <linux/version.h>
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+@@ -30,15 +33,16 @@
+ #include <linux/cma.h>
+ #endif
+ 
+-#include <asm/dma-contiguous.h>
++
+ 
+ #include "nvmap_priv.h"
+ #include "nvmap-cma-reserved.h"
+-#include "iomap.h"
+-#include "board.h"
+-#include <linux/platform/tegra/common.h>
+-
+-#include <soc/tegra/chip-id.h>
++#include "nvmap-carveout-geometry.h"
++
++
++
++
++
+ #if IS_ENABLED(CONFIG_TEGRA_VIRTUALIZATION)
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
+ #include <soc/tegra/virt/syscalls.h>
+@@ -62,7 +66,7 @@
+ struct device __weak tegra_iram_dev;
+ struct device __weak tegra_generic_cma_dev;
+ struct device __weak tegra_vpr_cma_dev;
+-struct dma_resize_notifier_ops __weak vpr_dev_ops;
++/* Legacy DMA resize notifier is replaced by a separate typed supplier. */
+ 
+ __weak const struct of_device_id nvmap_of_ids[] = {
+ 	{ .compatible = "nvidia,carveouts" },
+@@ -70,17 +74,7 @@
+ 	{ }
+ };
+ 
+-static struct dma_declare_info generic_dma_info = {
+-	.name = "generic",
+-	.size = 0,
+-	.notifier.ops = NULL,
+-};
+-
+-static struct dma_declare_info vpr_dma_info = {
+-	.name = "vpr",
+-	.size = SZ_32M,
+-	.notifier.ops = &vpr_dev_ops,
+-};
++/* Protected VPR keeps its usage tag and requires its own supplier. */
+ 
+ static struct nvmap_platform_carveout nvmap_carveouts[] = {
+ 	[0] = {
+@@ -98,7 +92,6 @@
+ 		.size		= 0,
+ 		.dma_dev	= &tegra_generic_dev,
+ 		.cma_dev	= &tegra_generic_cma_dev,
+-		.dma_info	= &generic_dma_info,
+ 	},
+ 	/* This is the "classic" VPR from pre-virtualization days, intended to
+ 	 * be used by a native OS.
+@@ -110,7 +103,6 @@
+ 		.size		= 0,
+ 		.dma_dev	= &tegra_vpr_dev,
+ 		.cma_dev	= &tegra_vpr_cma_dev,
+-		.dma_info	= &vpr_dma_info,
+ 		.enable_static_dma_map = true,
+ 	},
+ 	[3] = {
+@@ -201,7 +193,7 @@
+ EXPORT_SYMBOL(nvmap_register_vidmem_carveout);
+ 
+ #if IS_ENABLED(CONFIG_TEGRA_VIRTUALIZATION)
+-int __init nvmap_populate_ivm_carveout(struct reserved_mem *rmem)
++static int nvmap_populate_ivm_carveout(struct reserved_mem *rmem)
+ {
+ 	u32 id;
+ 	struct tegra_hv_ivm_cookie *ivm;
+@@ -281,7 +273,7 @@
+ 	return ret;
+ }
+ 
+-int __init nvmap_populate_ivm_vpr_carveout(
++static int nvmap_populate_ivm_vpr_carveout(
+ 		struct nvmap_platform_carveout *co)
+ {
+ 	unsigned int guestid;
+@@ -347,12 +339,12 @@
+ 	return ret;
+ }
+ #else
+-int __init nvmap_populate_ivm_carveout(struct reserved_mem *rmem)
++static int nvmap_populate_ivm_carveout(struct reserved_mem *rmem)
+ {
+ 	return -EINVAL;
+ }
+ 
+-int __init nvmap_populate_ivm_vpr_carveout(
++static int nvmap_populate_ivm_vpr_carveout(
+ 		struct nvmap_platform_carveout *co)
+ {
+ 	return -EINVAL;
+@@ -375,64 +367,60 @@
+ 	return 0;
+ }
+ 
+-static int __init nvmap_co_device_init(struct reserved_mem *rmem,
+-					struct device *dev)
+-{
+-	struct nvmap_platform_carveout *co = rmem->priv;
+-	int err;
+-
+-	if (!co)
+-		return -ENODEV;
+-
+-	if (co->usage_mask == NVMAP_HEAP_CARVEOUT_IVM)
+-		return nvmap_populate_ivm_carveout(rmem);
+-
+-	if (co->usage_mask == NVMAP_HEAP_CARVEOUT_IVM_VPR)
+-		return nvmap_populate_ivm_vpr_carveout(co);
+-
+-	/* if co size is 0, => co is not present. So, skip init. */
+-	if (!co->size)
+-		return 0;
+-
+-	if (!co->cma_dev) {
+-		err = dma_declare_coherent_memory(co->dma_dev, 0,
+-				co->base, co->size,
+-				DMA_MEMORY_NOMAP | DMA_MEMORY_EXCLUSIVE);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+-		if (!err) {
+-#else
+-		if (err & DMA_MEMORY_NOMAP) {
+-#endif
+-			dev_info(dev,
+-				 "%s :dma coherent mem declare %pa,%zu\n",
+-				 co->name, &co->base, co->size);
+-			co->init_done = true;
+-			err = 0;
+-		} else
+-			dev_err(dev,
+-				"%s :dma coherent mem declare fail %pa,%zu,err:%d\n",
+-				co->name, &co->base, co->size, err);
+-	} else {
+-		/*
+-		 * When vpr memory is reserved, kmemleak tries to scan vpr
+-		 * memory for pointers. vpr memory should not be accessed
+-		 * from cpu so avoid scanning it. When vpr memory is removed,
+-		 * the memblock_remove() API ensures that kmemleak won't scan
+-		 * a removed block.
+-		 */
+-		if (!strncmp(co->name, "vpr", 3))
+-			kmemleak_no_scan(__va(co->base));
+-
+-		co->dma_info->cma_dev = co->cma_dev;
+-		err = dma_declare_coherent_resizable_cma_memory(
+-				co->dma_dev, co->dma_info);
+-		if (err)
+-			dev_err(dev, "%s coherent memory declaration failed\n",
+-				     co->name);
+-		else
+-			co->init_done = true;
+-	}
+-	return err;
++static const struct reserved_mem_ops nvmap_co_ops;
++
++static int nvmap_co_device_init(struct reserved_mem *rmem,
++                                struct device *dev)
++{
++    struct nvmap_platform_carveout *co;
++    phys_addr_t base;
++    size_t bytes;
++    int error;
++
++    if (!rmem || !dev)
++        return -EINVAL;
++    co = rmem->priv;
++    if (!co)
++        return -ENODEV;
++    if (co->usage_mask == NVMAP_HEAP_CARVEOUT_IVM)
++        return nvmap_populate_ivm_carveout(rmem);
++    if (co->usage_mask == NVMAP_HEAP_CARVEOUT_IVM_VPR)
++        return nvmap_populate_ivm_vpr_carveout(co);
++    if (!co->size)
++        return 0;
++    /* Missing protected/resize suppliers are an explicit failure. A modern
++     * CPU-mapped coherent pool must never impersonate legacy NOMAP/VPR. */
++    if (co->usage_mask != NVMAP_HEAP_CARVEOUT_GENERIC &&
++        co->usage_mask != NVMAP_HEAP_CARVEOUT_IRAM)
++        return -EOPNOTSUPP;
++    if (!co->dma_dev || !co->name || !co->name[0])
++        return -EINVAL;
++    if (co->dma_info || co->resize || co->is_ivm || co->no_cpu_access ||
++        co->enable_static_dma_map || co->dma_dev->dma_mem ||
++        (!!co->pm_ops.busy != !!co->pm_ops.idle))
++        return -EOPNOTSUPP;
++    error = nvmap_carveout_geometry(co->base, co->size, &base, &bytes);
++    if (error)
++        return error;
++    if (base != co->base || bytes != co->size)
++        return -EINVAL;
++    if (co->cma_dev) {
++        if (co->usage_mask != NVMAP_HEAP_CARVEOUT_GENERIC ||
++            co->cma_dev->dma_mem || get_dma_ops(co->cma_dev))
++            return -EOPNOTSUPP;
++        error = nvmap_cma_reserved_match(co->cma_dev, base, bytes);
++        if (error)
++            return error;
++    } else {
++        /* Only the actual reserved-memory framework's node is admitted.
++         * Legacy weak addresses alone do not prove ownership/reservation.
++         * The caller still owns exclusive backing and device lifetime. */
++        if (rmem->ops != &nvmap_co_ops || rmem->base != base ||
++            rmem->size != bytes)
++            return -EPERM;
++    }
++    co->init_done = true;
++    return 0;
+ }
+ 
+ static void nvmap_co_device_release(struct reserved_mem *rmem,struct device *dev)
+@@ -550,7 +538,7 @@
+ int __init nvmap_init(struct platform_device *pdev)
+ {
+ 	int err;
+-	struct reserved_mem rmem;
++	struct reserved_mem rmem = {0};
+ 
+ 	if (pdev->dev.of_node) {
+ 		err = __nvmap_init_dt(pdev);
+@@ -578,12 +566,14 @@
+ 			goto end;
+ 	}
+ 
++#if IS_ENABLED(CONFIG_TEGRA_VIRTUALIZATION)
+ 	/* IVM-VPR */
+ 	if (is_tegra_hypervisor_mode())
+ 		if (!nvmap_carveouts[4].init_done) {
+ 			rmem.priv = &nvmap_carveouts[4];
+ 			err = nvmap_co_device_init(&rmem, &pdev->dev);
+ 		}
++#endif
+ end:
+ 	return err;
+ }

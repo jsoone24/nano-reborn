@@ -1,0 +1,86 @@
+{
+ "schema": "nano-reborn-sdk-licences-v1",
+ "licences": [
+  {
+   "id": "cuda",
+   "title": "NVIDIA CUDA Toolkit End User License Agreement",
+   "pre": {
+    "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/LICENSE.txt",
+    "size": 63021,
+    "sha256": "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07"
+   },
+   "note": "This is the current CUDA EULA. Some downloads carry an older dated version of it; if so, that text is shown too before anything is unpacked."
+  },
+  {
+   "id": "cudnn9",
+   "title": "NVIDIA cuDNN Software License Agreement",
+   "pre": {
+    "url": "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/LICENSE.txt",
+    "size": 29662,
+    "sha256": "4fce5a3b1ecaf4d7d202478e969e4563c7220db2718a76067e286c0202e1195f"
+   }
+  },
+  {
+   "id": "cudnn8",
+   "title": "NVIDIA cuDNN 8.6.0 Software License Agreement",
+   "pre": {
+    "url": "https://archive.docs.nvidia.com/deeplearning/cudnn/archives/cudnn-860/sla/index.html",
+    "text_sha256": "daecf842edf2d03999584f69004d3568169de9fb920acddc9f9b5d73d554b9bc"
+   }
+  },
+  {
+   "id": "cuda-10.2",
+   "title": "NVIDIA CUDA 10.2 End User License Agreement",
+   "pre": {
+    "url": "https://docs.nvidia.com/cuda/archive/10.2/eula/index.html",
+    "text_sha256": "e9b195d1bc288cd5dca6975e118bdaaf7c507d966da1e615dfe7110003d9290e"
+   }
+  },
+  {
+   "id": "vpi",
+   "title": "NVIDIA VPI Software License Agreement",
+   "pre": {
+    "url": "https://docs.nvidia.com/vpi/3.2/EULA.html",
+    "text_sha256": "835d8d573fcc45f7d545c6c8e222d602afb797ab309e46f91ad322e06ce217a9"
+   }
+  },
+  {
+   "id": "cupva-2.3",
+   "title": "NVIDIA cuPVA 2.3.0 Software License Agreement",
+   "note": "Read clause 1.1(a) of the text inside the package: it allows cuPVA 2.3.0 for test and development of your systems, not for production-level systems. VPI 2 does not start without cuPVA. If you do not accept it, everything else is still installed."
+  },
+  {
+   "id": "jetson-linux-r36.4.4",
+   "title": "NVIDIA Jetson Linux (Tegra) Software License Agreement, r36.4.4",
+   "pre": {
+    "url": "https://developer.download.nvidia.com/embedded/L4T/r36_Release_v4.4/release/Tegra_Software_License_Agreement-Tegra-Linux.txt",
+    "size": 22742,
+    "sha256": "608b4d67aa47337bc9bd50425647715db99eec08a9c02e59e3abe258681fbb5b"
+   }
+  },
+  {
+   "id": "jetson-linux-r32.7.6",
+   "title": "NVIDIA Jetson Linux (Tegra) Software License Agreement, r32.7.6",
+   "pre": {
+    "url": "https://developer.download.nvidia.com/embedded/L4T/r32_Release_v7.6/T210/Tegra_Software_License_Agreement-Tegra-Linux.txt",
+    "size": 22742,
+    "sha256": "db57cfd6ae651bc148b796526ea98a04de5e6320b2f53badf9bea20b73accfcb"
+   }
+  },
+  {
+   "id": "tensorrt-8.2",
+   "title": "NVIDIA TensorRT 8.2.1 Software License Agreement",
+   "note": "NVIDIA no longer publishes the TensorRT 8.2.1 agreement as a page of its own. The documentation package carries a notice that refers to it; that notice is shown before anything is unpacked. The agreement itself is in the package: pdf/TensorRT-SLA.pdf."
+  },
+  {
+   "id": "tensorrt-8.5",
+   "title": "NVIDIA TensorRT 8.5.2 Software License Agreement",
+   "note": "NVIDIA no longer publishes the TensorRT 8.5.2 agreement. The TensorRT packages carry a notice that refers to it; that notice is shown before anything is unpacked."
+  },
+  {
+   "id": "visionworks-1.6",
+   "title": "NVIDIA VisionWorks 1.6 Software License Agreement",
+   "note": "NVIDIA publishes this agreement only inside the VisionWorks packages. It is shown before anything is unpacked."
+  }
+ ]
+}

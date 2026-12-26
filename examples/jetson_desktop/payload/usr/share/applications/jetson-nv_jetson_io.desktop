@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Jetson-IO
+Comment=Configure the 40-pin expansion header (writes a new boot entry; applied after reboot)
+Icon=/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg
+Exec=gnome-terminal --title=Jetson-IO -- sudo /opt/nvidia/jetson-io/jetson-io.py
+Terminal=false
+StartupNotify=true
+Categories=System;Settings;
+X-Nano-Reborn=jetson-desktop

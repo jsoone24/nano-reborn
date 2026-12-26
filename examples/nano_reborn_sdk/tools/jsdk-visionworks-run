@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit: run a program that uses VisionWorks 1.6, the VisionWorks of JetPack 4.6.
+#
+#   jsdk-visionworks-run [--driver r32|r36] PROGRAM [ARGS...]
+#
+# nano-reborn-sdk installs VisionWorks from NVIDIA's packages in /opt/nano-reborn/sdk-kit/visionworks-r32. Its packages
+# need glibc, libstdc++ and the CUDA 10.2 run time, which is in /opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2.
+#
+# --driver r32 (the default) uses the CUDA driver library of Jetson Linux R32.7.6, the release VisionWorks was made for.
+#     The environment is empty except for the names below, and ld.so.cache is not read, so that no library of the newer
+#     driver gets into the process (the same way as jsdk-vpi1-run).
+# --driver r36 uses the image's own driver, in the environment of the caller. A program that opens a window needs this:
+#     the desktop's OpenGL ES belongs to that driver.
+# JSDK_VISIONWORKS_KEEP_ENV=NAME[,NAME...] passes more variables to a program on the r32 driver.
+set -eu
+KIT=/opt/nano-reborn/sdk-kit
+VW=$KIT/visionworks-r32
+CU=$KIT/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib
+R32=/opt/nvidia-gfx-r32/current
+say() { echo "jsdk-visionworks-run: $*" >&2; }
+usage() { echo "usage: jsdk-visionworks-run [--driver r32|r36] PROGRAM [ARGS...]" >&2; exit 64; }
+driver=r32
+case "${1:-}" in
+--driver) [ $# -ge 2 ] || usage; driver=$2; shift 2 ;;
+--driver=*) driver=${1#--driver=}; shift ;;
+-h|--help) usage ;;
+esac
+case "$driver" in r32|r36) ;; *) usage ;; esac
+[ $# -ge 1 ] || usage
+[ -e "$VW/lib/libvisionworks.so.1.6" ] || { say "VisionWorks is not installed; run: sudo nano-reborn-sdk install"; exit 69; }
+[ -e "$CU/libcudart.so.10.2" ] || { say "the CUDA 10.2 run time is not installed; run: sudo nano-reborn-sdk install"; exit 69; }
+prog=$1
+shift
+case "$prog" in */*) ;; *) p=$(command -v -- "$prog") || { say "$prog: not found"; exit 127; }; prog=$p ;; esac
+if [ "$driver" = r36 ]; then
+	LD_LIBRARY_PATH=$VW/lib:$CU${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+	export LD_LIBRARY_PATH
+	exec "$prog" "$@"
+fi
+[ -e "$R32/lib/libcuda.so.1" ] || { say "no R32 driver library in $R32/lib"; exit 69; }
+egl=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/jsdk-visionworks-egl-none.$(id -u)
+mkdir -p "$egl"
+if [ ! -d "$egl" ] || [ ! -O "$egl" ] || [ -L "$egl" ]; then say "$egl is not a folder of this user"; exit 73; fi
+chmod 700 "$egl"
+# the program's own arguments stay as they are; the kept variables go in front of them
+set -- /lib/ld-linux-aarch64.so.1 --inhibit-cache "$prog" "$@"
+oldifs=$IFS
+IFS=,
+for v in ${JSDK_VISIONWORKS_KEEP_ENV:-}; do
+	case "$v" in
+	''|*[!A-Za-z0-9_]*|[0-9]*|LD_*|PYTHON*|__EGL*|__GLX*|EGL_*|GST_*) say "refusing to pass '$v'"; exit 65 ;;
+	esac
+	eval "val=\${$v:-}"
+	[ -z "$val" ] || set -- "$v=$val" "$@"
+done
+IFS=$oldifs
+exec env -i PATH=/usr/bin:/bin HOME="${HOME:-/}" LANG=C.UTF-8 \
+	LD_LIBRARY_PATH="$VW/lib:$CU:$R32/lib" \
+	__EGL_VENDOR_LIBRARY_FILENAMES="$R32/share/glvnd/egl_vendor.d/10_nvidia.json" \
+	__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS="$egl" __EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES="$egl/none.json" \
+	"$@"

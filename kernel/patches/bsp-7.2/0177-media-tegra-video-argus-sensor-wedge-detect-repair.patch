@@ -1,0 +1,296 @@
+media: v4l2-subdev, staging: tegra-video: argus: detect and repair a sensor left streaming by a failed stream-off (tegra_video.argus_wedge_repair)
+
+BSP 0177.
+
+Chain (upstream 7.2.8 sources):
+- imx219_disable_streams() returns the error of its standby write, after
+  pm_runtime_put_autosuspend() (imx219.c).
+- v4l2_subdev_disable_streams() leaves the stream enabled on that error
+  (enabled_pads stays set).
+- the s_stream helper returns the error to call_s_stream(), which logs
+  "disabling streaming failed" and returns 0, so argus.c's stream-off sees
+  success and logs nothing.
+- every later v4l2_subdev_enable_streams() returns -EALREADY before the
+  driver is called: the sensor is never powered or programmed again, but
+  argus.c had already run the MIPI calibration start and the CIL enable.
+
+1. v4l2-core: v4l2_subdev_clear_enabled_streams_locked(sd, state): clears
+   enabled_pads (and the streams' enabled flags of a streams subdev) and the
+   privacy LED under the active state lock; returns the old enabled_pads.
+   v4l2_subdev_set_streams_enabled() is static. No driver call, no runtime
+   PM: imx219 has already dropped its reference.
+2. argus.c stream-off: after s_stream(false), a sensor with
+   .enable_streams() that is still streaming is counted in
+   tegra_video.argus_sensor_wedged[CSI port] (0444) and logged:
+   "argus: sensor <name> wedged after stream-off (enabled_pads=0x..)"
+   (KERN_ERR). With tegra_video.argus_wedge_repair=1 the stale state is
+   cleared there.
+3. argus.c stream-on: the sensor's stream state is checked first, before
+   the sensor mode, the MIPI calibration and the CIL toggles. Still
+   streaming: counted in tegra_video.argus_sensor_already[CSI port] (0444),
+   "argus: sensor <name> still streaming at stream-on (precheck): -EALREADY
+   (enabled_pads=0x.. s_stream_enabled=N)", then, as before, "argus: sensor
+   stream on: -114" and -EALREADY to the caller. With argus_wedge_repair=1
+   the state is cleared once and the stream-on continues; an -EALREADY from
+   s_stream after a clean precheck is logged the same way and, with the
+   knob, cleared and retried once (one clear and one retry per stream-on).
+   A failed retry returns its error; success is never reported for it.
+4. tegra_video.argus_wedge_repair (0644, 0..1, default 0): 0 detect, count
+   and log only; 1 repair.
+
+Defaults: the errno and the "sensor stream on: -114" line of a refused
+stream-on are unchanged; it is refused before the lane activity instead of
+after it, and the new KERN_ERR lines and counters appear. No
+pm_runtime_force_suspend() and no extra pm_runtime_put().
+
+--- a/drivers/media/v4l2-core/v4l2-subdev.c
++++ b/drivers/media/v4l2-core/v4l2-subdev.c
+@@ -2729,6 +2729,33 @@ bool v4l2_subdev_is_streaming(struct v4l2_subdev *sd)
+ }
+ EXPORT_SYMBOL_GPL(v4l2_subdev_is_streaming);
+ 
++/*
++ * BSP 0177: forget the enabled streams of @sd after its .disable_streams()
++ * failed. v4l2_subdev_disable_streams() then keeps them enabled (the
++ * driver's stream-off error is returned), call_s_stream() turns that error
++ * of the s_stream helper into a warning and 0, and every later
++ * v4l2_subdev_enable_streams() returns -EALREADY without calling the
++ * driver. The driver's own state (runtime PM reference, registers) is not
++ * touched: a driver that failed to stop has already done what it could.
++ * Returns the enabled_pads mask before the clear.
++ */
++u64 v4l2_subdev_clear_enabled_streams_locked(struct v4l2_subdev *sd,
++					     struct v4l2_subdev_state *state)
++{
++	u64 old = sd->enabled_pads;
++
++	if (state)
++		lockdep_assert_held(state->lock);
++	sd->enabled_pads = 0;
++	if ((sd->flags & V4L2_SUBDEV_FL_STREAMS) && state)
++		for (unsigned int i = 0; i < state->stream_configs.num_configs; ++i)
++			state->stream_configs.configs[i].enabled = false;
++	v4l2_subdev_disable_privacy_led(sd);
++
++	return old;
++}
++EXPORT_SYMBOL_GPL(v4l2_subdev_clear_enabled_streams_locked);
++
+ int v4l2_subdev_get_privacy_led(struct v4l2_subdev *sd)
+ {
+ #if IS_REACHABLE(CONFIG_LEDS_CLASS)
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -87,6 +87,52 @@ MODULE_PARM_DESC(argus_rename_exposure,
+ 
+ #define TEGRA_ARGUS_EXPOSURE_LINES_NAME	"Exposure Lines"
+ 
++/*
++ * BSP 0177: a sensor left streaming by a failed stream-off. imx219's
++ * .disable_streams() returns the I2C error of its standby write (after its
++ * runtime PM put); v4l2_subdev_disable_streams() then keeps the stream enabled,
++ * the s_stream helper's caller call_s_stream() logs "disabling streaming
++ * failed" and returns 0, so the stream-off below sees success, and every later
++ * stream-on returns -EALREADY (-114) without reaching the driver. Only a subdev
++ * with .enable_streams() keeps this state (v4l2_subdev_is_streaming()).
++ *
++ * argus_sensor_wedged[port] (0444): stream-offs after which the sensor on
++ * that CSI port was still streaming; argus_sensor_already[port] (0444):
++ * stream-ons that found it so. Counted and logged (KERN_ERR) always.
++ * argus_wedge_repair (0644): 0 (default) detect and log only; 1 also
++ * forget the stale stream state (v4l2_subdev_clear_enabled_streams_locked())
++ * after the stream-off, and at a stream-on clear once and retry once. The
++ * sensor's runtime PM is never touched here: its .disable_streams() has
++ * already dropped its reference, an extra put would underflow and
++ * pm_runtime_force_suspend() would disable runtime PM.
++ */
++#define TEGRA_ARGUS_PORTS	6
++
++static unsigned int argus_wedge_repair;
++
++static int argus_wedge_repair_set(const char *val, const struct kernel_param *kp)
++{
++	return param_set_uint_minmax(val, kp, 0, 1);
++}
++
++static const struct kernel_param_ops argus_wedge_repair_ops = {
++	.set = argus_wedge_repair_set,
++	.get = param_get_uint,
++};
++module_param_cb(argus_wedge_repair, &argus_wedge_repair_ops, &argus_wedge_repair, 0644);
++MODULE_PARM_DESC(argus_wedge_repair,
++		 "Sensor left streaming by a failed stream-off: 0 detect and log (default), 1 also clear the stale stream state and retry a stream-on once (BSP 0177)");
++
++static unsigned int argus_sensor_wedged[TEGRA_ARGUS_PORTS];
++module_param_array(argus_sensor_wedged, uint, NULL, 0444);
++MODULE_PARM_DESC(argus_sensor_wedged,
++		 "Per CSI port: stream-offs after which the sensor was still streaming (BSP 0177)");
++
++static unsigned int argus_sensor_already[TEGRA_ARGUS_PORTS];
++module_param_array(argus_sensor_already, uint, NULL, 0444);
++MODULE_PARM_DESC(argus_sensor_already,
++		 "Per CSI port: stream-ons that found the sensor still streaming (BSP 0177)");
++
+ #define R32_VI_CLASS		0x30
+ #define R32_VI_MODULEID		2
+ #define R32_VI_MODMUTEX		8
+@@ -998,6 +1044,92 @@ static int tegra_argus_set_sensor_mode(struct tegra_argus_chan *ac)
+ 	return 0;
+ }
+ 
++/* BSP 0177: whether @sd still has an enabled stream (only with .enable_streams()). */
++static bool tegra_argus_sensor_streaming(struct v4l2_subdev *sd, u64 *pads, bool *s_on)
++{
++	struct v4l2_subdev_state *state;
++	bool on;
++
++	*pads = sd->enabled_pads;
++	*s_on = sd->s_stream_enabled;
++	if (!v4l2_subdev_has_op(sd, pad, enable_streams))
++		return false;
++	state = v4l2_subdev_lock_and_get_active_state(sd);
++	on = v4l2_subdev_is_streaming(sd);
++	*pads = sd->enabled_pads;
++	*s_on = sd->s_stream_enabled;
++	v4l2_subdev_unlock_state(state);
++	return on;
++}
++
++/* BSP 0177: forget the stale stream state of @sd; returns the old enabled_pads. */
++static u64 tegra_argus_sensor_clear(struct v4l2_subdev *sd)
++{
++	struct v4l2_subdev_state *state;
++	u64 old;
++
++	state = v4l2_subdev_lock_and_get_active_state(sd);
++	old = v4l2_subdev_clear_enabled_streams_locked(sd, state);
++	v4l2_subdev_unlock_state(state);
++	return old;
++}
++
++static void tegra_argus_count(unsigned int *counters, struct tegra_argus_chan *ac)
++{
++	unsigned int port = ac->chan->portnos[0];
++
++	if (port < TEGRA_ARGUS_PORTS)
++		WRITE_ONCE(counters[port], READ_ONCE(counters[port]) + 1);
++}
++
++/*
++ * BSP 0177: at stream-on, before the sensor mode, the MIPI calibration and
++ * the CIL toggles, so that a sensor refused with -EALREADY gets no lane or
++ * pad activity. 0: not streaming (or cleared, with argus_wedge_repair=1 and
++ * *@repaired still false); -EALREADY: still streaming.
++ */
++static int tegra_argus_sensor_precheck(struct tegra_argus_chan *ac, const char *where,
++				       bool *repaired)
++{
++	struct device *dev = ac->chan->vi->dev;
++	struct v4l2_subdev *sd = ac->sensor;
++	bool s_on;
++	u64 pads;
++
++	if (!tegra_argus_sensor_streaming(sd, &pads, &s_on))
++		return 0;
++	tegra_argus_count(argus_sensor_already, ac);
++	dev_err(dev, "argus: sensor %s still streaming at stream-on (%s): -EALREADY (enabled_pads=%#llx s_stream_enabled=%d)\n",
++		sd->name, where, pads, s_on);
++	if (!READ_ONCE(argus_wedge_repair) || *repaired)
++		return -EALREADY;
++	*repaired = true;
++	pads = tegra_argus_sensor_clear(sd);
++	dev_err(dev, "argus: sensor %s stream state cleared, stream-on retried once (enabled_pads was %#llx, tegra_video.argus_wedge_repair=1, BSP 0177)\n",
++		sd->name, pads);
++	return tegra_argus_sensor_streaming(sd, &pads, &s_on) ? -EALREADY : 0;
++}
++
++/* BSP 0177: after the stream-off, the sensor must not be streaming. */
++static void tegra_argus_sensor_stop_check(struct tegra_argus_chan *ac)
++{
++	struct device *dev = ac->chan->vi->dev;
++	struct v4l2_subdev *sd = ac->sensor;
++	bool s_on;
++	u64 pads;
++
++	if (!tegra_argus_sensor_streaming(sd, &pads, &s_on))
++		return;
++	tegra_argus_count(argus_sensor_wedged, ac);
++	dev_err(dev, "argus: sensor %s wedged after stream-off (enabled_pads=%#llx)\n",
++		sd->name, pads);
++	if (!READ_ONCE(argus_wedge_repair))
++		return;
++	pads = tegra_argus_sensor_clear(sd);
++	dev_err(dev, "argus: sensor %s stream state cleared after stream-off (enabled_pads was %#llx, tegra_video.argus_wedge_repair=1, BSP 0177)\n",
++		sd->name, pads);
++}
++
+ static void tegra_argus_cil(struct tegra_argus_chan *ac, bool enable)
+ {
+ 	struct tegra_csi_channel *csi_chan = ac->csi_chan;
+@@ -1014,6 +1146,7 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 	struct tegra_vi *vi = chan->vi;
+ 	struct tegra_csi *csi = vi->argus && vi->argus->vid ? vi->argus->vid->csi : NULL;
+ 	struct tegra_mipi_device *mipi = ac->csi_chan ? ac->csi_chan->mipi : NULL;
++	bool repaired = false;
+ 	int ret, err;
+ 
+ 	ret = pm_runtime_resume_and_get(vi->dev);
+@@ -1025,6 +1158,13 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 			goto put_vi;
+ 	}
+ 
++	/* BSP 0177: before the sensor mode, the MIPI calibration and the CIL */
++	ret = tegra_argus_sensor_precheck(ac, "precheck", &repaired);
++	if (ret < 0) {
++		dev_err(vi->dev, "argus: sensor stream on: %d\n", ret);
++		goto put_csi;
++	}
++
+ 	ac->cur_mode = tegra_argus_pick_mode(ac);
+ 	ret = tegra_argus_set_sensor_mode(ac);
+ 	if (ret < 0) {
+@@ -1055,6 +1195,15 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 	}
+ 
+ 	ret = v4l2_subdev_call(ac->sensor, video, s_stream, true);
++	/*
++	 * BSP 0177: -EALREADY after a clean precheck (a stream-off racing it);
++	 * logged with the stream state; with argus_wedge_repair=1 one clear and
++	 * one retry per stream-on in total. A failed retry returns its error
++	 * below, never success.
++	 */
++	if (ret == -EALREADY && !tegra_argus_sensor_precheck(ac, "s_stream", &repaired) &&
++	    READ_ONCE(argus_wedge_repair))
++		ret = v4l2_subdev_call(ac->sensor, video, s_stream, true);
+ 	if (mipi) {
+ 		/* Results latch when the lanes reach LP-11 at sensor stream-on. */
+ 		err = tegra_mipi_finish_calibration(mipi);
+@@ -1095,6 +1244,7 @@ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan)
+ 	ret = v4l2_subdev_call(ac->sensor, video, s_stream, false);
+ 	if (ret < 0 && ret != -ENOIOCTLCMD)
+ 		dev_err(vi->dev, "argus: sensor stream off: %d\n", ret);
++	tegra_argus_sensor_stop_check(ac);	/* BSP 0177 */
+ 	tegra_argus_cil(ac, false);
+ 	if (ac->mipi_on)
+ 		tegra_mipi_disable(ac->csi_chan->mipi);
+--- a/include/media/v4l2-subdev.h
++++ b/include/media/v4l2-subdev.h
+@@ -2051,4 +2051,18 @@ void v4l2_subdev_notify_event(struct v4l2_subdev *sd,
+  */
+ bool v4l2_subdev_is_streaming(struct v4l2_subdev *sd);
+ 
++/**
++ * v4l2_subdev_clear_enabled_streams_locked() - Forget the enabled streams
++ * @sd: The subdevice
++ * @state: The locked active state of @sd (NULL if it has none)
++ *
++ * Clears &v4l2_subdev.enabled_pads (and, for a subdev with
++ * %V4L2_SUBDEV_FL_STREAMS, the enabled flag of every stream of @state)
++ * without calling the driver. For a bridge whose source subdev failed to
++ * stop streaming and would refuse every later start with -EALREADY. Must be
++ * called while holding the active state lock. Returns the old enabled_pads.
++ */
++u64 v4l2_subdev_clear_enabled_streams_locked(struct v4l2_subdev *sd,
++					     struct v4l2_subdev_state *state);
++
+ #endif /* _V4L2_SUBDEV_H */

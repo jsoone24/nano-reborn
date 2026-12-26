@@ -1,0 +1,185 @@
+--- a/drivers/gpu/nvgpu/common/as.c
++++ b/drivers/gpu/nvgpu/common/as.c
+@@ -48,7 +48,8 @@ static void release_as_share_id(struct gk20a_as *as, int id)
+ 
+ /* address space interfaces for the gk20a module */
+ static int gk20a_vm_alloc_share(struct gk20a_as_share *as_share,
+-				u32 big_page_size, u32 flags)
++				u32 big_page_size, u32 flags,
++				u64 low_hole, u64 aperture_size)
+ {
+ 	struct gk20a_as *as = as_share->as;
+ 	struct gk20a *g = gk20a_from_as(as);
+@@ -75,10 +76,19 @@ static int gk20a_vm_alloc_share(struct gk20a_as_share *as_share,
+ 
+ 	snprintf(name, sizeof(name), "as_%d", as_share->id);
+ 
++	if (low_hole == 0ULL)
++		low_hole = (u64)big_page_size << 10;
++	if (aperture_size == 0ULL)
++		aperture_size = mm->channel.user_size + mm->channel.kernel_size;
++	/* The GMMU page directory covers NV_GMMU_VA_RANGE bits. */
++	if (aperture_size > (1ULL << NV_GMMU_VA_RANGE) ||
++	    mm->channel.kernel_size + low_hole > aperture_size)
++		return -EINVAL;
++
+ 	vm = nvgpu_vm_init(g, big_page_size,
+-			   big_page_size << 10,
++			   low_hole,
+ 			   mm->channel.kernel_size,
+-			   mm->channel.user_size + mm->channel.kernel_size,
++			   aperture_size,
+ 			   !mm->disable_bigpage, userspace_managed, name);
+ 	if (!vm) {
+ 		return -ENOMEM;
+@@ -94,6 +104,15 @@ static int gk20a_vm_alloc_share(struct gk20a_as_share *as_share,
+ int gk20a_as_alloc_share(struct gk20a *g,
+ 			 u32 big_page_size, u32 flags,
+ 			 struct gk20a_as_share **out)
++{
++	return gk20a_as_alloc_share_layout(g, big_page_size, flags, 0ULL, 0ULL,
++					   out);
++}
++
++int gk20a_as_alloc_share_layout(struct gk20a *g,
++				u32 big_page_size, u32 flags,
++				u64 low_hole, u64 aperture_size,
++				struct gk20a_as_share **out)
+ {
+ 	struct gk20a_as_share *as_share;
+ 	int err = 0;
+@@ -118,7 +137,8 @@ int gk20a_as_alloc_share(struct gk20a *g,
+ 	if (err) {
+ 		goto failed;
+ 	}
+-	err = gk20a_vm_alloc_share(as_share, big_page_size, flags);
++	err = gk20a_vm_alloc_share(as_share, big_page_size, flags,
++				   low_hole, aperture_size);
+ 	gk20a_idle(g);
+ 
+ 	if (err) {
+--- a/drivers/gpu/nvgpu/include/nvgpu/as.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/as.h
+@@ -49,6 +49,14 @@ int gk20a_as_release_share(struct gk20a_as_share *as_share);
+ /* if big_page_size == 0, the default big page size is used */
+ int gk20a_as_alloc_share(struct gk20a *g, u32 big_page_size,
+ 			 u32 flags, struct gk20a_as_share **out);
++/*
++ * As gk20a_as_alloc_share(), with an explicit VM layout for the R36 ALLOC_AS
++ * translation: low_hole and aperture_size of 0 select the R32 default
++ * (big_page_size << 10 and channel user + kernel size).
++ */
++int gk20a_as_alloc_share_layout(struct gk20a *g, u32 big_page_size,
++				u32 flags, u64 low_hole, u64 aperture_size,
++				struct gk20a_as_share **out);
+ 
+ struct gk20a *gk20a_from_as(struct gk20a_as *as);
+ #endif /* NVGPU_AS_H */
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -552,7 +552,8 @@ static int gk20a_ctrl_mark_compressible_write(
+ 
+ static int gk20a_ctrl_alloc_as(
+ 		struct gk20a *g,
+-		struct nvgpu_alloc_as_args *args)
++		struct nvgpu_alloc_as_args *args,
++		u64 low_hole, u64 aperture_size)
+ {
+ 	struct nvgpu_os_linux *l = nvgpu_os_linux_from_gk20a(g);
+ 	struct gk20a_as_share *as_share;
+@@ -568,10 +569,10 @@ static int gk20a_ctrl_alloc_as(
+ 
+ 	snprintf(name, sizeof(name), "nvhost-%s-fd%d", g->name, fd);
+ 
+-	err = gk20a_as_alloc_share(g, args->big_page_size,
++	err = gk20a_as_alloc_share_layout(g, args->big_page_size,
+ 				   gk20a_as_translate_as_alloc_flags(g,
+ 					   args->flags),
+-				   &as_share);
++				   low_hole, aperture_size, &as_share);
+ 	if (err)
+ 		goto clean_up;
+ 
+@@ -1769,7 +1770,8 @@ static int nvgpu_gpu_r36_gpc_map(struct gk20a *g, struct nvgpu_gpu_r36_gpc_map_a
+  * R32 request; *r32_cmd stays 0 for anything else. r36 keeps the original.
+  */
+ static int nvgpu_r36_ctrl_in(struct gk20a *g, unsigned int cmd, u8 *buf, u8 *r36,
+-			     unsigned int *r32_cmd)
++			     unsigned int *r32_cmd, u64 *as_low_hole,
++			     u64 *as_aperture)
+ {
+ 	struct mm_gk20a *mm = &g->mm;
+ 	int err;
+@@ -1788,14 +1790,16 @@ static int nvgpu_r36_ctrl_in(struct gk20a *g, unsigned int cmd, u8 *buf, u8 *r36
+ 		    !(big & nvgpu_mm_get_available_big_page_sizes(g)))
+ 			return -EINVAL;
+ 		err = r36x_alloc_as(in, g->ops.mm.get_mmu_levels(g, big)[0].lo_bit[0],
+-				    mm->channel.kernel_size, NV_MM_DEFAULT_USER_SIZE,
++				    mm->channel.kernel_size, 1ULL << NV_GMMU_VA_RANGE,
+ 				    nvgpu_gmmu_va_small_page_limit(),
+ 				    nvgpu_is_enabled(g, NVGPU_MM_UNIFY_ADDRESS_SPACES),
+ 				    !mm->disable_bigpage, &out, &vm);
+-		/* R32 VM init only builds its own default layout. */
+-		if (!err && (vm.needs_split_param || vm.needs_unified_param || !vm.big_pages ||
+-			     vm.low_hole != ((u64)in->big_page_size << 10) ||
+-			     vm.aperture_size != mm->channel.user_size + mm->channel.kernel_size))
++		/*
++		 * R32 VM init takes low hole, kernel reserve and aperture per
++		 * VM (passed through below), but hard-codes the 56 GiB
++		 * small/big split and the platform-wide unified flag.
++		 */
++		if (!err && (vm.needs_split_param || vm.needs_unified_param || !vm.big_pages))
+ 			err = -EINVAL;
+ 		if (err) {
+ 			nvgpu_warn(g, "R36 ALLOC_AS refused: big %u flags %#x range %#llx-%#llx split %#llx",
+@@ -1805,6 +1809,8 @@ static int nvgpu_r36_ctrl_in(struct gk20a *g, unsigned int cmd, u8 *buf, u8 *r36
+ 		}
+ 		memset(buf, 0, sizeof(*in));
+ 		memcpy(buf, &out, sizeof(out));
++		*as_low_hole = vm.low_hole;
++		*as_aperture = vm.aperture_size;
+ 		*r32_cmd = NVGPU_GPU_IOCTL_ALLOC_AS;
+ 		return 0;
+ 	}
+@@ -1883,6 +1889,7 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 	u8 buf[NVGPU_GPU_IOCTL_MAX_ARG_SIZE];
+ 	u8 r36_args[NVGPU_GPU_IOCTL_MAX_ARG_SIZE];
+ 	unsigned int r36_cmd = 0, r32_cmd = 0;
++	u64 as_low_hole = 0, as_aperture = 0;
+ 	struct gr_zcull_info *zcull_info;
+ 	struct zbc_entry *zbc_val;
+ 	struct zbc_query_params *zbc_tbl;
+@@ -1910,7 +1917,8 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 		gk20a_idle(g);
+ 	}
+ 
+-	err = nvgpu_r36_ctrl_in(g, cmd, buf, r36_args, &r32_cmd);
++	err = nvgpu_r36_ctrl_in(g, cmd, buf, r36_args, &r32_cmd, &as_low_hole,
++				&as_aperture);
+ 	if (err)
+ 		return err;
+ 	if (r32_cmd) {
+@@ -2046,7 +2054,8 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 		break;
+ 	case NVGPU_GPU_IOCTL_ALLOC_AS:
+ 		err = gk20a_ctrl_alloc_as(g,
+-			(struct nvgpu_alloc_as_args *)buf);
++			(struct nvgpu_alloc_as_args *)buf, as_low_hole,
++			as_aperture);
+ 		break;
+ 	case NVGPU_GPU_IOCTL_OPEN_TSG:
+ 		err = gk20a_ctrl_open_tsg(g,
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_r36_launch.h
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_r36_launch.h
+@@ -165,7 +165,10 @@ static inline int r36x_zero(const void *p, unsigned long n)
+ /* ---- ALLOC_AS -------------------------------------------------------------
+  * GM20B facts the caller supplies (R32 tree): pde_coverage_bits 26 (64 KiB big
+  * pages) or 27 (128 KiB); kernel_reserved = NV_MM_DEFAULT_KERNEL_SIZE (1 << 32);
+- * max_aperture = NV_MM_DEFAULT_USER_SIZE (1 << 37); r32_fixed_split =
++ * max_aperture = 1 << NV_GMMU_VA_RANGE (2^38, the GM20B page-directory
++ * coverage; R36 bounds end + kernel by the chip default aperture. A request
++ * with end = 2^37 needs 2^37 + 2^32, more than R32's fixed 2^37, so the
++ * aperture is passed per VM instead of refused); r32_fixed_split =
+  * nvgpu_gmmu_va_small_page_limit() (56 GiB); platform_unified = T210 platform
+  * unify_address_spaces (false); big_pages = !mm->disable_bigpage.
+  */

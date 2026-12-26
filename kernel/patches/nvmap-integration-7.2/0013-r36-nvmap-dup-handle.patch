@@ -1,0 +1,103 @@
+--- a/drivers/video/tegra/nvmap/nvmap_dev.c
++++ b/drivers/video/tegra/nvmap/nvmap_dev.c
+@@ -520,6 +520,8 @@
+ #define NVMAP_R36_HEAP_NO_T210	(BIT(2) | BIT(3) | BIT(25))
+ /* R36 PARAMETERS: the R32 56-byte block + __u64 offset + __u64 serial_id. */
+ #define NVMAP_IOC_R36_PARAMETERS _IOR(NVMAP_IOC_MAGIC, 27, struct nvmap_r36_handle_parameters)
++/* R36 DUP_HANDLE: {__u32 handle; __u32 access_flags; __u32 dup_handle;} */
++#define NVMAP_IOC_R36_DUP_HANDLE _IOWR(NVMAP_IOC_MAGIC, 106, struct nvmap_r36_duplicate_handle)
+ 
+ static long nvmap_ioctl_r36(struct file *filp, unsigned int cmd,
+ 			    void __user *uarg)
+@@ -527,9 +529,12 @@
+ 	BUILD_BUG_ON(sizeof(struct nvmap_r36_alloc_handle) != 20);
+ 	BUILD_BUG_ON(sizeof(struct nvmap_r36_query_heap_params) != 48);
+ 	BUILD_BUG_ON(sizeof(struct nvmap_r36_handle_parameters) != 72);
++	BUILD_BUG_ON(sizeof(struct nvmap_r36_duplicate_handle) != 12);
+ 
+ 	if (cmd == NVMAP_IOC_R36_PARAMETERS)
+ 		return nvmap_ioctl_query_handle_parameters_r36(filp, uarg);
++	if (cmd == NVMAP_IOC_R36_DUP_HANDLE)
++		return nvmap_ioctl_dup_handle_r36(filp, uarg);
+ 
+ 	if (cmd == NVMAP_IOC_R36_ALLOC) {
+ 		struct nvmap_r36_alloc_handle op;
+@@ -577,7 +582,7 @@
+ 		return -EFAULT;
+ 
+ 	if (cmd == NVMAP_IOC_R36_ALLOC || cmd == NVMAP_IOC_R36_QUERY_HEAP_PARAMS ||
+-	    cmd == NVMAP_IOC_R36_PARAMETERS)
++	    cmd == NVMAP_IOC_R36_PARAMETERS || cmd == NVMAP_IOC_R36_DUP_HANDLE)
+ 		return nvmap_ioctl_r36(filp, cmd, uarg);
+ 
+ 	err = -ENOTTY;
+--- a/drivers/video/tegra/nvmap/nvmap_ioctl.c
++++ b/drivers/video/tegra/nvmap/nvmap_ioctl.c
+@@ -1081,6 +1081,52 @@
+ 	return 0;
+ }
+ 
++/*
++ * L4T R36.4.4 nvmap_ioctl_dup_handle() for read-write duplicates on the R32
++ * fd-handle model: exactly R32 NVMAP_IOC_FROM_FD (take another client
++ * reference on the handle, or wrap a foreign dma-buf, and return a new fd),
++ * with the result in R36's dup_handle field. The new fd owns one client
++ * reference, released by NVMAP_IOC_FREE as for FROM_FD. R32 has no
++ * read-only dma-buf export, so read-only duplicates (R36 NVMAP_HANDLE_RO)
++ * are refused rather than silently granted write access.
++ */
++int nvmap_ioctl_dup_handle_r36(struct file *filp, void __user *arg)
++{
++	struct nvmap_client *client = filp->private_data;
++	struct nvmap_r36_duplicate_handle op;
++	struct nvmap_handle_ref *ref;
++	struct nvmap_handle *handle = NULL;
++	struct dma_buf *dmabuf = NULL;
++	int fd;
++
++	if (copy_from_user(&op, arg, sizeof(op)))
++		return -EFAULT;
++	if (!client)
++		return -ENODEV;
++	if (op.access_flags == NVMAP_R36_HANDLE_RO) {
++		pr_warn_ratelimited("nvmap: R36 read-only DUP_HANDLE not supported on T210\n");
++		return -EPERM;
++	}
++
++	ref = nvmap_create_handle_from_fd(client, op.handle);
++	if (IS_ERR(ref)) {
++		/* if we get an error, the fd might be non-nvmap dmabuf fd */
++		dmabuf = dma_buf_get(op.handle);
++		if (IS_ERR(dmabuf))
++			return PTR_ERR(dmabuf);
++		fd = nvmap_dmabuf_duplicate_gen_fd(client, dmabuf);
++		if (fd < 0)
++			return fd;
++	} else {
++		handle = ref->handle;
++		dmabuf = handle->dmabuf;
++		fd = nvmap_get_dmabuf_fd(client, ref->handle);
++	}
++
++	op.dup_handle = fd;
++	return nvmap_install_fd(client, handle, fd, arg, &op, sizeof(op), 1, dmabuf);
++}
++
+ int nvmap_ioctl_query_handle_parameters(struct file *filp, void __user *arg)
+ {
+ 	struct nvmap_handle_parameters op;
+--- a/drivers/video/tegra/nvmap/nvmap_ioctl.h
++++ b/drivers/video/tegra/nvmap/nvmap_ioctl.h
+@@ -78,4 +78,12 @@
+ };
+ int nvmap_ioctl_query_handle_parameters_r36(struct file *filp, void __user *arg);
+ 
++/* L4T R36.4.4 struct nvmap_duplicate_handle (12 bytes, NVMAP_IOC_DUP_HANDLE). */
++struct nvmap_r36_duplicate_handle {
++	__u32 handle;
++	__u32 access_flags;
++	__u32 dup_handle;
++};
++int nvmap_ioctl_dup_handle_r36(struct file *filp, void __user *arg);
++
+ #endif	/*  __VIDEO_TEGRA_NVMAP_IOCTL_H */

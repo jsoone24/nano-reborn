@@ -1,0 +1,124 @@
+--- a/drivers/thermal/tegra/soctherm.c
++++ b/drivers/thermal/tegra/soctherm.c
+@@ -33,6 +33,7 @@
+ 
+ #include <dt-bindings/thermal/tegra114-soctherm.h>
+ #include <dt-bindings/thermal/tegra124-soctherm.h>
++#include <linux/l4t-providers.h>
+ 
+ #include "../thermal_core.h"
+ #include "soctherm.h"
+@@ -327,6 +328,52 @@
+ 	bool init;
+ };
+ 
++/*
++ * L4T tegra_soctherm_gpu_tsens_invalidate(): while the GPU rail is off (or
++ * at a low voltage) its sensor readings are meaningless, so the GPU sensor
++ * is marked in SENSOR_VALID (L4T soctherm.h, Tegra210) and the hardware
++ * thermal logic ignores it. The GPU driver calls this around railgating.
++ */
++#define SENSOR_VALID			0x1e0
++#define SENSOR_GPU_VALID_MASK		BIT(9)
++
++static DEFINE_SPINLOCK(gpu_tsens_lock);
++static void __iomem *gpu_tsens_regs;	/* published while the block is clocked */
++static bool gpu_tsens_low_voltage;
++
++static void gpu_tsens_apply_locked(void)
++{
++	u32 r;
++
++	if (!gpu_tsens_regs)
++		return;
++	r = readl(gpu_tsens_regs + SENSOR_VALID);
++	r = gpu_tsens_low_voltage ? (r | SENSOR_GPU_VALID_MASK) :
++				    (r & ~SENSOR_GPU_VALID_MASK);
++	writel(r, gpu_tsens_regs + SENSOR_VALID);
++}
++
++static void gpu_tsens_publish(void __iomem *regs)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&gpu_tsens_lock, flags);
++	gpu_tsens_regs = regs;
++	gpu_tsens_apply_locked();
++	spin_unlock_irqrestore(&gpu_tsens_lock, flags);
++}
++
++void tegra_soctherm_gpu_tsens_invalidate(bool low_voltage_range)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&gpu_tsens_lock, flags);
++	gpu_tsens_low_voltage = low_voltage_range;
++	gpu_tsens_apply_locked();
++	spin_unlock_irqrestore(&gpu_tsens_lock, flags);
++}
++EXPORT_SYMBOL_GPL(tegra_soctherm_gpu_tsens_invalidate);
++
+ struct tegra_soctherm {
+ 	struct reset_control *reset;
+ 	struct clk *clock_tsensor;
+@@ -1446,6 +1493,13 @@
+ 		seq_printf(s, "enabled(%d)\n", state);
+ 	}
+ 
++	if (ts->soc == &tegra210_soctherm) {
++		r = readl(ts->regs + SENSOR_VALID);
++		seq_printf(s, "SENSOR_VALID: 0x%08x (GPU sensor %s, requested %s)\n",
++			   r, (r & SENSOR_GPU_VALID_MASK) ? "marked low-voltage" : "valid",
++			   READ_ONCE(gpu_tsens_low_voltage) ? "low-voltage" : "valid");
++	}
++
+ 	return 0;
+ }
+ 
+@@ -2191,6 +2245,8 @@
+ 	soctherm_init_hw_throt_cdev(pdev);
+ 
+ 	soctherm_init(pdev);
++	if (soc == &tegra210_soctherm)
++		gpu_tsens_publish(tegra->regs);
+ 
+ 	for (i = 0; i < soc->num_ttgs; ++i) {
+ 		struct tegra_thermctl_zone *zone =
+@@ -2233,13 +2289,18 @@
+ {
+ 	struct tegra_soctherm *tegra = platform_get_drvdata(pdev);
+ 
++	if (tegra->soc == &tegra210_soctherm)
++		gpu_tsens_publish(NULL);
+ 	debugfs_remove_recursive(tegra->debugfs_dir);
+ }
+ 
+ static int __maybe_unused soctherm_suspend(struct device *dev)
+ {
+ 	struct platform_device *pdev = to_platform_device(dev);
++	struct tegra_soctherm *tegra = platform_get_drvdata(pdev);
+ 
++	if (tegra->soc == &tegra210_soctherm)
++		gpu_tsens_publish(NULL);
+ 	soctherm_clk_enable(pdev, false);
+ 
+ 	return 0;
+@@ -2260,6 +2321,8 @@
+ 	}
+ 
+ 	soctherm_init(pdev);
++	if (soc == &tegra210_soctherm)
++		gpu_tsens_publish(tegra->regs);	/* re-apply the GPU's request */
+ 
+ 	for (i = 0; i < soc->num_ttgs; ++i) {
+ 		struct thermal_zone_device *tz;
+--- a/include/linux/l4t-providers.h
++++ b/include/linux/l4t-providers.h
+@@ -32,4 +32,7 @@
+ void tegra_unregister_idle_unidle(int (*do_idle)(void *));
+ bool tegra_is_vpr_resize_supported(void);
+ 
++/* L4T soctherm: ignore the GPU sensor while its rail is off/low. */
++void tegra_soctherm_gpu_tsens_invalidate(bool low_voltage_range);
++
+ #endif

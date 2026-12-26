@@ -1,0 +1,316 @@
+libnvmpi: close the decoder in the documented order, with a time limit
+
+SPDX-License-Identifier: MIT
+Author: Nano Reborn contributors
+
+nvmpi_decoder_close() stopped the CAPTURE queue first, joined the capture
+thread and stopped OUTPUT last. It now stops OUTPUT, then CAPTURE, joins the
+thread, releases the buffers (VIDIOC_REQBUFS 0) and closes the device. A plane
+setup that meets the close no longer starts the CAPTURE queue again.
+
+The teardown runs in a helper thread and the caller waits 3 s for it. If a
+device call does not return, the caller gets a message on stderr and goes on;
+the helper keeps the context, so nothing in use is freed. With 4 such closes
+open, nvmpi_create_decoder() refuses to create another decoder.
+
+Public sources: V4L2 dev-decoder (Seek, Drain), VIDIOC_STREAMON/STREAMOFF,
+VIDIOC_REQBUFS; NvV4l2Element (abort, destructor) and 00_video_decode of the
+Jetson Multimedia API; dlopen(3). Applies after nvmpi-dec-v16-gdr.patch.
+
+--- a/src/nvmpi_dec_close.cpp
++++ b/src/nvmpi_dec_close.cpp
+@@ -4,13 +4,14 @@
+  * Moved out of nvmpi_dec_api.cpp (issue #105) to keep that file under the
+  * size limit. Owns:
+  *   - nvmpi_decoder_flush() — reset the pipeline for seek/restart.
+- *   - nvmpi_decoder_close() — full teardown.
++ *   - nvmpi_decoder_close() — full teardown, with a time limit.
+  */
+ #include "nvmpi_dec_internal.h"
+ #include "nvmpi_timing.h"
++#include <dlfcn.h>
++#include <pthread.h>
++#include <system_error>
+ 
+-//Public API: shut the decoder down and free everything.
+-//
+ //Reset the decoder pipeline without destroying it (seek / stream restart).
+ //
+ //Sequence:
+@@ -96,45 +97,97 @@
+ 	return 0;
+ }
+ 
+-//Teardown order (each step depends on the previous):
+-//  1. Signal EOS and STREAMOFF capture plane — unblocks the capture thread.
+-//  2. Join the capture thread — guarantees no transforms are in flight.
++/* Nano Reborn nvmpi-close-order: the close follows the documented order for
++ * a V4L2 stateful decoder and the caller waits for it with a limit.
++ *
++ * Every device call of the teardown (and the join of the capture thread, which
++ * may itself be inside a device call) runs in one helper thread that owns the
++ * context. The caller waits NVMPI_CLOSE_LIMIT_MS for it. When the limit passes
++ * the helper keeps the context: nothing that the device, the capture thread or
++ * the helper may still use is freed by anybody else. If the device returns
++ * later, the helper finishes the teardown and everything is released; if it
++ * never returns, that decoder's resources stay in use until the process ends.
++ * A new decoder has its own context and its own open of the device. */
++#ifndef NVMPI_CLOSE_LIMIT_MS
++#define NVMPI_CLOSE_LIMIT_MS 3000
++#endif
++
++//Shared by the closing caller and the helper; the last of the two frees it.
++struct dec_close_state
++{
++	std::mutex mu;                     //guards done and abandoned
++	std::condition_variable cv;        //signalled when done is set
++	bool done{false};                  //teardown complete, context freed
++	bool abandoned{false};             //the caller stopped waiting
++	std::atomic<const char*> step{"start"};  //string literal, for the message
++};
++
++//Closes that passed the limit and have not ended yet. Trivially destructible,
++//so a helper may still use it while the process exits.
++static std::atomic<int> dec_closes_pending{0};
++
++int nvmpi_dec_closes_pending()
++{
++	return dec_closes_pending.load();
++}
++
++//Keep this library mapped from the first close on: a helper that outlives its
++//close must not lose its code to a dlclose(). dlopen(3): RTLD_NOLOAD with
++//RTLD_NODELETE sets the flag on a library that is already loaded. Done before
++//the first helper starts, so it never waits for a loader lock held by one.
++static bool dec_pin_library()
++{
++	Dl_info info;
++	return dladdr((void*)&nvmpi_dec_closes_pending, &info) && info.dli_fname &&
++	       dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
++}
++
++//Teardown order (each step depends on the previous). The caller has already
++//set eos and shut the frame pool down, and feeds no more packets.
++//  1. STREAMOFF on OUTPUT, then on CAPTURE (the order of NvV4l2Element::abort()
++//     in NVIDIA's Multimedia API). VIDIOC_STREAMOFF aborts or finishes any DMA
++//     in progress and takes all buffers off both queues; it also ends a drain
++//     that is under way (V4L2 dev-decoder, "Drain"). OUTPUT goes first so that
++//     no new picture is started for a CAPTURE queue that is being stopped.
++//  2. Join the capture thread — no transform or device call of it is left.
+ //  3. Destroy the VIC transform session (legacy path only).
+-//  4. Stop the output (input-side) plane and release its V4L2 buffers.
+-//  5. Release CAPTURE-plane DMA buffers (decoder output side).
+-//  6. Retire the frame-pool generation (VIC destination buffers): safe
++//  4. Release the buffers of both planes with VIDIOC_REQBUFS count 0, then
++//     destroy the CAPTURE DMA buffers. Before the first resolution event the
++//     CAPTURE plane has none and only OUTPUT is released.
++//  5. Retire the frame-pool generation (VIC destination buffers): safe
+ //     because all planes are stopped and no transforms can be pending.
+ //     Borrowed buffers (get_frame_fd) outlive close until released.
+-//  7. Free the pool container, decoder device, and context.
+-//
+-//The handle is invalid after this call.
+-int nvmpi_decoder_close(nvmpictx* h)
++//  6. Close the device (~NvV4l2Element calls v4l2_close) and free the context.
++static void dec_teardown(nvmpi_dec_ctx* ctx, dec_close_state& st)
+ {
+-	nvmpi_dec_ctx* ctx = static_cast<nvmpi_dec_ctx*>(h);
+-	if (!ctx)
+-		return -1;
+-
+ 	NvmpiTimer tm("dec_close");        /* NVMPI_TIMING=1 only; no-op otherwise */
+-	ctx->eos.store(true);
+-	/* Unblock any get_frame() caller blocked in dqFilledBuf(timeout)
+-	 * before STREAMOFF — otherwise the consumer hangs until its timeout
+-	 * expires while we wait for the capture thread to join. */
+-	ctx->framePool->shutdown();
+-	ctx->dec->capture_plane.setStreamStatus(false);
+-	if (ctx->dec_capture_loop.joinable())
++
+ 	{
+-		ctx->dec_capture_loop.join();
++		/* A plane setup in progress in the capture thread ends first; after
++		 * it, with eos set, that thread queues no buffer and starts no plane
++		 * any more. See the declaration of the lock. */
++		st.step.store("the capture thread's last buffer queueing");
++		std::lock_guard<std::mutex> g(ctx->capture_requeue_mu);
++		st.step.store("STREAMOFF of the OUTPUT queue");
++		ctx->dec->output_plane.setStreamStatus(false);
++		st.step.store("STREAMOFF of the CAPTURE queue");
++		ctx->dec->capture_plane.setStreamStatus(false);
+ 	}
+-	tm.phase("eos_to_join");           /* capture-thread exit latency (#105) */
++	tm.phase("streamoff");
++
++	st.step.store("end of the capture thread");
++	if (ctx->dec_capture_loop.joinable())
++		ctx->dec_capture_loop.join();
++	tm.phase("join");                  /* capture-thread exit latency (#105) */
+ 
+ #ifndef WITH_NVUTILS
+ 	if (ctx->numberCaptureBuffers > 0)
+ 		NvBufferSessionDestroy(ctx->session);
+ #endif
+ 
+-	ctx->dec->output_plane.setStreamStatus(false);
++	st.step.store("release of the OUTPUT buffers");
+ 	ctx->dec->output_plane.deinitPlane();
+-
++	st.step.store("release of the CAPTURE buffers");
+ 	ctx->deinitDecoderCapturePlane();
+ 
+ 	/* Retire the pool generation after the join (no capture thread holds a
+@@ -145,16 +198,88 @@
+ 	 * deleted, so a concurrent release can never requeue into a dead pool. */
+ 	/* A held (pending) frame is not in either queue, so retire would not see
+ 	 * it: give it back first (pool still alive, queues drained below). */
++	st.step.store("release of the frame pool");
+ 	dec_drop_pending(ctx);
+ 	ctx->retireFramePool();
+ 	delete ctx->framePool;   //allocated in nvmpi_create_decoder; both queues drained by retire
+ 	ctx->framePool = nullptr;
++	tm.phase("buffers");
+ 
++	st.step.store("close of the device");
+ 	delete ctx->dec;
+ 	ctx->dec = nullptr;
++	tm.phase("device_close");
+ 
+ 	delete ctx;
+ 
+ 	tm.total();                        /* ctx is gone; tm lives on the stack */
++}
++
++//Body of the helper thread. Owns ctx; st keeps the shared state alive.
++static void dec_close_worker(nvmpi_dec_ctx* ctx, std::shared_ptr<dec_close_state> st)
++{
++	dec_teardown(ctx, *st);
++
++	std::lock_guard<std::mutex> l(st->mu);
++	st->done = true;
++	if (st->abandoned)
++	{
++		dec_closes_pending--;
++		NVMPI_LOG(NVMPI_LOG_WARN, "decoder close: a close that had passed its limit has "
++		          "ended; its resources are released");
++	}
++	st->cv.notify_one();
++}
++
++//Public API: shut the decoder down and free everything; see dec_teardown for
++//the order. Returns within about NVMPI_CLOSE_LIMIT_MS even when the device
++//does not: the rest of the close then goes on in the background, with a
++//message on stderr. The handle is invalid after this call in every case.
++int nvmpi_decoder_close(nvmpictx* h)
++{
++	nvmpi_dec_ctx* ctx = static_cast<nvmpi_dec_ctx*>(h);
++	if (!ctx)
++		return -1;
++
++	static const bool pinned = dec_pin_library();
++
++	ctx->eos.store(true);
++	/* Unblock a get_frame() caller blocked in dqFilledBuf(timeout) and a
++	 * capture thread that waits for an empty buffer, before the join. */
++	ctx->framePool->shutdown();
++
++	std::shared_ptr<dec_close_state> st = std::make_shared<dec_close_state>();
++	std::thread worker;
++	try
++	{
++		worker = std::thread(dec_close_worker, ctx, st);
++	}
++	catch (const std::system_error &e)
++	{
++		NVMPI_LOG(NVMPI_LOG_WARN, "decoder close: no helper thread (%s); closing without a "
++		          "time limit", e.what());
++		dec_teardown(ctx, *st);
++		return 0;
++	}
++	/* ctx belongs to the helper from here on. */
++	pthread_setname_np(worker.native_handle(), "dec_close");
++
++	std::unique_lock<std::mutex> l(st->mu);
++	if (st->cv.wait_for(l, std::chrono::milliseconds(NVMPI_CLOSE_LIMIT_MS),
++	                    [&st] { return st->done; }))
++	{
++		l.unlock();
++		worker.join();             /* it has nothing left to do but return */
++		return 0;
++	}
++
++	st->abandoned = true;
++	dec_closes_pending++;
++	NVMPI_LOG(NVMPI_LOG_ERROR, "decoder close: no end after %d ms (waiting for: %s). The program "
++	          "goes on; the close continues in the background and this decoder's resources stay "
++	          "in use until it ends (%d such close(s) now)%s", NVMPI_CLOSE_LIMIT_MS,
++	          st->step.load(), dec_closes_pending.load(),
++	          pinned ? "" : ". Do not unload libnvmpi before that");
++	worker.detach();
+ 	return 0;
+ }
+--- a/src/nvmpi_dec_init.cpp
++++ b/src/nvmpi_dec_init.cpp
+@@ -110,7 +110,9 @@
+ nvmpictx* nvmpi_create_decoder(nvDecParam* param)
+ {
+ 	int ret;
+-	log_level = LOG_LEVEL_INFO;
++	/* Written once only: a close that outlived its limit may be reading it. */
++	if (log_level != LOG_LEVEL_INFO)
++		log_level = LOG_LEVEL_INFO;
+ 
+ 	//map the API codec enum to the V4L2 compressed pixel format fourcc;
+ 	//unsupported values fail here, before any device is opened
+@@ -118,6 +120,13 @@
+ 	if (!decoder_pixfmt)
+ 		return NULL;
+ 
++	if (nvmpi_dec_closes_pending() >= NVMPI_CLOSE_MAX_PENDING)
++	{
++		NVMPI_LOG(NVMPI_LOG_ERROR, "Could not create decoder: %d earlier decoders are still "
++		          "closing; restart the program to use the decoder again", nvmpi_dec_closes_pending());
++		return NULL;
++	}
++
+ #ifndef WITH_NVUTILS
+ 	//P010 (10-bit) output uses the NvBufSurface NV12_10LE color formats, which
+ 	//exist only in the NvUtils API (JetPack 5+). The legacy nvbuf_utils build
+--- a/src/nvmpi_dec_internal.h
++++ b/src/nvmpi_dec_internal.h
+@@ -178,7 +178,9 @@
+ 	 * against flush's "eos + STREAMOFF" step (#162): a re-queue that slipped
+ 	 * in after the STREAMOFF would leave that buffer queued, and flush's own
+ 	 * re-queue of the whole plane would then fail with EINVAL (a sticky
+-	 * plane error). Held for one ioctl only; never while waiting. */
++	 * plane error). Close takes it for its two STREAMOFFs for the same reason.
++	 * Held for one QBUF, those STREAMOFFs, or the STREAMON plus first QBUFs of a
++	 * plane setup (initDecoderCapturePlane); never while waiting. */
+ 	std::mutex capture_requeue_mu;
+ 
+ 	int frame_pool_size{12};            //number of nvmpi_frame_buffer's to allocate
+@@ -252,3 +254,8 @@
+ dec_slot* dec_next_slot(nvmpi_dec_ctx* ctx, bool wait);
+ //Give the held frame back (flush, close). Safe when none is held.
+ void dec_drop_pending(nvmpi_dec_ctx* ctx);
++//Closes that passed their time limit and still run in the background; at
++//NVMPI_CLOSE_MAX_PENDING of them no further decoder is created, so that a
++//device that never ends a close cannot use up memory seek by seek.
++#define NVMPI_CLOSE_MAX_PENDING 4
++int nvmpi_dec_closes_pending();
+--- a/src/nvmpi_dec_planes.cpp
++++ b/src/nvmpi_dec_planes.cpp
+@@ -225,6 +225,13 @@
+ 	dec->capture_plane.reqbufs(V4L2_MEMORY_DMABUF, numberCaptureBuffers);
+ 	TEST_ERROR(ret < 0, "Error in decoder capture plane streamon", ret);
+ 
++	/* A close or flush that has begun stops this plane: do not start it again
++	 * behind its STREAMOFF. The buffers above are released by the close; a
++	 * flush starts the plane and queues them itself. */
++	std::lock_guard<std::mutex> g(capture_requeue_mu);
++	if (eos.load())
++		return;
++
+     /* Decoder capture plane STREAMON. Refer ioctl VIDIOC_STREAMON */
+ 	dec->capture_plane.setStreamStatus(true);
+ 	TEST_ERROR(ret < 0, "Error in decoder capture plane streamon", ret);

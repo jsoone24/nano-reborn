@@ -1,0 +1,137 @@
+media: tegra-video: argus: enable the CIL for MIPI calibration
+
+The calibration result is latched and applied to the pads when the link is in
+LP-11 (upstream tegra-video csi.c). L4T R32 csi2_mipi_cal() (csi2_fops.c)
+turns the sensor on, writes PHY_CIL_COMMAND (CSI_A enable + CSI_B NOP for port
+A, B for port B, both for four lanes) and only then runs
+tegra_mipi_calibration(). Upstream tegra_csi_enable_stream() runs the CSI
+stream-on (which enables the CIL) between starting calibration and the sensor
+stream-on. The Argus bypass stream-on (BSP 0087) never runs the CSI stream-on,
+so the CIL stays disabled and the calibration cannot complete.
+
+Add an optional tegra_csi_ops.csi_bypass_cil, implemented for Tegra210
+only, that writes PHY_CIL_COMMAND for the channel's ports as R32 does and
+nothing else (in bypass, user space programs the CSI through the VI
+channel). Argus enables it after tegra_mipi_start_calibration() and before
+the sensor stream-on (upstream order), and disables it after the sensor
+stream-off and on the error path. The raw /dev/video0 and TPG paths and
+other SoCs are unchanged.
+
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -136,6 +136,7 @@ struct tegra_argus_chan {
+ 
+ 	bool streaming;
+ 	bool mipi_on;
++	bool cil_on;
+ };
+ 
+ /* --------------------------------------------------------------------- */
+@@ -919,6 +920,16 @@ static int tegra_argus_set_sensor_mode(struct tegra_argus_chan *ac)
+ 	return 0;
+ }
+ 
++static void tegra_argus_cil(struct tegra_argus_chan *ac, bool enable)
++{
++	struct tegra_csi_channel *csi_chan = ac->csi_chan;
++
++	if (enable == ac->cil_on || !csi_chan || !csi_chan->csi->ops->csi_bypass_cil)
++		return;
++	csi_chan->csi->ops->csi_bypass_cil(csi_chan, enable);
++	ac->cil_on = enable;
++}
++
+ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ {
+ 	struct tegra_argus_chan *ac = chan->argus;
+@@ -957,6 +968,13 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 		ret = tegra_mipi_start_calibration(mipi);
+ 		if (ret < 0)
+ 			goto mipi_off;
++		/*
++		 * The pads latch the calibration only from an enabled CIL
++		 * when the lanes reach LP-11 (R32 csi2_mipi_cal(), upstream
++		 * tegra_csi_enable_stream()); bypass never runs the CSI
++		 * stream-on that would enable it.
++		 */
++		tegra_argus_cil(ac, true);
+ 	}
+ 
+ 	ret = v4l2_subdev_call(ac->sensor, video, s_stream, true);
+@@ -976,6 +994,7 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 	return 0;
+ 
+ mipi_off:
++	tegra_argus_cil(ac, false);
+ 	if (ac->mipi_on)
+ 		tegra_mipi_disable(mipi);
+ 	ac->mipi_on = false;
+@@ -999,6 +1018,7 @@ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan)
+ 	ret = v4l2_subdev_call(ac->sensor, video, s_stream, false);
+ 	if (ret < 0 && ret != -ENOIOCTLCMD)
+ 		dev_err(vi->dev, "argus: sensor stream off: %d\n", ret);
++	tegra_argus_cil(ac, false);
+ 	if (ac->mipi_on)
+ 		tegra_mipi_disable(ac->csi_chan->mipi);
+ 	ac->mipi_on = false;
+--- a/drivers/staging/media/tegra-video/csi.h
++++ b/drivers/staging/media/tegra-video/csi.h
+@@ -104,11 +104,16 @@ struct tpg_framerate {
+  * @csi_err_recover: csi hardware block recovery in case of any capture errors
+  *		due to missing source stream or due to improper csi input from
+  *		the external source.
++ * @csi_bypass_cil: optional; enables or disables only the CIL (D-PHY) of
++ *		the channel's ports, for a capture the user space camera
++ *		stack programs itself (Argus bypass), so that MIPI pad
++ *		calibration can complete at sensor stream-on.
+  */
+ struct tegra_csi_ops {
+ 	int (*csi_start_streaming)(struct tegra_csi_channel *csi_chan);
+ 	void (*csi_stop_streaming)(struct tegra_csi_channel *csi_chan);
+ 	void (*csi_err_recover)(struct tegra_csi_channel *csi_chan);
++	void (*csi_bypass_cil)(struct tegra_csi_channel *csi_chan, bool enable);
+ };
+ 
+ /**
+--- a/drivers/staging/media/tegra-video/tegra210.c
++++ b/drivers/staging/media/tegra-video/tegra210.c
+@@ -1257,10 +1257,39 @@ static const char * const tegra210_csi_cil_clks[] = {
+ };
+ 
+ /* Tegra210 CSI operations */
++/*
++ * Argus bypass: L4T R32 csi2_mipi_cal() (csi2_fops.c) enables the CIL of
++ * each port with PHY_CIL_COMMAND (A or B by port parity, both for four
++ * lanes) before tegra_mipi_calibration(); with the CIL disabled the
++ * calibration timed out here. Nothing else is programmed, as in the
++ * R32 bypass path, which leaves the CSI to user space.
++ */
++static void tegra210_csi_bypass_cil(struct tegra_csi_channel *csi_chan, bool enable)
++{
++	struct tegra_csi *csi = csi_chan->csi;
++	u32 a = enable ? CSI_A_PHY_CIL_ENABLE : CSI_A_PHY_CIL_DISABLE;
++	u32 b = enable ? CSI_B_PHY_CIL_ENABLE : CSI_B_PHY_CIL_DISABLE;
++	unsigned int i;
++	u8 portno;
++
++	for (i = 0; i < csi_chan->numgangports; i++) {
++		portno = csi_chan->csi_port_nums[i];
++		if (csi_chan->numlanes == 4)
++			csi_write(csi, portno, TEGRA_CSI_PHY_CIL_COMMAND, a | b);
++		else if ((portno & 1) == PORT_A)
++			csi_write(csi, portno, TEGRA_CSI_PHY_CIL_COMMAND,
++				  a | CSI_B_PHY_CIL_NOP);
++		else
++			csi_write(csi, portno, TEGRA_CSI_PHY_CIL_COMMAND,
++				  b | CSI_A_PHY_CIL_NOP);
++	}
++}
++
+ static const struct tegra_csi_ops tegra210_csi_ops = {
+ 	.csi_start_streaming = tegra210_csi_start_streaming,
+ 	.csi_stop_streaming = tegra210_csi_stop_streaming,
+ 	.csi_err_recover = tegra210_csi_error_recover,
++	.csi_bypass_cil = tegra210_csi_bypass_cil,
+ };
+ 
+ /* Tegra210 CSI SoC data */

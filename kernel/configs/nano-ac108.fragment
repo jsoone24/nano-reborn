@@ -1,0 +1,2 @@
+# X-Powers AC108 codec of the ReSpeaker 4-microphone boards, as a module (BSP 0200, Jetson-IO add-on overlays).
+CONFIG_SND_SOC_AC108=m

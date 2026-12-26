@@ -1,0 +1,158 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# jnr-argus-run: start one program of the R32.7.6 Argus camera island (programs that use the
+# R32.7.6 driver in processes of their own) in a clean R32-only environment.
+#
+#   jnr-argus-run nvargus-daemon | nvargus_nvraw              island daemon / raw tool (root; the systemd unit)
+#   jnr-argus-run gst-launch-1.0 | gst-inspect-1.0 ARGS...    Noble GStreamer tools with only the island plugin set
+#   jnr-argus-run nvgstcapture-1.0 ARGS...                     R32 camera app (built from the R32.7.6 source)
+#   jnr-argus-run argus_camera ARGS...                         R32 Argus camera app (built from the R32.7.6 MMAPI)
+#   jnr-argus-run --env [PROGRAM]                              print the island environment (of PROGRAM) and exit
+#
+# Isolation (as jnr-hwenc / jnr-jpeg): env -i; the private loader with --inhibit-cache; library path = island lib, then
+# the R32 graphics bundle, then the Noble system directories; R32 EGL vendor file; an empty EGL external-platform
+# directory; LD_AUDIT jnr-argus-guard.so, which refuses any NVIDIA object outside the island and that bundle (R36 never maps).
+# GStreamer sees only the island plugin directories: the R32 plugins and an allow-list of Noble plugins; the
+# registry is private and scanned in-process. Clients talk to nvargus-daemon over /tmp/argus_socket, and
+# the R32 EGL library is found at its stock path /usr/lib/aarch64-linux-gnu/tegra-egl/libEGL_nvidia.so.0.
+#
+# argus_camera is a GTK3/X11 client and calls eglGetDisplay(Display *). Observed under
+# Xwayland with the R32 driver: its GLContext stops with "Could not query EGL configs (error 0x3008)"
+# (EGL_BAD_DISPLAY). For argus_camera only, with DISPLAY set and the kit's jnr-egl-x11 Xlib platform
+# installed ($EGLX), the runner offers exactly that one external platform (our code: DRI3/Present, no NVIDIA
+# object) and EGL_PLATFORM=x11. JNR_ARGUS_EGL_X11=0 restores the empty platform set.
+#
+# nvgstcapture-1.0's CSI preview is the R32 nveglglessink (x11 winsys: XOpenDisplay, then
+# eglGetDisplay(Display *) on its own X window), the same call, so the offer covers nvgstcapture-1.0 too.
+# argus_camera calls gtk_init(NULL, NULL): GLib names the program from /proc/self/cmdline, which starts with the loader
+# path (--argv0 only changes argv), so its window was titled "ld-linux-aarch64.so.1"; the loader preloads the island's
+# jnr-argus-prgname.so for argus_camera, which sets the GLib program name to the --argv0 name.
+#
+# nvgstcapture-1.0 handles only SIGINT; SIGHUP (terminal window closed) and SIGTERM ended it by
+# the default action, without destroying its libargus objects (nvargus-daemon: "CameraProvider was not destroyed").
+# For nvgstcapture-1.0 the loader preloads the island's jnr-argus-sigint.so, which turns the first SIGHUP/SIGTERM into
+# the application's own SIGINT quit (clean camera release). JNR_ARGUS_SIGINT=0 restores the plain start.
+#
+# nvargus-daemon's stdout is the journal socket; for nvargus-daemon the loader preloads the
+# island's jnr-argus-linebuf.so (line-buffered stdout, unbuffered stderr).
+# JNR_ARGUS_LINEBUF=0 restores the plain start.
+#
+# For nvargus-daemon only the loader preloads, in this order and each only when it is readable and its
+# switch is not 0, jnr-argus-linebuf.so (JNR_ARGUS_LINEBUF) and jnr-argus-crash.so (JNR_ARGUS_CRASH: fast|core|off, one
+# line with the signal, then a fast restart). JNR_ARGUS_CRASH passes through env -i to nvargus-daemon only.
+#
+# For nvargus-daemon the loader also preloads jnr-argus-eglser.so: the EGL calls that set up or take down a display, a
+# context or a stream run one at a time in the service. JNR_ARGUS_EGLSER=0 turns it off.
+#
+# Camera programs start one after the other: nvarguscamerasrc holds the lock file $STARTLOCK from its connection to the
+# service until its first frame. argus_camera does not use that plugin, so the runner takes the same lock for it (it waits
+# at most 15 s) and holds it for 5 s. JNR_ARGUS_START_LOCK=0 turns this off for argus_camera.
+#
+# The package jnr-nvgstcapture-clean-close installs this same file (examples/argwd/build-debs.sh takes it from here) and
+# the shims it preloads; without that package the shims are missing and the programs start plainly.
+#
+# nvgstcapture-1.0 is built from the published R32.7.6 source with its event thread joined before the teardown.
+set -u
+I=/opt/nano-reborn/sdk-kit/argus-r32
+G3=/opt/nvidia-gfx-r32/current
+LOADER=/lib/ld-linux-aarch64.so.1
+EGLX=/opt/nano-reborn/sdk-kit/egl-x11
+STARTLOCK=/run/lock/jnr-argus-start.lock
+die() { echo "jnr-argus-run: $*" >&2; exit "${2:-69}"; }
+[ $# -ge 1 ] || die "usage: jnr-argus-run PROGRAM [ARGS...] (see the header)" 64
+case $1 in
+nvargus-daemon | nvargus_nvraw) P=$I/sbin/$1 ;;
+nvgstcapture-1.0 | argus_camera) P=$I/bin/$1 ;;
+gst-launch-1.0 | gst-inspect-1.0) P=/usr/bin/$1 ;;
+--env) P= ;;
+*) die "not an island program: $1" 64 ;;
+esac
+NAME=$1
+shift
+TARGET=$NAME
+if [ "$NAME" = --env ] && [ $# -ge 1 ]; then TARGET=$1; fi
+PLATFILE=$I/empty/none.json
+EGLPLAT=
+case $TARGET in argus_camera | nvgstcapture-1.0) X11APP=1 ;; *) X11APP=0 ;; esac
+if [ "$X11APP" = 1 ] && [ -n "${DISPLAY:-}" ] && [ "${JNR_ARGUS_EGL_X11:-1}" != 0 ] &&
+	[ -r "$EGLX/json/15_jnr_xlib.json" ] && [ -r "$EGLX/lib/libjnr-egl-xlib.so.1" ]; then
+	PLATFILE=$EGLX/json/15_jnr_xlib.json
+	EGLPLAT=x11
+fi
+[ -d "$G3/lib" ] || die "the R32 graphics bundle ($G3) is not installed"
+[ -r "$I/lib/jnr-argus-guard.so" ] || die "island guard missing: $I/lib/jnr-argus-guard.so"
+if [ "$(id -u)" = 0 ]; then
+	RUNDIR=/run/jnr-argus
+else
+	RUNDIR=${XDG_RUNTIME_DIR:-/tmp}/jnr-argus-$(id -u)
+fi
+mkdir -p "$RUNDIR" 2> /dev/null
+if [ ! -d "$RUNDIR" ] || [ ! -O "$RUNDIR" ] || [ -L "$RUNDIR" ]; then die "private run directory $RUNDIR is not owned by $(id -u)"; fi
+chmod 700 "$RUNDIR"
+if [ -z "$P" ]; then
+	set -- /usr/bin/env
+else
+	PRE=$I/lib/jnr-argus-prgname.so
+	SIGPRE=$I/lib/jnr-argus-sigint.so
+	LBPRE=$I/lib/jnr-argus-linebuf.so
+	CRPRE=$I/lib/jnr-argus-crash.so
+	EGPRE=$I/lib/jnr-argus-eglser.so
+	DPRE=
+	CPRE=
+	if [ "$NAME" = nvgstcapture-1.0 ]; then
+		if [ -r "$SIGPRE" ] && [ "${JNR_ARGUS_SIGINT:-1}" != 0 ]; then CPRE=$SIGPRE; fi
+	fi
+	if [ "$NAME" = nvargus-daemon ]; then
+		if [ -r "$LBPRE" ] && [ "${JNR_ARGUS_LINEBUF:-1}" != 0 ]; then DPRE=$LBPRE; fi
+		if [ -r "$CRPRE" ] && [ "${JNR_ARGUS_CRASH:-fast}" != 0 ]; then DPRE=${DPRE:+$DPRE:}$CRPRE; fi
+		if [ -r "$EGPRE" ] && [ "${JNR_ARGUS_EGLSER:-1}" != 0 ]; then DPRE=${DPRE:+$DPRE:}$EGPRE; fi
+	else
+		unset JNR_ARGUS_CRASH
+	fi
+	if [ "$NAME" = argus_camera ] && [ "${JNR_ARGUS_START_LOCK:-1}" != 0 ]; then
+		[ -e "$STARTLOCK" ] || (umask 022; set -C; : > "$STARTLOCK") 2> /dev/null
+		if [ -f "$STARTLOCK" ] && [ -r "$STARTLOCK" ]; then
+			exec 9< "$STARTLOCK"
+			# sleep keeps the lock: it has the open file 9, the camera program does not
+			if flock -w 15 9; then sleep 5 < /dev/null > /dev/null 2>&1 & fi
+			exec 9<&-
+		fi
+	fi
+	if [ "$NAME" = argus_camera ] && [ -r "$PRE" ]; then
+		set -- "$LOADER" --inhibit-cache --preload "$PRE" --argv0 "$NAME" "$P" "$@"
+	elif [ -n "$CPRE" ]; then
+		set -- "$LOADER" --inhibit-cache --preload "$CPRE" --argv0 "$NAME" "$P" "$@"
+	elif [ -n "$DPRE" ]; then
+		set -- "$LOADER" --inhibit-cache --preload "$DPRE" --argv0 "$NAME" "$P" "$@"
+	else
+		set -- "$LOADER" --inhibit-cache --argv0 "$NAME" "$P" "$@"
+	fi
+fi
+exec env -i \
+	PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+	LANG="${LANG:-C.UTF-8}" \
+	HOME="${HOME:-/}" \
+	${USER:+"USER=$USER"} \
+	${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} \
+	${DISPLAY:+"DISPLAY=$DISPLAY"} \
+	${XAUTHORITY:+"XAUTHORITY=$XAUTHORITY"} \
+	${GST_DEBUG:+"GST_DEBUG=$GST_DEBUG"} \
+	${JNR_ARGUS_SIGINT_DEBUG:+"JNR_ARGUS_SIGINT_DEBUG=$JNR_ARGUS_SIGINT_DEBUG"} \
+	${JNR_ARGUS_CRASH:+"JNR_ARGUS_CRASH=$JNR_ARGUS_CRASH"} \
+	${EGLPLAT:+"EGL_PLATFORM=$EGLPLAT"} \
+	${EGLPLAT:+${JNR_EGL_X11_DEBUG:+"JNR_EGL_X11_DEBUG=$JNR_EGL_X11_DEBUG"}} \
+	${EGLPLAT:+${JNR_EGL_X11_STATS:+"JNR_EGL_X11_STATS=$JNR_EGL_X11_STATS"}} \
+	${EGLPLAT:+${JNR_EGL_X11_MODIFIERS:+"JNR_EGL_X11_MODIFIERS=$JNR_EGL_X11_MODIFIERS"}} \
+	LD_LIBRARY_PATH="$I/lib:$G3/lib" \
+	LD_AUDIT="$I/lib/jnr-argus-guard.so" \
+	__EGL_VENDOR_LIBRARY_FILENAMES="$G3/share/glvnd/egl_vendor.d/10_nvidia.json" \
+	__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS="$I/empty" \
+	__EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES="$PLATFILE" \
+	GST_PLUGIN_SYSTEM_PATH_1_0="$I/gst:$I/gst-noble" \
+	GST_PLUGIN_PATH_1_0= \
+	GST_REGISTRY_1_0="$RUNDIR/gst-registry.bin" \
+	GST_REGISTRY_FORK=no \
+	GDK_BACKEND=x11 \
+	JNR_GFX_GENERATION=r32.7.6 \
+	JNR_ARGUS_ISLAND=1 \
+	"$@"

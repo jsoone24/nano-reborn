@@ -1,0 +1,278 @@
+gpu: host1x: mipi: L4T R32 MIPI calibration node for the R32 camera stack
+
+The L4T R32 kernel has a character device through which user space enables
+the MIPI bias pads and calibrates the CSI pads
+(drivers/media/platform/tegra/mipical/mipi_cal.c). The R32 kernel names
+it "tegra_mipi_cal"; the udev rules of L4T (99-tegra-devices.rules) cover
+that name and "mipi-cal", so register both names (Tegra210 only) with the
+same operations:
+
+- BIAS_PAD_CTRL (_IOWR('M', 1, u32)): per-file reference on the upstream usage
+  count (power up/down as tegra_mipi_enable/disable); a file closed with the
+  pads on drops its reference, as R32 forces a disable.
+- CAL (_IOWR('M', 2, int)): R32 lane mask (CSIA..F bits 20..25, DSIA..D bits
+  28..31) mapped to the upstream pads and calibrated with the upstream start
+  sequence; completion waits as R32 for every requested lane's done bit and
+  the engine idle, 500 ms. A client without the pads on holds a reference for
+  the duration.
+- CAL_STATUS, BIAS_PAD_CFG0, BIAS_PAD_CFG2: register reads.
+- other requests: -EINVAL.
+
+The upstream in-kernel calibration API and its users (CSI, DSI) are
+unchanged.
+
+--- a/drivers/gpu/host1x/tegra114-mipi.c
++++ b/drivers/gpu/host1x/tegra114-mipi.c
+@@ -24,10 +24,12 @@
+ #include <linux/host1x.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
++#include <linux/miscdevice.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/tegra-mipi-cal.h>
++#include <linux/uaccess.h>
+ 
+ #include "dev.h"
+ 
+@@ -125,6 +127,10 @@
+ 	struct clk *clk;
+ 
+ 	unsigned long usage_count;
++
++	/* L4T R32 calibration nodes for nvargus-daemon (BSP 0088) */
++	struct miscdevice misc[2];
++	unsigned int num_misc;
+ };
+ 
+ static inline u32 tegra_mipi_readl(struct tegra_mipi *mipi,
+@@ -322,6 +328,220 @@
+ 	return 0;
+ }
+ 
++/*
++ * L4T R32 MIPI calibration character device (drivers/media/platform/tegra/
++ * mipical/mipi_cal.c). User space enables the bias pads and
++ * calibrates the CSI pads of a sensor channel through it. The R32
++ * kernel names the node "tegra_mipi_cal"; 99-tegra-devices.rules of L4T
++ * covers that name and "mipi-cal", so both
++ * names are registered with the same operations.
++ */
++#define TEGRA_MIPI_IOCTL_MAGIC		'M'
++#define TEGRA_MIPI_IOCTL_BIAS_PAD_CTRL	_IOWR(TEGRA_MIPI_IOCTL_MAGIC, 1, __u32)
++#define TEGRA_MIPI_IOCTL_CAL		_IOWR(TEGRA_MIPI_IOCTL_MAGIC, 2, int)
++#define TEGRA_MIPI_IOCTL_CAL_STATUS	_IOWR(TEGRA_MIPI_IOCTL_MAGIC, 3, __u32)
++#define TEGRA_MIPI_IOCTL_BIAS_PAD_CFG0	_IOWR(TEGRA_MIPI_IOCTL_MAGIC, 4, __u32)
++#define TEGRA_MIPI_IOCTL_BIAS_PAD_CFG2	_IOWR(TEGRA_MIPI_IOCTL_MAGIC, 5, __u32)
++
++/* R32 lane bits: CSIA..CSIF = 20..25, DSIA..DSID = 28..31. */
++#define R32_MIPI_CSI_SHIFT		20
++#define R32_MIPI_CSI_MASK		GENMASK(25, 20)
++#define R32_MIPI_DSI_SHIFT		28
++#define R32_MIPI_DSI_MASK		GENMASK(31, 28)
++#define R32_MIPI_CAL_TIMEOUT_US		500000
++
++struct tegra_mipi_cal_file {
++	struct tegra_mipi *mipi;
++	bool bias_on;
++};
++
++static int tegra_mipi_cal_open(struct inode *inode, struct file *file)
++{
++	struct miscdevice *misc = file->private_data;
++	struct tegra_mipi_cal_file *cf;
++
++	cf = kzalloc(sizeof(*cf), GFP_KERNEL);
++	if (!cf)
++		return -ENOMEM;
++	cf->mipi = dev_get_drvdata(misc->parent);
++	file->private_data = cf;
++	return 0;
++}
++
++static int tegra_mipi_cal_bias(struct tegra_mipi_cal_file *cf, bool on)
++{
++	struct tegra_mipi *mipi = cf->mipi;
++	int err = 0;
++
++	if (cf->bias_on == on)
++		return 0;
++	mutex_lock(&mipi->lock);
++	if (on && mipi->usage_count++ == 0)
++		err = tegra114_mipi_power_up(mipi);
++	else if (!on && --mipi->usage_count == 0)
++		err = tegra114_mipi_power_down(mipi);
++	mutex_unlock(&mipi->lock);
++	cf->bias_on = on;
++	return err;
++}
++
++static int tegra_mipi_cal_release(struct inode *inode, struct file *file)
++{
++	struct tegra_mipi_cal_file *cf = file->private_data;
++
++	/* R32: a client exiting with the pads on has them disabled. */
++	tegra_mipi_cal_bias(cf, false);
++	kfree(cf);
++	return 0;
++}
++
++static unsigned long tegra_mipi_cal_r32_to_pads(u32 lanes)
++{
++	return ((lanes & R32_MIPI_CSI_MASK) >> R32_MIPI_CSI_SHIFT) |
++	       (((lanes & R32_MIPI_DSI_MASK) >> R32_MIPI_DSI_SHIFT) << 6);
++}
++
++static int tegra_mipi_cal_read(struct tegra_mipi *mipi, unsigned long reg,
++			       u32 *value)
++{
++	int err = clk_enable(mipi->clk);
++
++	if (err < 0)
++		return err;
++	*value = tegra_mipi_readl(mipi, reg);
++	clk_disable(mipi->clk);
++	return 0;
++}
++
++static int tegra_mipi_cal_lanes(struct tegra_mipi_cal_file *cf, u32 lanes)
++{
++	struct tegra_mipi *mipi = cf->mipi;
++	struct tegra_mipi_device dev = {
++		.pdev = to_platform_device(mipi->dev),
++		.pads = tegra_mipi_cal_r32_to_pads(lanes),
++	};
++	void __iomem *status_reg = mipi->regs + (MIPI_CAL_STATUS << 2);
++	u32 done = lanes & (R32_MIPI_CSI_MASK | R32_MIPI_DSI_MASK);
++	bool held = cf->bias_on;
++	u32 value;
++	int err;
++
++	if (!dev.pads || lanes & ~(R32_MIPI_CSI_MASK | R32_MIPI_DSI_MASK))
++		return -EINVAL;
++	if (dev.pads & ~GENMASK(mipi->soc->num_pads - 1, 0))
++		return -EINVAL;
++
++	/*
++	 * Calibration needs the bias pads; a client that has not enabled
++	 * them holds a reference for the duration only.
++	 */
++	err = tegra_mipi_cal_bias(cf, true);
++	if (err)
++		goto out;
++
++	err = tegra114_mipi_start_calibration(&dev);
++	if (err < 0)
++		goto out;
++	/*
++	 * R32 mipical wait: every requested lane's done bit set and the
++	 * calibration engine idle, 500 ms. The start/finish pair holds
++	 * mipi->lock as the upstream calibration does.
++	 */
++	err = readl_relaxed_poll_timeout(status_reg, value,
++					 (value & done) == done &&
++					 !(value & MIPI_CAL_STATUS_ACTIVE), 50,
++					 R32_MIPI_CAL_TIMEOUT_US);
++	mutex_unlock(&mipi->lock);
++	clk_disable(mipi->clk);
++	if (err)
++		dev_warn(mipi->dev, "R32 calibration of lanes %#x: status %#x, %d\n",
++			 lanes, value, err);
++out:
++	if (!held)
++		tegra_mipi_cal_bias(cf, false);
++	return err;
++}
++
++static long tegra_mipi_cal_ioctl(struct file *file, unsigned int cmd,
++				 unsigned long arg)
++{
++	struct tegra_mipi_cal_file *cf = file->private_data;
++	struct tegra_mipi *mipi = cf->mipi;
++	void __user *uarg = (void __user *)arg;
++	unsigned long reg;
++	u32 value;
++	int lanes, err;
++
++	switch (cmd) {
++	case TEGRA_MIPI_IOCTL_BIAS_PAD_CTRL:
++		if (get_user(value, (u32 __user *)uarg))
++			return -EFAULT;
++		return tegra_mipi_cal_bias(cf, value != 0);
++	case TEGRA_MIPI_IOCTL_CAL:
++		if (get_user(lanes, (int __user *)uarg))
++			return -EFAULT;
++		return tegra_mipi_cal_lanes(cf, lanes);
++	case TEGRA_MIPI_IOCTL_CAL_STATUS:
++		reg = MIPI_CAL_STATUS;
++		break;
++	case TEGRA_MIPI_IOCTL_BIAS_PAD_CFG0:
++		reg = MIPI_CAL_BIAS_PAD_CFG0;
++		break;
++	case TEGRA_MIPI_IOCTL_BIAS_PAD_CFG2:
++		reg = MIPI_CAL_BIAS_PAD_CFG2;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	err = tegra_mipi_cal_read(mipi, reg, &value);
++	if (err)
++		return err;
++	return put_user(value, (u32 __user *)uarg);
++}
++
++static const struct file_operations tegra_mipi_cal_fops = {
++	.owner = THIS_MODULE,
++	.open = tegra_mipi_cal_open,
++	.release = tegra_mipi_cal_release,
++	.unlocked_ioctl = tegra_mipi_cal_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++};
++
++static void tegra_mipi_cal_unregister(void *data)
++{
++	struct tegra_mipi *mipi = data;
++
++	while (mipi->num_misc)
++		misc_deregister(&mipi->misc[--mipi->num_misc]);
++}
++
++static void tegra_mipi_cal_register(struct tegra_mipi *mipi)
++{
++	static const char * const names[] = { "tegra_mipi_cal", "mipi-cal" };
++	unsigned int i;
++	int err;
++
++	if (!of_device_is_compatible(mipi->dev->of_node, "nvidia,tegra210-mipi"))
++		return;
++	for (i = 0; i < ARRAY_SIZE(names); i++) {
++		struct miscdevice *misc = &mipi->misc[mipi->num_misc];
++
++		misc->minor = MISC_DYNAMIC_MINOR;
++		misc->name = names[i];
++		misc->fops = &tegra_mipi_cal_fops;
++		misc->parent = mipi->dev;
++		err = misc_register(misc);
++		if (err) {
++			dev_warn(mipi->dev, "/dev/%s not created: %d\n", names[i], err);
++			continue;
++		}
++		mipi->num_misc++;
++	}
++	if (devm_add_action_or_reset(mipi->dev, tegra_mipi_cal_unregister, mipi))
++		dev_warn(mipi->dev, "R32 calibration nodes removed\n");
++}
++
+ static const struct tegra_mipi_ops tegra114_mipi_ops = {
+ 	.enable = tegra114_mipi_enable,
+ 	.disable = tegra114_mipi_disable,
+@@ -469,6 +689,7 @@
+ 	}
+ 
+ 	platform_set_drvdata(pdev, mipi);
++	tegra_mipi_cal_register(mipi);
+ 
+ 	return devm_tegra_mipi_add_provider(&pdev->dev, pdev->dev.of_node,
+ 					    &tegra114_mipi_ops);

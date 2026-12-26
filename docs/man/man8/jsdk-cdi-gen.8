@@ -1,0 +1,46 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JSDK\-CDI\-GEN 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+jsdk\-cdi\-gen \- describe the GPU for containers
+.SH SYNOPSIS
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-cdi\-gen
+.RB [ \-\-root
+.IR DIR ]
+.RB [ \-\-out
+.IR FILE ]
+.RB [ \-\-check ]
+.SH DESCRIPTION
+The program writes a CDI file. It tells Docker and other container programs which device files and libraries a container needs for the GPU. It runs by itself after
+.B nano\-reborn\-sdk install
+and at every start. Run it as root when you have changed the GPU software. The name of the device is nvidia.com/gpu=all.
+.SH OPTIONS
+.TP
+.BI "\-\-out " FILE
+The file. The default is
+.IR /etc/cdi/nano\-reborn.json .
+.TP
+.B \-\-check
+Write nothing. Check that the libraries in the file are there.
+.TP
+.BI "\-\-root " DIR
+Use the system below
+.IR DIR .
+For tests.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 2
+Error. No file was written, or the file is wrong.
+.TP
+.B 64
+Wrong option.
+.SH EXAMPLES
+.nf
+sudo /opt/nano\-reborn/sdk\-kit/bin/jsdk\-cdi\-gen
+/opt/nano\-reborn/sdk\-kit/bin/jsdk\-cdi\-gen \-\-check
+.fi
+.SH SEE ALSO
+.BR nano\-reborn\-sdk (8)

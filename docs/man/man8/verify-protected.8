@@ -1,0 +1,39 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH VERIFY\-PROTECTED 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+verify\-protected \- check the files of the image that no Ubuntu package has
+.SH SYNOPSIS
+.B /usr/lib/nano\-reborn/verify\-protected
+.RB [ \-\-root
+.IR DIR ]
+.SH DESCRIPTION
+The program compares the kernel, the driver files, the services and other files of Nano Reborn with the list from the build of the image. It prints a line with MISMATCH for each file that differs or is missing, and a line with DRIFT for each Ubuntu package that has another version now. New package versions are normal after updates and are not an error.
+.PP
+Files that you changed yourself, for example in
+.IR /boot ,
+also show up.
+.SH OPTIONS
+.TP
+.BI "\-\-root " DIR
+Check the system below
+.IR DIR .
+.SH EXIT STATUS
+.TP
+.B 0
+All files match.
+.TP
+.B 1
+A file differs.
+.TP
+.B 2
+The lists cannot be read.
+.SH FILES
+.TP
+.I /etc/nano\-reborn/protected\-files.tsv
+The files and their SHA\-256.
+.TP
+.I /etc/nano\-reborn/packages\-at\-build.txt
+The package versions of the image.
+.SH SEE ALSO
+.BR nano\-reborn\-sdk (8)

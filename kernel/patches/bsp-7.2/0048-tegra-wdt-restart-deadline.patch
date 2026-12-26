@@ -1,0 +1,80 @@
+--- a/drivers/watchdog/tegra_wdt.c
++++ b/drivers/watchdog/tegra_wdt.c
+@@ -3,12 +3,14 @@
+  * Copyright (c) 2014, NVIDIA CORPORATION.  All rights reserved.
+  */
+ 
++#include <linux/hrtimer.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/reboot.h>
+ #include <linux/suspend.h>
+ #include <linux/watchdog.h>
+ 
+@@ -180,6 +182,49 @@ static const struct watchdog_ops tegra_wdt_ops = {
+ 	.get_timeleft = tegra_wdt_get_timeleft,
+ };
+ 
++/*
++ * Restart deadline. On the p3450 Nano neither the WDT0 PMC2CAR reset (WDT0
++ * counts, is reloaded by pings and reaches its expiry counts, PMC2CAR_RST_EN
++ * set, but the board is never reset; the PMC reads back as zero from the
++ * kernel) nor the MAX77620 watchdog recovers a restart that hangs in
++ * device_shutdown() while the kernel is still alive. Arm a hard hrtimer when a
++ * restart begins (reboot notifiers run before device_shutdown) and force
++ * emergency_restart(), i.e. the PSCI SYSTEM_RESET that every normal reboot
++ * uses, if the restart has not completed by then. This covers kernel-alive
++ * hangs only; a wedged CPU or interrupt path is not covered.
++ * restart_deadline=0 disables it.
++ */
++static unsigned int restart_deadline = 60;
++module_param(restart_deadline, uint, 0644);
++MODULE_PARM_DESC(restart_deadline,
++		 "Seconds after a restart begins before forcing an emergency restart (0 = off)");
++
++static struct hrtimer tegra_wdt_restart_timer;
++
++static enum hrtimer_restart tegra_wdt_restart_expired(struct hrtimer *timer)
++{
++	pr_emerg("tegra-wdt: restart not complete after %u s, forcing emergency restart\n",
++		 READ_ONCE(restart_deadline));
++	emergency_restart();
++	return HRTIMER_NORESTART;
++}
++
++static int tegra_wdt_reboot_notify(struct notifier_block *nb,
++				   unsigned long action, void *data)
++{
++	unsigned int seconds = READ_ONCE(restart_deadline);
++
++	if (action == SYS_RESTART && seconds)
++		hrtimer_start(&tegra_wdt_restart_timer, ktime_set(seconds, 0),
++			      HRTIMER_MODE_REL_HARD);
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block tegra_wdt_reboot_nb = {
++	.notifier_call = tegra_wdt_reboot_notify,
++};
++
+ static int tegra_wdt_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -225,6 +270,12 @@ static int tegra_wdt_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, wdt);
+ 
++	hrtimer_setup(&tegra_wdt_restart_timer, tegra_wdt_restart_expired,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_HARD);
++	ret = devm_register_reboot_notifier(dev, &tegra_wdt_reboot_nb);
++	if (ret)
++		dev_warn(dev, "restart deadline not armed: %d\n", ret);
++
+ 	dev_info(dev, "initialized (heartbeat = %d sec, nowayout = %d)\n",
+ 		 heartbeat, nowayout);
+ 

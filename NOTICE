@@ -1,0 +1,98 @@
+Nano Reborn
+Copyright (c) 2026 Nano Reborn contributors
+
+Licences of this repository
+- Everything under kernel/ (kernel patches, kernel configurations, device-tree changes and the module options of the
+  images) is GPL-2.0-only, the licence of the Linux and NVIDIA kernel sources it changes:
+  LICENSES/GPL-2.0-only.txt. Most nvgpu files have NVIDIA's MIT notice, which stays in force for them:
+  kernel/LICENSE.nvgpu. kernel/README.md names the origin of the patches and of the code in them.
+  Three more patches use structures and request numbers of NVIDIA's GPL-2.0 kernel headers:
+  bsp-7.2/0026-* (R36.4.4 host1x-fence.h, Copyright (c) 2022 NVIDIA Corporation),
+  public-7.2/0088-* (R32.7.6 tegra_mipi_ioctl.h, Copyright (c) 2016-2019, NVIDIA CORPORATION) and
+  nvgpu-7.2/0046-* (R36.4.4 nvgpu.h, Copyright (c) 2011-2022, NVIDIA CORPORATION).
+- A patch to another project's file has that file's licence:
+  bsp/patches/media/ and the gst-egl patches in examples/multimedia_gaps2/ (NVIDIA's LGPL GStreamer plugin
+  sources): the licence of the file each one patches (LGPL, or MIT for nveglglessink); examples/jetson_desktop/jetson-io/ (NVIDIA's MIT Jetson-IO) and
+  examples/jetson_desktop/graphics_demos/ (NVIDIA's MIT graphics demos): MIT;
+  examples/public_camera_source/ and the gst-nvarguscamera patch in examples/camera_exif/ (NVIDIA's camera source plugin):
+  BSD-3-Clause; the gst-jpeg patch in examples/camera_exif/ (NVIDIA's nvjpeg plugin): LGPL-2.0-or-later.
+- examples/nano_reborn_sdk/src/ffmpeg/patches/ patches files of jetson-ffmpeg and jetson-nvmpi: MIT. jnrhwenc.c beside that
+  folder is compiled into FFmpeg and is LGPL-2.1-or-later.
+- scripts/public_edition/patches/ patches libv4l2 in NVIDIA's public sources: LGPL-2.1-only. The gst-nvvideo4linux2 and
+  gst-nv3dsink patches in examples/multimedia_gaps2/ have the licence of the file each one patches (LGPL). The patch in
+  examples/nano_reborn_sdk/vpi2/ changes NVIDIA's VPI Python bindings: BSD-3-Clause.
+- examples/graphics_desktop/egl_gbm/ patches egl-gbm: MIT.
+- rootfs/patches/pipewire/ patches PipeWire: MIT. The QEMU patch in tests/qemu-models/ is LGPL-2.1-or-later.
+- examples/oem_config/ adapts BSD-3-Clause and GPL-2.0 files from NVIDIA's nvidia-l4t-oem-config and GPL-2.0-or-later
+  files from Ubuntu's oem-config. examples/oem_config/NOTICE lists each file and keeps the original notices.
+- examples/graphics_desktop/gnome/edition/greeter-org.gnome.Shell.desktop is the file of Ubuntu's gnome-shell package
+  with another Exec line: GPL-2.0-or-later. examples/nano_reborn_sdk/src/argus/nvargus-daemon.service follows the unit
+  file of NVIDIA's nvidia-l4t-camera 32.7.6, Copyright (c) 2016-2018 NVIDIA CORPORATION & AFFILIATES, BSD-3-Clause;
+  the licence text is in examples/oem_config/NOTICE.
+- Everything else (tools, scripts, tests, configuration, documentation, artwork) is MIT: LICENSE.
+- A file whose SPDX-License-Identifier line names another licence is under that licence.
+- examples/public_libcudla is this project's own libcudla.so.1 (MIT) for boards without a deep learning accelerator.
+  It was written from NVIDIA's public cuDLA documentation and contains no NVIDIA code.
+- examples/graphics_desktop/gbm_cursor/include/ holds two unchanged headers of Mesa 25.2.8 (MIT, notices in the files).
+
+Builds of third-party sources
+The images carry project builds of open-source code, each under its own licence, including:
+- egl-gbm 1.1.0 with the 1.1.1 fix (MIT);
+- libnvv4l2 and libnvv4lconvert for Jetson Linux R32, built from NVIDIA's published LGPL sources (LGPL-2.1-only;
+  in libnvv4lconvert mr97310a.c is LGPL-2.0-only, tinyjpeg.c is BSD-3-Clause and jidctflt.c is under the IJG licence).
+  libnvv4lconvert is based in part on the work of the Independent JPEG Group;
+- GStreamer libraries built from NVIDIA's published sources, most with this project's patches: nvvideo4linux2
+  (R32: LGPL-2.0-or-later; R36: LGPL-2.0-or-later, some files LGPL-2.0-only, and three of those also carry the text of the
+  GPL, version 2), libgstnvegl (LGPL-2.0-only), nvjpeg (R32, LGPL-2.0-or-later) and nveglglessink (R32 and R36, MIT:
+  examples/multimedia_gaps2/LICENSE.nveglglessink), and nv3dsink (R36, LGPL-2.1-only; its X11 window,
+  examples/multimedia_gaps2/jnr_x11_window.c, is this project's and MIT);
+- FFmpeg built as LGPL (LGPL-2.1-or-later). The OpenCV builds use it in place of Ubuntu's FFmpeg, which is a GPL build.
+  FFmpeg is based in part on the work of the Independent JPEG Group (jfdctfst.c, jfdctint_template.c and jrevdct.c of
+  libavcodec, as FFmpeg publishes them);
+- nvgstcapture-1.0, built from NVIDIA's published sample source with this project's patch (its licence is in
+  examples/public_camera_app/LICENSE);
+- the camera source plugin nvarguscamerasrc for Jetson Linux R32, built from NVIDIA's published source with this project's
+  patches (BSD-3-Clause: examples/public_camera_source/LICENSE; the project's headers in it are MIT);
+- Jetson-IO with project patches (MIT);
+- the Linux kernel with NVIDIA's nvmap (GPL-2.0-only) and the GPU driver nvgpu.ko (MIT and GPL-2.0-only:
+  kernel/LICENSE.nvgpu), each with this project's patches;
+- OpenCV (Apache-2.0), jetson-utils and jetson-inference (MIT), llama.cpp and whisper.cpp (MIT).
+/usr/share/doc/nano-reborn/THIRD-PARTY.txt in each image lists all third-party software and its licence, and
+/usr/share/doc/nano-reborn/licenses/ holds the licence texts. /usr/share/doc/nano-reborn/SOURCE says where the
+source code of the GPL and LGPL components is published, and UBUNTU-SOURCES.tsv beside it lists the source packages of the
+unchanged Ubuntu packages. The project's source archive leaves out the files that NVIDIA publishes
+under its own licence, says which builds include headers among them, and says where NVIDIA publishes them.
+
+Python packages
+The images carry Python packages from PyPI; /usr/share/doc/nano-reborn/licenses/python-packages.json lists their licence
+texts. The unmodified NumPy wheel holds the GCC library libgfortran (GPL-3.0-or-later with the GCC Runtime Library
+Exception). The source of that library is CentOS's package
+https://vault.centos.org/7.9.2009/os/Source/SPackages/gcc-libraries-8.3.1-2.1.1.el7.src.rpm
+
+NVIDIA software
+This repository contains no NVIDIA binary, library, firmware or logo. Lock files name NVIDIA
+files by URL, size and SHA-256 only.
+Apart from the builds listed above, the images carry the Jetson Linux driver libraries unmodified, under the NVIDIA Jetson Linux licence that sits
+beside them. NVIDIA's GPU SDK (CUDA, cuDNN, TensorRT, VPI, VisionWorks) is not part of the images: nano-reborn-sdk
+downloads it from NVIDIA after you accept NVIDIA's licences on your own device. One part of CUDA is inside programs that
+this project built and that the images carry for that installer: CuPy, jsdk_cupti_probe and jsdk_gl_interop contain object
+code of libcudart_static.a, which the CUDA EULA lists as distributable within an application (Attachment A). The EULA
+applies to that part: /usr/share/doc/nano-reborn/licenses/cuda-static-runtime/LICENSE.txt in the images, and
+https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/LICENSE.txt.
+The notices for the parts by others in NVIDIA's firmware and driver libraries are in the licenses folders
+jetson-linux-r32 and jetson-linux-r36 of the images and beside the libraries.
+
+Tool names
+nvpmodel, jetson_clocks and tegrastats in the images are programs of this project with the names of NVIDIA's tools;
+some options and the output differ. jetson_clocks, tegrastats and its helper clock-rates are MIT (LICENSE). They were
+written from the options, fields and file names that NVIDIA's public Jetson Linux Developer Guide and published kernel
+sources describe, and from the Linux kernel documentation, and contain no NVIDIA code. The memory load comes from the
+Linux driver tegra30-devfreq with a patch of this project (GPL-2.0-only, kernel/patches/bsp-7.2/0203-*), the load of the
+VIC from a patch that follows NVIDIA's GPL-2.0 kernel source of Jetson Linux R32.7.6 (0207-*). jetson-io is NVIDIA's
+MIT-licensed program with changes by this project. None of them is an NVIDIA product.
+
+Trademarks
+NVIDIA, Jetson, JetPack, CUDA, cuDNN, Tegra and TensorRT are trademarks of NVIDIA Corporation. Ubuntu is a
+trademark of Canonical Ltd. Firefox, Thunderbird and Mozilla are trademarks of the Mozilla Foundation in the US and other
+countries. Nano Reborn is an independent project, not affiliated with, endorsed or sponsored by NVIDIA, Canonical or
+Mozilla. The images are based on Ubuntu 24.04 and modified; they are not Ubuntu as Canonical publishes it.

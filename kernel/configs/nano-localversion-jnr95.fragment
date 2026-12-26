@@ -1,0 +1,2 @@
+# Release name of one step of the series; the last step of a kernel gives its name.
+CONFIG_LOCALVERSION="-jnr95"

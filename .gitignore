@@ -1,0 +1,37 @@
+.local/
+artifacts/
+__pycache__/
+*.pyc
+build/
+downloads/
+*.img
+*.raw
+*.qcow2
+*.pem
+*.key
+cache/
+output/
+third_party/sources/
+*.deb
+*.tar.*
+*.tbz2
+
+# Compiled objects / modules / device images, wherever accidentally generated
+*.o
+*.a
+*.so
+*.so.*
+*.ko
+*.dtb
+*.dtbo
+*.cpio
+*.cubin
+*.elf
+
+# The same names as links to folders on another disk (a pattern with a slash at the end matches folders only)
+/.local
+/artifacts
+/cache
+/downloads
+/output
+/third_party

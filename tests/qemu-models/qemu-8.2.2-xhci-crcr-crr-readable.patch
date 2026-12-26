@@ -1,0 +1,16 @@
+--- a/hw/usb/hcd-xhci.c
++++ b/hw/usb/hcd-xhci.c
+@@ -2922,7 +2922,12 @@
+         ret = xhci->dnctrl;
+         break;
+     case 0x18: /* CRCR low */
+-        ret = xhci->crcr_low & ~0xe;
++        /*
++         * xHCI 1.2 section 5.4.5: CS and CA read as 0, CRR (RO) reads its
++         * value. Test model for the Linux command abort: the stock model
++         * masks CRR too, so a guest never sees the ring running.
++         */
++        ret = xhci->crcr_low & ~0x6;
+         break;
+     case 0x1c: /* CRCR high */
+         ret = xhci->crcr_high;

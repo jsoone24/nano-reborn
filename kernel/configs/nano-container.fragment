@@ -1,0 +1,4 @@
+# Container runtime (docker/moby check-config recommended): CPU bandwidth limits, block IO throttling, net_prio cgroup.
+CONFIG_CFS_BANDWIDTH=y
+CONFIG_BLK_DEV_THROTTLING=y
+CONFIG_CGROUP_NET_PRIO=y

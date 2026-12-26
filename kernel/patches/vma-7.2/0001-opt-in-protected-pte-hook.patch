@@ -1,0 +1,65 @@
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -820,6 +820,11 @@
+ 	int (*mprotect)(struct vm_area_struct *vma, unsigned long start,
+ 			unsigned long end, unsigned long newflags);
+ 	vm_fault_t (*fault)(struct vm_fault *vmf);
++	/* Optional downstream protected-PTE policy. Called with mmap_lock
++	 * held for read, before NUMA handling. False requests SIGSEGV.
++	 * Reserve/protection transitions must take mmap_lock for write. */
++	bool (*fixup_prot)(struct vm_area_struct *vma,
++			   unsigned long address, pgoff_t pgoff);
+ 	vm_fault_t (*huge_fault)(struct vm_fault *vmf, unsigned int order);
+ 	vm_fault_t (*map_pages)(struct vm_fault *vmf,
+ 			pgoff_t start_pgoff, pgoff_t end_pgoff);
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -6335,6 +6335,7 @@
+ static vm_fault_t handle_pte_fault(struct vm_fault *vmf)
+ {
+ 	pte_t entry;
++	bool fix_prot = false;
+ 
+ 	if (unlikely(pmd_none(*vmf->pmd))) {
+ 		/*
+@@ -6381,7 +6382,25 @@
+ 	if (!pte_present(vmf->orig_pte))
+ 		return do_swap_page(vmf);
+ 
+-	if (pte_protnone(vmf->orig_pte) && vma_is_accessible(vmf->vma))
++	if (vmf->vma->vm_ops && vmf->vma->vm_ops->fixup_prot &&
++	    vmf->vma->vm_ops->fault &&
++	    ((pgprot_val(vm_get_page_prot(VM_NONE)) & pte_val(vmf->orig_pte)) ==
++	     pgprot_val(vm_get_page_prot(VM_NONE)))) {
++		/* Legacy callbacks require mmap_lock, never just the VMA lock. */
++		if (vmf->flags & FAULT_FLAG_VMA_LOCK) {
++			pte_unmap(vmf->pte);
++			vma_end_read(vmf->vma);
++			return VM_FAULT_RETRY;
++		}
++		if (!vmf->vma->vm_ops->fixup_prot(vmf->vma, vmf->address,
++					       vmf->pgoff)) {
++			pte_unmap(vmf->pte);
++			return VM_FAULT_SIGSEGV;
++		}
++		fix_prot = true;
++	}
++
++	if (!fix_prot && pte_protnone(vmf->orig_pte) && vma_is_accessible(vmf->vma))
+ 		return do_numa_page(vmf);
+ 
+ 	spin_lock(vmf->ptl);
+@@ -6389,6 +6408,13 @@
+ 	if (unlikely(!pte_same(ptep_get(vmf->pte), entry))) {
+ 		update_mmu_tlb(vmf->vma, vmf->address, vmf->pte);
+ 		goto unlock;
++	}
++	if (fix_prot) {
++		entry = pte_modify(entry, vmf->vma->vm_page_prot);
++		set_pte_at(vmf->vma->vm_mm, vmf->address, vmf->pte, entry);
++		vmf->orig_pte = entry;
++		vm_stat_account(vmf->vma->vm_mm, VM_NONE, -1);
++		vm_stat_account(vmf->vma->vm_mm, vmf->vma->vm_flags, 1);
+ 	}
+ 	if (vmf->flags & (FAULT_FLAG_WRITE|FAULT_FLAG_UNSHARE)) {
+ 		if (!pte_write(entry))

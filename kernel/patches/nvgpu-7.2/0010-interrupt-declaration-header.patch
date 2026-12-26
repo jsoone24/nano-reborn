@@ -1,0 +1,10 @@
+--- a/drivers/gpu/nvgpu/os/linux/intr.c
++++ b/drivers/gpu/nvgpu/os/linux/intr.c
+@@ -19,6 +19,7 @@
+ #include <nvgpu/atomic.h>
+ #include <nvgpu/unit.h>
+ #include "os_linux.h"
++#include "intr.h"
+ 
+ irqreturn_t nvgpu_intr_stall(struct gk20a *g)
+ {

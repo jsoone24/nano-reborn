@@ -1,0 +1,361 @@
+--- a/Array.cpp
++++ b/Array.cpp
+@@ -37,7 +37,9 @@
+ #include <pybind11/numpy.h>
+ #include <pybind11/pybind11.h>
+ #include <pybind11/stl.h>
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ #include <vpi/algo/DCFTracker.h>        // for VPIDCFTrackedBoundingBox
++#endif
+ #include <vpi/algo/KLTFeatureTracker.h> // for VPIKLTTrackedBoundingBox
+ 
+ namespace nv::vpi::python {
+@@ -104,10 +106,12 @@
+     {
+         return VPI_ARRAY_TYPE_KLT_TRACKED_BOUNDING_BOX;
+     }
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+     else if (dt.equal(py::dtype::of<VPIDCFTrackedBoundingBox>()))
+     {
+         return VPI_ARRAY_TYPE_DCF_TRACKED_BOUNDING_BOX;
+     }
++#endif
+     else if (dt.equal(py::dtype::of<VPIStats>()))
+     {
+         return VPI_ARRAY_TYPE_STATISTICS;
+@@ -304,10 +308,12 @@
+         return py::array_t<VPIKLTTrackedBoundingBox>({*aosData.sizePointer},
+                                                      reinterpret_cast<VPIKLTTrackedBoundingBox *>(aosData.data), owner);
+ 
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+     case VPI_ARRAY_TYPE_DCF_TRACKED_BOUNDING_BOX:
+         return py::array_t<VPIDCFTrackedBoundingBox>({*aosData.sizePointer},
+                                                      reinterpret_cast<VPIDCFTrackedBoundingBox *>(aosData.data), owner);
+ 
++#endif
+     case VPI_ARRAY_TYPE_STATISTICS:
+         return py::array_t<VPIStats>({*aosData.sizePointer}, reinterpret_cast<VPIStats *>(aosData.data), owner);
+ 
+@@ -719,6 +725,7 @@
+ 
+     PYBIND11_NUMPY_DTYPE(VPIBoundingBox, xform, width, height);
+ 
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+     py::class_<VPIDCFTrackedBoundingBox, std::shared_ptr<VPIDCFTrackedBoundingBox>> dcfbbox(m, "DCFTrackedBoundingBox",
+                                                                                             R"pbdoc(
+         Define a bounding box that is tracked by DCFTracker algorithm.
+@@ -749,6 +756,7 @@
+                             // void pointer isn't working with dtype, let's exclude userData for now
+                             seqIndex, "seq_index"); //, userData, "user_data");
+ 
++#endif
+     //TODO Right now the setter functions don't seem to be called by pybind.
+ 
+     py::class_<VPIStats> vpiStats(m, "Stats", R"pbdoc(
+@@ -999,7 +1007,9 @@
+     DEF(KEYPOINT_UQ1616);
+     DEF(HOMOGRAPHY_TRANSFORM_2D);
+     DEF(KLT_TRACKED_BOUNDING_BOX);
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+     DEF(DCF_TRACKED_BOUNDING_BOX);
++#endif
+     DEF(STATISTICS);
+     DEF(MATCHES);
+     DEF(BRIEF_DESCRIPTOR);
+@@ -1031,7 +1041,6 @@
+             :class:`vpi.Type.KEYPOINT_UQ1616<vpi.Type>`, ":class:`vpi.KeypointU32` element in unsigned Q16.16 fixed-point format."
+             :class:`vpi.Type.HOMOGRAPHY_TRANSFORM_2D<vpi.Type>`, ":class:`vpi.HomographyTransform2D` element."
+             :class:`vpi.Type.KLT_TRACKED_BOUNDING_BOX<vpi.Type>`, ":class:`vpi.KLTTrackedBoundingBox` element."
+-            :class:`vpi.Type.DCF_TRACKED_BOUNDING_BOX<vpi.Type>`, ":class:`vpi.DCFTrackedBoundingBox` element."
+             :class:`vpi.Type.STATISTICS<vpi.Type>`, ":class:`vpi.Stats` element."
+             :class:`vpi.Type.MATCHES<vpi.Type>`, ":class:`vpi.Matches` element."
+             :class:`vpi.Type.BRIEF_DESCRIPTOR<vpi.Type>`, ":class:`vpi.BriefDescriptor` element."
+@@ -1173,10 +1182,12 @@
+     {
+         value = VPI_ARRAY_TYPE_KLT_TRACKED_BOUNDING_BOX;
+     }
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+     else if (dt.equal(dtype::of<VPIDCFTrackedBoundingBox>()))
+     {
+         value = VPI_ARRAY_TYPE_DCF_TRACKED_BOUNDING_BOX;
+     }
++#endif
+     else if (dt.equal(dtype::of<VPIStats>()))
+     {
+         value = VPI_ARRAY_TYPE_STATISTICS;
+@@ -1232,9 +1243,11 @@
+     case VPI_ARRAY_TYPE_KLT_TRACKED_BOUNDING_BOX:
+         dt = dtype::of<VPIKLTTrackedBoundingBox>();
+         break;
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+     case VPI_ARRAY_TYPE_DCF_TRACKED_BOUNDING_BOX:
+         dt = dtype::of<VPIDCFTrackedBoundingBox>();
+         break;
++#endif
+     case VPI_ARRAY_TYPE_STATISTICS:
+         dt = dtype::of<VPIStats>();
+         break;
+--- a/BackendSet.cpp
++++ b/BackendSet.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "BackendSet.hpp"
+ 
++#include "Context.hpp"
+ #include "Util.hpp"
+ 
+ #include <pybind11/operators.h>
+@@ -265,8 +266,11 @@
+         },
+         "Allow to use vpi.Backend in a with statement, unsetting it as current backend to be used.");
+ 
+-    VPIContext ctx;
+-    CheckThrow(vpiContextGetCurrent(&ctx));
++    VPIContext ctx = LimitedContext();
++    if (ctx == nullptr)
++    {
++        CheckThrow(vpiContextGetCurrent(&ctx));
++    }
+ 
+     uint64_t ctxFlags;
+     CheckThrow(vpiContextGetFlags(ctx, &ctxFlags));
+--- a/Context.cpp
++++ b/Context.cpp
+@@ -30,6 +30,10 @@
+ 
+ #include "Util.hpp"
+ 
++#include <cstdlib>
++#include <sstream>
++#include <stdexcept>
++#include <string>
+ #include <vpi/Context.h>
+ 
+ // Needed for Py_AtExit
+@@ -44,12 +48,40 @@
+ namespace {
+ 
+ VPIContext g_ctx;
++bool g_limited = false;
++
++// Nano Reborn addition: VPI_PYTHON_BACKENDS=cpu, cuda or cpu,cuda limits the module to these backends.
++// Not set: every backend, as in NVIDIA's version. Any other word is an error, nothing is guessed.
++uint64_t AskedBackends()
++{
++    const char *env = std::getenv("VPI_PYTHON_BACKENDS");
++    if (env == nullptr)
++    {
++        return 0;
++    }
++    uint64_t flags = 0;
++    std::istringstream words(env);
++    for (std::string w; std::getline(words, w, ',');)
++    {
++        if (w != "cpu" && w != "cuda")
++        {
++            throw std::runtime_error("VPI_PYTHON_BACKENDS: only cpu and cuda are known, not \"" + w + "\"");
++        }
++        flags |= w == "cpu" ? VPI_BACKEND_CPU : VPI_BACKEND_CUDA;
++    }
++    return flags;
++}
+ 
+ } // anonymous namespace
+ 
+ ScopedContext::ScopedContext()
+     : m_isPushed(false)
+ {
++    if (g_limited)
++    {
++        CheckThrow(vpiContextSetCurrent(g_ctx));
++        return;
++    }
+     VPIContext ctx;
+     vpiContextGetCurrent(&ctx);
+     if (ctx != g_ctx)
+@@ -69,10 +101,17 @@
+     }
+ }
+ 
++VPIContext LimitedContext()
++{
++    return g_limited ? g_ctx : nullptr;
++}
++
+ void InitPythonContext(py::module &m)
+ {
+     // Create the python context we'll use, if not created already
+-    CheckThrow(vpiContextCreate(0, &g_ctx));
++    const uint64_t asked = AskedBackends();
++    CheckThrow(vpiContextCreate(asked, &g_ctx));
++    g_limited = asked != 0;
+ 
+     // Schedule vpi context destruction after python interpreter is torn down,
+     // that's when we guarantee that no other object is holding references to VPI
+@@ -85,8 +124,11 @@
+     m.def(
+         "_get_context_id",
+         []() -> std::uintptr_t {
+-            VPIContext ctx;
+-            vpiContextGetCurrent(&ctx);
++            VPIContext ctx = LimitedContext();
++            if (ctx == nullptr)
++            {
++                vpiContextGetCurrent(&ctx);
++            }
+             return reinterpret_cast<std::uintptr_t>(ctx);
+         },
+         "Get the context id.");
+--- a/Context.hpp
++++ b/Context.hpp
+@@ -30,6 +30,7 @@
+ #define NV_VPI_PYTHON_CONTEXT_HPP
+ 
+ #include <pybind11/pybind11.h>
++#include <vpi/Context.h>
+ 
+ namespace nv::vpi::python {
+ 
+@@ -49,6 +50,10 @@
+ 
+ void InitPythonContext(py::module &m);
+ 
++// Nano Reborn addition: the module's context when VPI_PYTHON_BACKENDS limits it, else nullptr. In that case the module
++// never asks VPI for "the current context", because VPI would start one with every backend for that.
++VPIContext LimitedContext();
++
+ } // namespace nv::vpi::python
+ 
+ #endif // NV_VPI_PYTHON_CONTEXT_HPP
+--- a/HostFunction.cpp
++++ b/HostFunction.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "Algorithms.hpp"
+ #include "BackendSet.hpp"
++#include "Context.hpp"
+ #include "Stream.hpp"
+ #include "Types.hpp"
+ #include "Util.hpp"
+@@ -58,7 +59,10 @@
+ 
+     auto closure = std::make_unique<HostFunctionClosure>();
+ 
+-    CheckThrow(vpiContextGetCurrent(&closure->ctx));
++    if (LimitedContext() == nullptr)
++    {
++        CheckThrow(vpiContextGetCurrent(&closure->ctx));
++    }
+ 
+     closure->hf = std::move(hostFunc);
+     // Keep a reference to the stream so that we can track if stream has tasks being executed or not
+@@ -66,6 +70,13 @@
+ 
+     auto fn = [](VPIStream stream, VPIStatus status, void *hostData) {
+         auto *pclosure = reinterpret_cast<HostFunctionClosure *>(hostData);
++        if (status == VPI_SUCCESS && LimitedContext() != nullptr)
++        {
++            std::unique_ptr<HostFunctionClosure> owner(pclosure);
++            ScopedContext current;
++            owner->hf();
++            return status;
++        }
+         if (status == VPI_SUCCESS)
+         {
+             CheckThrow(vpiContextPush(pclosure->ctx));
+--- a/Types.cpp
++++ b/Types.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "Util.hpp"
+ 
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ std::ostream &operator<<(std::ostream &out, const VPIDCFTrackedBoundingBox &dcfbbox)
+ {
+     return out << "<vpi.DCFTrackedBoundingBox bbox=" << dcfbbox.bbox << " state=" << dcfbbox.state
+@@ -38,6 +39,7 @@
+                << '>';
+ }
+ 
++#endif
+ std::ostream &operator<<(std::ostream &out, const VPIKLTTrackedBoundingBox &kltbbox)
+ {
+     return out << "<vpi.KLTTrackedBoundingBox bbox=" << kltbbox.bbox << " tracking_status=" << kltbbox.trackingStatus
+@@ -327,6 +329,7 @@
+     return out << "Error: bad VPIGradientMethod";
+ }
+ 
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ std::ostream &operator<<(std::ostream &out, const VPITrackingState &state)
+ {
+     out << "vpi.TrackingState.";
+@@ -352,8 +355,10 @@
+                << " height=" << bbox.height << '>';
+ }
+ 
++#endif
+ namespace nv::vpi::python {
+ 
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ VPIAxisAlignedBoundingBoxF32 CreateAABBoxF32(float left, float top, float width, float height)
+ {
+     VPIAxisAlignedBoundingBoxF32 bbox;
+@@ -364,6 +369,7 @@
+     return bbox;
+ }
+ 
++#endif
+ void ExportTypes(py::module &m)
+ {
+     using namespace py::literals;
+@@ -573,6 +579,7 @@
+ 
+     grad.def_property_readonly_static("__doc__", [grad_doc](py::object &) { return grad_doc; });
+ 
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+     py::class_<VPIAxisAlignedBoundingBoxF32> aabbox(m, "AxisAlignedBoundingBoxF32", R"pbdoc(
+         Define an 32-bit floating point axis-aligned bounding box.
+ 
+@@ -619,6 +626,7 @@
+     )pbdoc");
+ 
+     tstate.def_property_readonly_static("__doc__", [tstate_doc](py::object &) { return tstate_doc; });
++#endif
+ }
+ 
+ } // namespace nv::vpi::python
+--- a/Types.hpp
++++ b/Types.hpp
+@@ -33,7 +33,10 @@
+ #include <vpi/ArrayType.h>
+ #include <vpi/Interpolation.h>
+ #include <vpi/Types.h>
++#include <vpi/Version.h>
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ #include <vpi/algo/DCFTracker.h>
++#endif
+ 
+ namespace nv::vpi::python {
+ namespace py = pybind11;
+@@ -50,8 +53,12 @@
+ std::ostream &operator<<(std::ostream &out, const VPICornerScore &obj);
+ std::ostream &operator<<(std::ostream &out, const VPINormType &obj);
+ std::ostream &operator<<(std::ostream &out, const VPIGradientMethod &obj);
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ std::ostream &operator<<(std::ostream &out, const VPIAxisAlignedBoundingBoxF32 &bbox);
++#endif
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ std::ostream &operator<<(std::ostream &out, const VPITrackingState &state);
++#endif
+ std::ostream &operator<<(std::ostream &out, const VPIRectangleI &rect);
+ std::ostream &operator<<(std::ostream &out, const VPIKeypointF32 &kp);
+ std::ostream &operator<<(std::ostream &out, const VPIKeypointU32 &kp);
+@@ -61,6 +68,8 @@
+ std::ostream &operator<<(std::ostream &out, const VPIMatches &matches);
+ std::ostream &operator<<(std::ostream &out, const VPIBriefDescriptor &desc);
+ std::ostream &operator<<(std::ostream &out, const VPIKLTTrackedBoundingBox &kltbbox);
++#if NV_VPI_VERSION >= NV_VPI_MAKE_VERSION1(3)
+ std::ostream &operator<<(std::ostream &out, const VPIDCFTrackedBoundingBox &kltbbox);
++#endif
+ 
+ #endif // NV_VPI_PYTHON_TYPES_HPP

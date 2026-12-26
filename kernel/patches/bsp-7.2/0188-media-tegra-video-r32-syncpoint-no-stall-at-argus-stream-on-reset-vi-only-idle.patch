@@ -1,0 +1,421 @@
+media: tegra-video: R32 syncpoint no-stall at Argus stream-on; reset the VI only with no stream live
+
+BSP 0188.
+
+The CAR pulse resets the whole VI: the other port's VI_CSI and CSI programming
+written by user space, its CIL and the conditional increments of its frames in
+flight. The kernel cannot restore that, so a pulse for one camera ends the
+session of the other.
+
+R32 vi2_channel_start_streaming() calls tegra_channel_ec_init() before its
+bypass branch, so every R32 Argus stream-on writes VI_CFG_VI_INCR_SYNCPT_CNTRL
+= 0x100 ("Sync point FIFO full blocks host interface"; with no-stall the
+method is dropped and INCR_SYNCPT_ERROR set, upstream tegra210.c). BSP 0087's
+Argus stream-on did not.
+
+- tegra_video.argus_vi_syncpt_nostall: default Y; written at every Argus
+  stream-on (R32 parity), at VI runtime resume, at power-up and after a
+  pulse. The driver tracks whether it is armed: cleared by a pulse or a VI
+  runtime suspend; a user REGRDWR write of the register is read back
+  (counted, logged).
+- tegra_video.argus_vi_reset_policy (0644, 0..2): 0 pulse on every VI
+  timeout (0187), 1 (default) pulse only when no Argus or V4L2 stream is
+  live or starting, 2 never. A timeout is left unreset only when no-stall
+  is armed, no VI method was in flight at the timeout snapshot and the VI
+  is not marked unsafe; then INCR_SYNCPT_ERROR is read and logged (not
+  cleared: user space may use it). Otherwise policy 1 pulses (counted) and
+  policy 2 marks the VI unsafe.
+- nvhost regs_end gets the access (write, offset, count); the VI timeout
+  reset's in_reset is a count; tegra_vi_argus_exit() waits for runtime PM
+  callbacks before freeing.
+- argus_vi_reset_stats gains: deferred, pulses with a stream live, user
+  writes of INCR_SYNCPT_CNTRL.
+
+Modules only (tegra-video, tegra-drm for the regs_end signature); the 0187
+raw-access gate and DT reset are unchanged.
+
+--- a/drivers/gpu/drm/tegra/isp.c
++++ b/drivers/gpu/drm/tegra/isp.c
+@@ -166,7 +166,7 @@ static int tegra_isp_regs_begin(void *data, bool write, u32 offset, u32 count)
+ 	return -EBUSY;
+ }
+ 
+-static void tegra_isp_regs_end(void *data)
++static void tegra_isp_regs_end(void *data, bool write, u32 offset, u32 count)
+ {
+ 	struct tegra_isp *isp = data;
+ 
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -482,7 +482,7 @@ struct nvhost_chan_dev {
+ 	void (*engine_reset_ex)(void *data, unsigned int flags);	/* BSP 0171 */
+ 	void (*timeout_snapshot_ex)(void *data, unsigned int flags);	/* BSP 0171 */
+ 	int (*regs_begin)(void *data, bool write, u32 offset, u32 count);	/* BSP 0187 */
+-	void (*regs_end)(void *data);
++	void (*regs_end)(void *data, bool write, u32 offset, u32 count);
+ 	struct nvhost_persist_cache persist;	/* camera channels */
+ 	/* BSP 0157 exclusive engines (VI); under lock. */
+ 	bool exclusive;
+@@ -1613,7 +1613,7 @@ static int nvhost_chan_regrdwr(void *data, bool write, u32 offset, u32 *values,
+ 	}
+ 	jnr_crumb_mark(0, 0);
+ 	if (dev->regs_end)
+-		dev->regs_end(dev->power_data);
++		dev->regs_end(dev->power_data, write, offset, count);	/* BSP 0188 */
+ 	nvhost_chan_power_put(dev);
+ 	jnr_crumb(JNR_CRUMB_REGRDWR | JNR_CRUMB_END, jnr_crumb_tag(dev->name + 7), offset, count);
+ 	return 0;
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -61,10 +61,10 @@ struct tegra_nvhost_chan_desc {
+ 	 * after the power reference: @regs_begin may refuse it (negative
+ 	 * errno, nothing accessed) and on 0 is paired with @regs_end, e.g. to
+ 	 * hold the engine's reset lock across the access. power_data; NULL:
+-	 * none.
++	 * none. BSP 0188: @regs_end gets the access too.
+ 	 */
+ 	int (*regs_begin)(void *data, bool write, u32 offset, u32 count);
+-	void (*regs_end)(void *data);
++	void (*regs_end)(void *data, bool write, u32 offset, u32 count);
+ };
+ 
+ #if IS_ENABLED(CONFIG_DRM_TEGRA_NVHOST_CHANNEL)
+--- a/drivers/staging/media/tegra-video/argus.c
++++ b/drivers/staging/media/tegra-video/argus.c
+@@ -179,6 +179,7 @@ MODULE_PARM_DESC(argus_wedge_repair_failed,
+ #define VI_CG_2ND_LEVEL_EN	0x1
+ #define VI_CFG_VI_INCR_SYNCPT_CNTRL	0x004
+ #define VI_INCR_SYNCPT_NO_STALL	0x100	/* R32 vi2_fops.c */
++#define VI_CFG_VI_INCR_SYNCPT_ERROR	0x008	/* BSP 0188 */
+ 
+ /*
+  * BSP 0187. After a chain of VI timeout recoveries, for example when a sensor
+@@ -226,28 +227,65 @@ MODULE_PARM_DESC(argus_wedge_repair_failed,
+  * resets that went ahead with an access still running; refusals and skips also
+  * log a rate-limited line.
+  *
+- * tegra_video.argus_vi_syncpt_nostall (0644, default N), diagnostic: also
+- * write VI_CFG_VI_INCR_SYNCPT_CNTRL = 0x100 (R32 V4L2 path: a full
+- * syncpoint FIFO does not block the host interface) at power-up and after
+- * each reset. It changes how the daemon's VI jobs behave on overflow, so it
+- * is not a default.
++ * BSP 0188. The pulse resets the whole VI: the other camera's VI_CSI and CSI
++ * programming (written by user space), its CIL and the conditional increments
++ * of its frames in flight are lost; the kernel cannot rebuild them.
++ *
++ * tegra_video.argus_vi_syncpt_nostall (0644, BSP 0188: default Y): write
++ * VI_CFG_VI_INCR_SYNCPT_CNTRL = 0x100 at every Argus stream-on, as R32
++ * vi2_channel_start_streaming() does through tegra_channel_ec_init() before its
++ * bypass branch (BSP 0087 had dropped it), and at power-up and after a pulse.
++ * With it a full syncpoint FIFO drops the INCR_SYNCPT method and sets its
++ * INCR_SYNCPT_ERROR bit instead of blocking the VI host interface (upstream
++ * tegra210.c), so that stall cannot build up. N: the previous behaviour.
++ *
++ * tegra_video.argus_vi_reset_policy (0644, BSP 0188): 0 pulse on every VI
++ * channel timeout (BSP 0187); 1 (default) pulse only when no camera stream
++ * (Argus or V4L2) is live, else leave the VI as it is (counted as deferred,
++ * with the INCR_SYNCPT_ERROR bits read and logged); 2 never pulse. The VI is
++ * left unreset only while the no-stall mode is armed (written since the last
++ * reset or VI power-up and not overwritten by a user REGRDWR, read back), no VI
++ * method was in flight at the timeout snapshot (host1x.timeout_busy_guard=N
++ * reports none) and the VI is not marked unsafe; otherwise policy 1 pulses as 0
++ * (counted when a stream is live) and policy 2 marks the VI unsafe. The live
++ * count includes the timed-out camera when its stream is on: with one camera
++ * whose sensor stops, policy 1 relies on the no-stall mode until its stream is
++ * off. The increments the timed-out jobs left in the VI stay until the next
++ * pulse or VI power-down.
+  */
+ static bool argus_vi_timeout_reset = true;
+ module_param(argus_vi_timeout_reset, bool, 0644);
+ MODULE_PARM_DESC(argus_vi_timeout_reset,
+ 		 "Reset the VI on a VI channel timeout like R32 nvhost_module_reset() (BSP 0187, default Y)");
+ 
+-static bool argus_vi_syncpt_nostall;
++static bool argus_vi_syncpt_nostall = true;
+ module_param(argus_vi_syncpt_nostall, bool, 0644);
+ MODULE_PARM_DESC(argus_vi_syncpt_nostall,
+-		 "Diagnostic: VI_CFG_VI_INCR_SYNCPT_CNTRL no-stall (0x100) at power-up and after a reset (BSP 0187, default N)");
++		 "VI_CFG_VI_INCR_SYNCPT_CNTRL no-stall (0x100) at Argus stream-on (R32), power-up and after a reset (BSP 0188, default Y)");
++
++enum { ARGUS_VI_POLICY_ALWAYS, ARGUS_VI_POLICY_IDLE, ARGUS_VI_POLICY_NEVER };
++static unsigned int argus_vi_reset_policy = ARGUS_VI_POLICY_IDLE;
++
++static int argus_vi_reset_policy_set(const char *val, const struct kernel_param *kp)
++{
++	return param_set_uint_minmax(val, kp, ARGUS_VI_POLICY_ALWAYS, ARGUS_VI_POLICY_NEVER);
++}
++
++static const struct kernel_param_ops argus_vi_reset_policy_ops = {
++	.set = argus_vi_reset_policy_set,
++	.get = param_get_uint,
++};
++module_param_cb(argus_vi_reset_policy, &argus_vi_reset_policy_ops, &argus_vi_reset_policy, 0644);
++MODULE_PARM_DESC(argus_vi_reset_policy,
++		 "VI timeout reset: 0 always (BSP 0187), 1 only with no camera stream live (default), 2 never (BSP 0188)");
+ 
+ enum { ARGUS_VI_RST_DONE, ARGUS_VI_RST_FAILED, ARGUS_VI_RST_SKIPPED, ARGUS_VI_REGS_REFUSED,
+-       ARGUS_VI_RST_RAW_BUSY, ARGUS_VI_RST_STATS };
++       ARGUS_VI_RST_RAW_BUSY, ARGUS_VI_RST_DEFERRED, ARGUS_VI_RST_BUSY_PULSE,
++       ARGUS_VI_CNTRL_WRITES, ARGUS_VI_RST_STATS };
+ static unsigned int argus_vi_reset_stats[ARGUS_VI_RST_STATS];
+ module_param_array(argus_vi_reset_stats, uint, NULL, 0444);
+ MODULE_PARM_DESC(argus_vi_reset_stats,
+-		 "VI timeout resets done, failed, skipped; raw register accesses refused; resets with an access running (BSP 0187)");
++		 "VI timeout resets done, failed, skipped; raw register accesses refused; resets with an access running (BSP 0187); timeouts left unreset with a stream live; resets with a stream live (method in flight or no-stall not armed); user writes of INCR_SYNCPT_CNTRL (BSP 0188)");
+ 
+ /* bwmgr_bw_to_freq() / bwmgr_freq_to_bw() on T210 (16 bytes per EMC clock). */
+ #define EMC_BYTES_PER_CLK	16
+@@ -269,9 +307,11 @@ struct tegra_vi_argus {
+ 	struct reset_control *rst;	/* "vi" (released); NULL: none */
+ 	struct mutex regs_lock;		/* rst, the flags, argus_vi_reset_stats */
+ 	bool vi_unsafe;			/* timed out, not reset since */
+-	bool in_reset;			/* the timeout reset runs */
++	unsigned int in_reset;		/* timeout resets running (BSP 0188: a count) */
+ 	atomic_t raw_active;		/* register accesses running */
+ 	wait_queue_head_t raw_wq;
++	atomic_t live_bypass;		/* BSP 0188: Argus streams on or starting */
++	bool nostall_armed;		/* BSP 0188: 0x100 written since the last VI reset; regs_lock */
+ };
+ 
+ /* BSP 0187: the VI timeout reset waits this long for running accesses. */
+@@ -355,6 +395,45 @@ static void tegra_argus_vi_access_end(struct tegra_vi_argus *va)
+ 		wake_up(&va->raw_wq);
+ }
+ 
++/* BSP 0188: the no-stall mode, inside an access (raw_active held). */
++static void tegra_argus_vi_arm_nostall(struct tegra_vi_argus *va)
++{
++	if (!READ_ONCE(argus_vi_syncpt_nostall))
++		return;
++	writel(VI_INCR_SYNCPT_NO_STALL, va->vi->iomem + VI_CFG_VI_INCR_SYNCPT_CNTRL);
++	mutex_lock(&va->regs_lock);
++	va->nostall_armed = true;
++	mutex_unlock(&va->regs_lock);
++}
++
++/* BSP 0188: R32 tegra_channel_ec_init() at an Argus stream-on; VI runtime resume. */
++static void tegra_argus_vi_nostall(struct tegra_vi_argus *va)
++{
++	if (tegra_argus_vi_access_begin(va, false))
++		return;
++	tegra_argus_vi_arm_nostall(va);
++	tegra_argus_vi_access_end(va);
++}
++
++void tegra_vi_argus_runtime_resume(struct tegra_vi *vi)
++{
++	struct tegra_vi_argus *va = READ_ONCE(vi->argus);	/* tegra_vi_argus_exit() */
++
++	if (va)
++		tegra_argus_vi_nostall(va);
++}
++
++void tegra_vi_argus_runtime_suspend(struct tegra_vi *vi)
++{
++	struct tegra_vi_argus *va = READ_ONCE(vi->argus);
++
++	if (!va)
++		return;
++	mutex_lock(&va->regs_lock);
++	va->nostall_armed = false;	/* the power domain may go off */
++	mutex_unlock(&va->regs_lock);
++}
++
+ static int tegra_argus_power_get(void *data)
+ {
+ 	struct tegra_vi_argus *va = data;
+@@ -379,8 +458,7 @@ static int tegra_argus_power_get(void *data)
+ 	 */
+ 	if (!tegra_argus_vi_access_begin(va, false)) {
+ 		writel(VI_CG_2ND_LEVEL_EN, vi->iomem + VI_CFG_CG_CTRL);
+-		if (READ_ONCE(argus_vi_syncpt_nostall))
+-			writel(VI_INCR_SYNCPT_NO_STALL, vi->iomem + VI_CFG_VI_INCR_SYNCPT_CNTRL);
++		tegra_argus_vi_arm_nostall(va);	/* BSP 0188 */
+ 		tegra_argus_vi_access_end(va);
+ 	}
+ 	mutex_lock(&va->lock);
+@@ -517,7 +595,12 @@ static void tegra_argus_vi_engine_reset(void *data, unsigned int flags)
+ 	struct tegra_vi *vi = va->vi;
+ 	struct reset_control *rst;
+ 	const char *why = NULL;
++	const char *keep = NULL, *gate;
++	unsigned int policy;
++	bool nostall;
++	u32 errbits;
+ 	long left;
++	int live;
+ 	int err;
+ 
+ 	mutex_lock(&va->regs_lock);
+@@ -527,11 +610,44 @@ static void tegra_argus_vi_engine_reset(void *data, unsigned int flags)
+ 		mutex_unlock(&va->regs_lock);
+ 		return;
+ 	}
++	live = atomic_read(&va->live_bypass) + atomic_read(&vi->raw_streams);
++	policy = READ_ONCE(argus_vi_reset_policy);	/* 0..2, argus_vi_reset_policy_set() */
++	nostall = READ_ONCE(argus_vi_syncpt_nostall);
+ 	if (!rst) {
+ 		why = "no VI reset in the DT";
+ 	} else if (flags & HOST1X_TIMEOUT_ENGINE_SHARED_BUSY) {
+ 		why = "another VI channel has a method in flight; raw register access refused until a reset";
+ 		va->vi_unsafe = true;
++	} else if (policy != ARGUS_VI_POLICY_ALWAYS && (policy == ARGUS_VI_POLICY_NEVER || live)) {
++		/* BSP 0188: leave the live streams' VI state alone, when safe */
++		if (!nostall || !va->nostall_armed)
++			keep = "syncpt no-stall not armed";
++		else if (flags & HOST1X_TIMEOUT_ENGINE_IF_BUSY)
++			keep = "a VI method in flight";
++		else if (va->vi_unsafe)
++			keep = "the VI is marked unsafe";
++		if (!keep) {
++			tegra_argus_vi_count(ARGUS_VI_RST_DEFERRED);
++			mutex_unlock(&va->regs_lock);
++			/* read only: user space may read and clear it for its own recovery */
++			errbits = 0;
++			gate = tegra_argus_vi_access_begin(va, false);
++			if (!gate) {
++				errbits = readl(vi->iomem + VI_CFG_VI_INCR_SYNCPT_ERROR);
++				tegra_argus_vi_access_end(va);
++			}
++			dev_warn_ratelimited(vi->dev, "argus: VI not reset after a channel timeout: %d camera stream(s) live, policy %u, syncpt no-stall armed, INCR_SYNCPT_ERROR %#x%s (BSP 0188)\n",
++					     live, policy, errbits, gate ? " (not read)" : "");
++			return;
++		}
++		if (policy == ARGUS_VI_POLICY_NEVER) {
++			why = keep;
++			va->vi_unsafe = true;
++		} else if (live) {
++			tegra_argus_vi_count(ARGUS_VI_RST_BUSY_PULSE);
++			dev_warn_ratelimited(vi->dev, "argus: VI reset with %d camera stream(s) live: %s (BSP 0188)\n",
++					     live, keep);
++		}
+ 	}
+ 	if (why) {
+ 		tegra_argus_vi_count(ARGUS_VI_RST_SKIPPED);
+@@ -540,7 +656,7 @@ static void tegra_argus_vi_engine_reset(void *data, unsigned int flags)
+ 				     why);
+ 		return;
+ 	}
+-	va->in_reset = true;
++	va->in_reset++;
+ 	mutex_unlock(&va->regs_lock);
+ 
+ 	left = wait_event_timeout(va->raw_wq, !atomic_read(&va->raw_active),
+@@ -556,16 +672,19 @@ static void tegra_argus_vi_engine_reset(void *data, unsigned int flags)
+ 		reset_control_release(rst);
+ 	}
+ 	jnr_crumb(JNR_CRUMB_VI_STREAM | JNR_CRUMB_END, 0x10, 0, err);
++	nostall = false;
+ 	if (!err) {
+ 		udelay(2);
+ 		/* as tegra_argus_power_get() and tegra210_vi_start_streaming() */
+ 		writel(VI_CG_2ND_LEVEL_EN, vi->iomem + VI_CFG_CG_CTRL);
+-		if (READ_ONCE(argus_vi_syncpt_nostall) || atomic_read(&vi->raw_streams))
++		nostall = READ_ONCE(argus_vi_syncpt_nostall);
++		if (nostall || atomic_read(&vi->raw_streams))
+ 			writel(VI_INCR_SYNCPT_NO_STALL, vi->iomem + VI_CFG_VI_INCR_SYNCPT_CNTRL);
+ 	}
+ 
+ 	mutex_lock(&va->regs_lock);
+-	va->in_reset = false;
++	va->nostall_armed = nostall;	/* BSP 0188: the pulse cleared the register */
++	va->in_reset--;
+ 	va->vi_unsafe = err != 0;
+ 	tegra_argus_vi_count(err ? ARGUS_VI_RST_FAILED : ARGUS_VI_RST_DONE);
+ 	if (!left)
+@@ -590,9 +709,23 @@ static int tegra_argus_vi_regs_begin(void *data, bool write, u32 offset, u32 cou
+ 	return -EBUSY;
+ }
+ 
+-static void tegra_argus_vi_regs_end(void *data)
++static void tegra_argus_vi_regs_end(void *data, bool write, u32 offset, u32 count)
+ {
+-	tegra_argus_vi_access_end(data);
++	struct tegra_vi_argus *va = data;
++	u32 cntrl;
++
++	if (write && offset <= VI_CFG_VI_INCR_SYNCPT_CNTRL &&
++	    (u64)offset + 4ULL * count > VI_CFG_VI_INCR_SYNCPT_CNTRL) {
++		/* BSP 0188: user space set the stall mode itself; still inside the access */
++		cntrl = readl(va->vi->iomem + VI_CFG_VI_INCR_SYNCPT_CNTRL);
++		mutex_lock(&va->regs_lock);
++		va->nostall_armed = !!(cntrl & VI_INCR_SYNCPT_NO_STALL);
++		tegra_argus_vi_count(ARGUS_VI_CNTRL_WRITES);
++		mutex_unlock(&va->regs_lock);
++		dev_warn_ratelimited(va->vi->dev, "argus: user space wrote VI_CFG_VI_INCR_SYNCPT_CNTRL: %#x (BSP 0188)\n",
++				     cntrl);
++	}
++	tegra_argus_vi_access_end(va);
+ }
+ 
+ static void tegra_argus_nvhost_init(struct tegra_vi_argus *va)
+@@ -750,7 +883,8 @@ void tegra_vi_argus_exit(struct tegra_vi *vi)
+ 	if (va->camctrl_registered)
+ 		misc_deregister(&va->camctrl);
+ 	clk_put(va->emc);
+-	vi->argus = NULL;
++	WRITE_ONCE(vi->argus, NULL);
++	pm_runtime_barrier(vi->dev);	/* BSP 0188: the runtime PM callbacks use va */
+ 	kfree(va);
+ }
+ 
+@@ -1476,6 +1610,12 @@ int tegra_argus_start_streaming(struct tegra_vi_channel *chan)
+ 			goto put_vi;
+ 	}
+ 
++	/* BSP 0188: counted from here; R32 vi2_channel_start_streaming() -> tegra_channel_ec_init() */
++	if (vi->argus) {
++		atomic_inc(&vi->argus->live_bypass);
++		tegra_argus_vi_nostall(vi->argus);
++	}
++
+ 	/* BSP 0177: before the sensor mode, the MIPI calibration and the CIL */
+ 	ret = tegra_argus_sensor_precheck(ac, "precheck", &repaired);
+ 	if (ret < 0) {
+@@ -1546,6 +1686,8 @@ mipi_off:
+ 		tegra_mipi_disable(mipi);
+ 	ac->mipi_on = false;
+ put_csi:
++	if (vi->argus)
++		atomic_dec(&vi->argus->live_bypass);	/* BSP 0188 */
+ 	if (csi)
+ 		pm_runtime_put(csi->dev);
+ put_vi:
+@@ -1601,6 +1743,8 @@ void tegra_argus_stop_streaming(struct tegra_vi_channel *chan)
+ 		tegra_mipi_disable(ac->csi_chan->mipi);
+ 	ac->mipi_on = false;
+ 	ac->streaming = false;
++	if (vi->argus)
++		atomic_dec(&vi->argus->live_bypass);	/* BSP 0188 */
+ 	if (csi)
+ 		pm_runtime_put(csi->dev);
+ 	pm_runtime_put(vi->dev);
+--- a/drivers/staging/media/tegra-video/argus.h
++++ b/drivers/staging/media/tegra-video/argus.h
+@@ -13,6 +13,8 @@ struct tegra_vi_channel;
+ struct v4l2_subdev;
+ 
+ int tegra_vi_argus_init(struct tegra_vi *vi);
++void tegra_vi_argus_runtime_resume(struct tegra_vi *vi);	/* BSP 0188 */
++void tegra_vi_argus_runtime_suspend(struct tegra_vi *vi);
+ void tegra_vi_argus_exit(struct tegra_vi *vi);
+ void tegra_argus_channel_init(struct tegra_vi_channel *chan);
+ int tegra_argus_channel_setup(struct tegra_vi_channel *chan);
+--- a/drivers/staging/media/tegra-video/vi.c
++++ b/drivers/staging/media/tegra-video/vi.c
+@@ -1694,6 +1694,7 @@ static int __maybe_unused vi_runtime_resume(struct device *dev)
+ 		return ret;
+ 	}
+ 
++	tegra_vi_argus_runtime_resume(vi);	/* BSP 0188 */
+ 	return 0;
+ }
+ 
+@@ -1702,6 +1703,7 @@ static int __maybe_unused vi_runtime_suspend(struct device *dev)
+ 	struct tegra_vi *vi = dev_get_drvdata(dev);
+ 
+ 	jnr_crumb(JNR_CRUMB_VI_RPM, 0, 0, 0);	/* BSP 0185 */
++	tegra_vi_argus_runtime_suspend(vi);	/* BSP 0188 */
+ 	clk_disable_unprepare(vi->clk);
+ 	jnr_crumb(JNR_CRUMB_VI_RPM | JNR_CRUMB_END, 0, 0, 0);
+ 

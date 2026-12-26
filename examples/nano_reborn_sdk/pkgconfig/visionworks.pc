@@ -1,0 +1,10 @@
+prefix=/opt/nano-reborn/sdk-kit/visionworks-r32
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: visionworks
+Description: NVIDIA VisionWorks Toolkit
+Version: 1.6.0
+Requires: cudart-10.2
+Libs: -L${libdir} -Wl,-rpath-link,${libdir} -lvisionworks
+Cflags: -I${includedir}

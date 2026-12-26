@@ -1,0 +1,83 @@
+gpu: host1x: nvhost-compat: R32 32-bit layout sync fence create on nvhost-ctrl
+
+0xc020480a is R32 NVHOST32_IOCTL_CTRL_SYNC_FENCE_CREATE (nvhost_ioctl.h:
+_IOWR('H', 10, struct nvhost32_ctrl_sync_fence_create_args)). R32 host1x.c
+nvhost_ioctl_ctrl() converts it to the native request (nr 11, already
+implemented) and copies back only fence_fd. pts points to num_pts { u32 id;
+u32 thresh; } entries; name is a user string of which R32 uses at most 32
+bytes (strncpy_from_user into char[32], NUL-terminated).
+
+Do the same: convert, call the native handler (which validates every
+syncpoint id and returns the R32 sync-fence fd over host1x syncpoint
+fences, as the channel submit fences already do), and return fence_fd.
+Layout and request number are checked with static_assert.
+
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -124,6 +124,18 @@ struct nvhost_ctrl_sync_fence_create_args {
+ 	__u64 name;
+ };
+ 
++/*
++ * R32 nvhost_ioctl.h struct nvhost32_ctrl_sync_fence_create_args, as an arm64
++ * compiler lays it out (pts at 8, fence_fd at 24, size 0x20). R32 host1x.c
++ * converts it to the native one.
++ */
++struct nvhost32_ctrl_sync_fence_create_args {
++	__u32 num_pts;
++	__u64 pts;		/* struct nvhost_ctrl_sync_fence_info * */
++	__u64 name;		/* const char *, at most 32 bytes used */
++	__s32 fence_fd;		/* return value */
++};
++
+ struct nvhost_ctrl_sync_fence_name_args {
+ 	__u64 name;
+ 	__s32 fence_fd;
+@@ -155,6 +167,7 @@ struct nvhost_ctrl_poll_fd_create_args {
+ #define NVHOST_IOCTL_CTRL_GET_VERSION		_IOR(NVHOST_IOCTL_MAGIC, 7, struct nvhost_get_param_args)
+ #define NVHOST_IOCTL_CTRL_SYNCPT_READ_MAX	_IOWR(NVHOST_IOCTL_MAGIC, 8, struct nvhost_ctrl_syncpt_read_args)
+ #define NVHOST_IOCTL_CTRL_SYNCPT_WAITMEX	_IOWR(NVHOST_IOCTL_MAGIC, 9, struct nvhost_ctrl_syncpt_waitmex_args)
++#define NVHOST32_IOCTL_CTRL_SYNC_FENCE_CREATE	_IOWR(NVHOST_IOCTL_MAGIC, 10, struct nvhost32_ctrl_sync_fence_create_args)
+ #define NVHOST_IOCTL_CTRL_SYNC_FENCE_CREATE	_IOWR(NVHOST_IOCTL_MAGIC, 11, struct nvhost_ctrl_sync_fence_create_args)
+ #define NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME	_IOWR(NVHOST_IOCTL_MAGIC, 13, struct nvhost_ctrl_sync_fence_name_args)
+ #define NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS	_IOWR(NVHOST_IOCTL_MAGIC, 14, struct nvhost_ctrl_get_characteristics)
+@@ -206,6 +219,7 @@ static_assert(NVHOST32_IOCTL_CTRL_MODULE_REGRDWR == 0xc0184805);
+ static_assert(NVHOST_IOCTL_CTRL_MODULE_REGRDWR == 0xc020480c);
+ static_assert(NVHOST_IOCTL_CTRL_CHECK_MODULE_SUPPORT == 0xc008480f);
+ #define NVHOST_IOCTL_CTRL_MAX_ARG_SIZE		sizeof(struct nvhost_ctrl_syncpt_waitmex_args)
++static_assert(sizeof(struct nvhost32_ctrl_sync_fence_create_args) <= NVHOST_IOCTL_CTRL_MAX_ARG_SIZE);
+ 
+ #define NVHOST_CHARACTERISTICS_GFILTER				(1 << 0)
+ #define NVHOST_CHARACTERISTICS_RESOURCE_PER_CHANNEL_INSTANCE	(1 << 1)
+@@ -232,6 +246,10 @@ struct sync_fence_info_data {
+ #define SYNC_IOC_FENCE_INFO	_IOWR(SYNC_IOC_MAGIC, 2, struct sync_fence_info_data)
+ 
+ static_assert(sizeof(struct nvhost_ctrl_sync_fence_create_args) == 24);
++static_assert(NVHOST32_IOCTL_CTRL_SYNC_FENCE_CREATE == 0xc020480a);
++static_assert(offsetof(struct nvhost32_ctrl_sync_fence_create_args, pts) == 8);
++static_assert(offsetof(struct nvhost32_ctrl_sync_fence_create_args, name) == 16);
++static_assert(offsetof(struct nvhost32_ctrl_sync_fence_create_args, fence_fd) == 24);
+ static_assert(sizeof(struct nvhost_ctrl_sync_fence_name_args) == 16);
+ static_assert(sizeof(struct nvhost_characteristics) == 32);
+ static_assert(sizeof(struct sync_pt_info) == 80);
+@@ -1388,6 +1406,20 @@ static long nvc_ctrl_dispatch(struct file *filp, struct platform_device *host1x_
+ 		}
+ 		return err;
+ 	}
++	case NVHOST32_IOCTL_CTRL_SYNC_FENCE_CREATE: {
++		/* R32 host1x.c: converted to the native request, fd copied back. */
++		struct nvhost32_ctrl_sync_fence_create_args *args32 = buf;
++		struct nvhost_ctrl_sync_fence_create_args args = {
++			.num_pts = args32->num_pts,
++			.pts = args32->pts,
++			.name = args32->name,
++		};
++		int err = nvc_ctrl_fence_create(&args);
++
++		if (!err)
++			args32->fence_fd = args.fence_fd;
++		return err;
++	}
+ 	case NVHOST_IOCTL_CTRL_SYNC_FENCE_CREATE:
+ 		return nvc_ctrl_fence_create(buf);
+ 	case NVHOST_IOCTL_CTRL_SYNC_FENCE_SET_NAME: {

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NVIDIA Video Player
+Comment=nvgstplayer-1.0 with NVDEC hardware decoding
+Icon=/usr/share/backgrounds/nano-reborn/nano-reborn-logo.svg
+Exec=/usr/libexec/jetson-desktop/nvgstplayer-gui %f
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Player;
+X-Nano-Reborn=jetson-desktop

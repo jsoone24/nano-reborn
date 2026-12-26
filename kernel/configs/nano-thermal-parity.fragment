@@ -1,0 +1,2 @@
+# BSP 0028: PMIC-Die thermal zone sensor (max77620 thermal alarm).
+CONFIG_MAX77620_THERMAL=m

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Exit 0 only if a tegra-drm connector reports a connected display.
+for s in /sys/class/drm/card0-HDMI-A-*/status /sys/class/drm/card0-DP-*/status; do
+	[ -r "$s" ] && [ "$(cat "$s")" = connected ] && exit 0
+done
+exit 1

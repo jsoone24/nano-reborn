@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: chooser for the L4T graphics samples (rebuilt from the MIT-licensed R32.7.6 sources:
+# Wayland variant with an xdg-shell window for GNOME, X11 variant through Xwayland).  All render with the
+# NVIDIA R36 EGL/GLES driver; no Mesa vendor is installed for EGL (diverted by the desktop setup).
+# The R36 driver gave no EGL X11 display under Xwayland: the X11 variant failed with "EGL failed to obtain display"
+# in our test on the Nano.  When the X11 variant is chosen and the Nano Reborn SDK kit's jnr-egl-x11 Xlib platform
+# is installed, this launcher offers that one platform to the demo process only (the mechanism jnr-argus-run uses
+# for argus_camera).  Nothing global changes; JNR_DEMOS_EGL_X11=0 turns it off.
+set -u
+D=/opt/nvidia/graphics_demos
+EGLX=/opt/nano-reborn/sdk-kit/egl-x11
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then W=wayland; else W=x11; fi
+demo_env() { # the demo process only (the zenity chooser keeps the session environment)
+  if [ "$W" = x11 ] && [ "${JNR_DEMOS_EGL_X11:-1}" != 0 ] &&
+     [ -r "$EGLX/json/15_jnr_xlib.json" ] && [ -r "$EGLX/lib/libjnr-egl-xlib.so.1" ]; then
+    export __EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES="$EGLX/json/15_jnr_xlib.json" EGL_PLATFORM=x11
+  fi
+}
+if [ "${1:-}" = --env ]; then   # print the demo environment (tests, jd-batch.sh)
+  demo_env
+  echo "ws=$W platform_files=${__EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES:-} egl_platform=${EGL_PLATFORM:-}"
+  exit 0
+fi
+choice=$(zenity --list --title="NVIDIA Graphics Demos" --width=520 --height=380 \
+  --text="L4T graphics samples (OpenGL ES 2/3 on the Tegra X1 GPU, window system: $W)" \
+  --column=Demo --column=Description \
+  gears "Classic gears (prints FPS after 30 s)" \
+  gearscube "Gears rendered into a texture on a spinning cube" \
+  bubble "Refracting bubble in an environment cube (-fps)" \
+  ctree "Procedural tree with fireflies (-fps)" \
+  eglstreamcube "EGLStream producer/consumer cube" 2>/dev/null) || exit 0
+demo_env
+case "$choice" in
+  gears) exec "$D/$W/gears" 30 ;;
+  bubble|ctree) exec "$D/$W/$choice" -fps ;;
+  gearscube|eglstreamcube) exec "$D/$W/$choice" ;;
+esac

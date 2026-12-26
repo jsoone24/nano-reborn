@@ -1,0 +1,48 @@
+nvgpu 0057: demote the bring-up PMU and VPR diagnostics to nvgpu_log_info.
+
+0039 logs "pmu init/enable_elpg/destroy" at info level on every GPU power-on,
+i.e. every railgate cycle, and 0050 logs JNR_VPR_INFO on every VPR fetch. They
+were bring-up probes, not production messages. Both stay available through the
+nvgpu debug log mask (gpu_dbg_info), which the VPR step scripts must enable
+before grepping JNR_VPR_INFO.
+
+--- a/drivers/gpu/nvgpu/common/fb/fb_gm20b.c
++++ b/drivers/gpu/nvgpu/common/fb/fb_gm20b.c
+@@ -290,7 +290,7 @@ int gm20b_fb_vpr_info_fetch(struct gk20a *g)
+ 		w1 = gk20a_readl(g, fb_mmu_vpr_info_r());
+ 		w2 = gk20a_readl(g, fb_mmu_vpr_info_r());
+ 		w3 = gk20a_readl(g, fb_mmu_vpr_info_r());
+-		nvgpu_info(g, "JNR_VPR_INFO addr_lo %08x addr_hi %08x cya_lo %08x cya_hi %08x",
++		nvgpu_log_info(g, "JNR_VPR_INFO addr_lo %08x addr_hi %08x cya_lo %08x cya_hi %08x",
+ 			   w0, w1, w2, w3);
+ 	}
+ 
+--- a/drivers/gpu/nvgpu/common/pmu/pmu.c
++++ b/drivers/gpu/nvgpu/common/pmu/pmu.c
+@@ -299,7 +299,7 @@ int nvgpu_init_pmu_support(struct gk20a *g)
+ 	nvgpu_log_fn(g, " ");
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
+ 	/* Diagnose the power-on after railgate. */
+-	nvgpu_info(g, "pmu init: initialized=%d support_pmu=%d state=%u isr=%d",
++	nvgpu_log_info(g, "pmu init: initialized=%d support_pmu=%d state=%u isr=%d",
+ 		   pmu->initialized, g->support_pmu, pmu->pmu_state,
+ 		   pmu->isr_enabled);
+ #endif
+@@ -448,7 +448,7 @@ static void pmu_setup_hw_enable_elpg(struct gk20a *g)
+ 
+ 	pmu->initialized = true;
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
+-	nvgpu_info(g, "pmu enable_elpg: initialized=1");
++	nvgpu_log_info(g, "pmu enable_elpg: initialized=1");
+ #endif
+ 	nvgpu_pmu_state_change(g, PMU_STATE_STARTED, false);
+ 
+@@ -569,7 +569,7 @@ int nvgpu_pmu_destroy(struct gk20a *g)
+ 
+ 	nvgpu_log_fn(g, " ");
+ #ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
+-	nvgpu_info(g, "pmu destroy: initialized=%d support_pmu=%d state=%u",
++	nvgpu_log_info(g, "pmu destroy: initialized=%d support_pmu=%d state=%u",
+ 		   pmu->initialized, g->support_pmu, pmu->pmu_state);
+ #endif
+ 

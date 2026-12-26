@@ -1,0 +1,33 @@
+{
+  "layer": "v4l",
+  "provenance": "Versions, sizes and SHA-256 from Ubuntu's signed arm64 package indexes. The packages are unpacked, not installed.",
+  "packages": [
+    {
+      "package": "libv4l-0t64",
+      "version": "1.26.1-4build3",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/v/v4l-utils/libv4l-0t64_1.26.1-4build3_arm64.deb",
+      "filename": "libv4l-0t64_1.26.1-4build3_arm64.deb",
+      "bytes": 46392,
+      "sha256": "0efed54458a4a3da075defb2675b243d7123115d26219ea2ffb88750e777f0e3"
+    },
+    {
+      "package": "libv4lconvert0t64",
+      "version": "1.26.1-4build3",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/v/v4l-utils/libv4lconvert0t64_1.26.1-4build3_arm64.deb",
+      "filename": "libv4lconvert0t64_1.26.1-4build3_arm64.deb",
+      "bytes": 88632,
+      "sha256": "cfb01d4343d1ed4a92476df431d4ef89f6871708c8befd6ef8e711a40dfc0808"
+    },
+    {
+      "package": "libjpeg-turbo8",
+      "version": "2.1.5-2ubuntu2",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libj/libjpeg-turbo/libjpeg-turbo8_2.1.5-2ubuntu2_arm64.deb",
+      "filename": "libjpeg-turbo8_2.1.5-2ubuntu2_arm64.deb",
+      "bytes": 162812,
+      "sha256": "119ddd97c19d970c5e21b97cff353afef138b05f1a3bd9e2c01b814dd193adce"
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+--- a/nvmap_alloc.c
++++ b/nvmap_alloc.c
+@@ -591,53 +591,26 @@
+ 
+ static int nvmap_heap_pgalloc(struct nvmap_client *client,
+-			struct nvmap_handle *h, unsigned long type)
+-{
+-	size_t size = h->size;
+-	struct page **pages;
+-	struct device *dma_dev;
+-	DEFINE_DMA_ATTRS(attrs);
+-	dma_addr_t pa;
+-
+-	dma_dev = nvmap_heap_pgalloc_dev(type);
+-	if (IS_ERR(dma_dev))
+-		return PTR_ERR(dma_dev);
+-
+-	dma_set_attr(DMA_ATTR_ALLOC_EXACT_SIZE, __DMA_ATTR(attrs));
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
+-	dma_set_attr(DMA_ATTR_ALLOC_SINGLE_PAGES, __DMA_ATTR(attrs));
+-#endif
+-
+-	pages = dma_alloc_attrs(dma_dev, size, &pa,
+-			GFP_KERNEL, __DMA_ATTR(attrs));
+-	if (dma_mapping_error(dma_dev, pa))
+-		return -ENOMEM;
+-
+-	h->pgalloc.pages = pages;
+-	h->pgalloc.contig = 0;
+-	atomic_set(&h->pgalloc.ndirty, 0);
+-	return 0;
++                             struct nvmap_handle *h, unsigned long type)
++{
++ struct device *device = nvmap_heap_pgalloc_dev(type);
++ (void)client;
++ (void)h;
++ if (IS_ERR(device))
++  return PTR_ERR(device);
++ /* No modern protected page-vector provider is bound yet. The upstream
++  * SINGLE_PAGES hint is not R32's NOMAP/EXACT_SIZE bitmap protocol.
++  * Never publish ordinary coherent/buddy pages as protected backing.
++  */
++ return -EOPNOTSUPP;
+ }
+ 
+ static int nvmap_heap_pgfree(struct nvmap_handle *h)
+ {
+-	size_t size = h->size;
+-	struct device *dma_dev;
+-	DEFINE_DMA_ATTRS(attrs);
+-	dma_addr_t pa = ~(dma_addr_t)0;
+-
+-	dma_dev = nvmap_heap_pgalloc_dev(h->heap_type);
+-	if (IS_ERR(dma_dev))
+-		return PTR_ERR(dma_dev);
+-
+-	dma_set_attr(DMA_ATTR_ALLOC_EXACT_SIZE, __DMA_ATTR(attrs));
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
+-	dma_set_attr(DMA_ATTR_ALLOC_SINGLE_PAGES, __DMA_ATTR(attrs));
+-#endif
+-
+-	dma_free_attrs(dma_dev, size, h->pgalloc.pages, pa,
+-		       __DMA_ATTR(attrs));
+-
+-	h->pgalloc.pages = NULL;
+-	return 0;
++ if (h->heap_type != NVMAP_HEAP_CARVEOUT_VPR)
++  return -EINVAL;
++ /* No original protected supplier tuple exists in this version. Retain all
++  * owners instead of relooking up a device or falling into buddy-page free.
++  */
++ return -EOPNOTSUPP;
+ }
+ static void alloc_handle(struct nvmap_client *client,
+@@ -931,4 +904,15 @@
+ 	struct nvmap_handle_dmabuf_priv *curr, *next;
+ 
++ /* Protected-page admission must precede private callbacks, tree removal,
++  * statistics and any page mutation. This is a retained zero-ref owner,
++  * not a completed free or a working protected allocation.
++  * A future provider must replace this gate together with two-phase teardown.
++  */
++ if (h->alloc && h->heap_pgalloc &&
++     (h->heap_type & (NVMAP_HEAP_CARVEOUT_VPR |
++                     NVMAP_HEAP_CARVEOUT_IVM_VPR)) &&
++     nvmap_heap_pgfree(h))
++  return;
++
+ 	list_for_each_entry_safe(curr, next, &h->dmabuf_priv, list) {
+ 		curr->priv_release(curr->priv);

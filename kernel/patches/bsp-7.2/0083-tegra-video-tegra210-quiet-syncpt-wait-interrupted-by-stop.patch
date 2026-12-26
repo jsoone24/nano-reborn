@@ -1,0 +1,53 @@
+media: tegra-video: tegra210: do not log syncpt waits interrupted by stop
+
+A wait interrupted at stream-off is the normal stop path, not a capture fault.
+
+Skip only the error line when the wait was interrupted (-ERESTARTSYS/-EINTR)
+and the kthread is being stopped. The syncpoint increments, the VI/CSI
+recovery and the VB2_BUF_STATE_ERROR return are unchanged, and real timeouts
+(-EAGAIN) or interrupted waits outside a stop are still logged, so the log
+only carries real faults.
+
+--- a/drivers/staging/media/tegra-video/tegra210.c
++++ b/drivers/staging/media/tegra-video/tegra210.c
+@@ -436,6 +436,19 @@ static void tegra_channel_vi_buffer_setup(struct tegra_vi_channel *chan,
+ 	vi_csi_write(chan, portno, TEGRA_VI_CSI_SURFACE1_STRIDE, bytesperline);
+ }
+ 
++/*
++ * kthread_stop() sets TIF_NOTIFY_SIGNAL on the capture kthreads, so an
++ * interruptible host1x_syncpt_wait() that is still pending when streaming
++ * stops returns -ERESTARTSYS. That is the normal stop path, not a capture
++ * fault: the syncpoint/recovery bookkeeping still runs, only the error line
++ * is skipped. Real timeouts (-EAGAIN) and any wait error outside a stop are
++ * still logged.
++ */
++static bool tegra_channel_wait_stopped(int err)
++{
++	return (err == -ERESTARTSYS || err == -EINTR) && kthread_should_stop();
++}
++
+ static int tegra_channel_capture_frame(struct tegra_vi_channel *chan,
+ 				       struct tegra_channel_buffer *buf)
+ {
+@@ -516,8 +529,9 @@ static int tegra_channel_capture_frame(struct tegra_vi_channel *chan,
+ 	}
+ 
+ 	if (capture_timedout) {
+-		dev_err_ratelimited(&chan->video.dev,
+-				    "frame start syncpt timeout: %d\n", err);
++		if (!tegra_channel_wait_stopped(err))
++			dev_err_ratelimited(&chan->video.dev,
++					    "frame start syncpt timeout: %d\n", err);
+ 		release_buffer(chan, buf, VB2_BUF_STATE_ERROR);
+ 		return err;
+ 	}
+@@ -558,7 +572,7 @@ static void tegra_channel_capture_done(struct tegra_vi_channel *chan,
+ 		}
+ 	}
+ 
+-	if (capture_timedout)
++	if (capture_timedout && !tegra_channel_wait_stopped(ret))
+ 		dev_err_ratelimited(&chan->video.dev,
+ 				    "MW_ACK_DONE syncpt timeout: %d\n", ret);
+ 	release_buffer(chan, buf, state);

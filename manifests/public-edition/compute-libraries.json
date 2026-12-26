@@ -1,0 +1,1077 @@
+{
+ "schema": "nano-reborn-compute-libraries-v1",
+ "note": "NVIDIA's compute libraries of each edition, derived by scripts/nvidia_compute_libs.py: file names, SHA-256, size and the published archive of each file, and the links beside them. sha256 is that of the unmodified archive member. 'left_out': files of the same packages that are not installed, with the reason. 'driver_links': names in this directory that point to the driver bundle /opt/nvidia-gfx-r36/current/lib. 'built-from-source' is a project build. 'nvjitlink_replace': nvJitLink of the CUDA 12.9 toolkit in the place of the 12.2 file, because nvJitLink must be at least as new as its newest input (nvJitLink documentation, Compatibility).",
+ "editions": {
+  "full": {
+   "id": "c1-7a3db7f2887e",
+   "files": [
+    {
+     "file": "libcheckpoint.so",
+     "sha256": "edbe20146423a7ed9038a2844fb51acbb241692c7632f0a534c4be0b43cb1d63",
+     "size": 1335672,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-11.8.87-archive.tar.xz",
+      "version": "11.8.87",
+      "archive_sha256": "a7d2b993dcfdec7bf24cd8e7cee292679bc351d95bc58e99e3394593f708fa80",
+      "member": "cuda_cupti-linux-aarch64-11.8.87-archive/lib/libcheckpoint.so"
+     }
+    },
+    {
+     "file": "libcublas.so.11.6.6.84",
+     "sha256": "6c7e2685e3ca8bf66b776e7c5eabe4dc762b4ee50c5912ccf4d9736d024dc09f",
+     "size": 168574840,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcublas-11-4",
+      "version": "11.6.6.84-1",
+      "deb_sha256": "53de2203b45dc2e47472c9a48e2dd6c5d11b78a9ee94a1d8e5707e11feffe703",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libcublas.so.11.6.6.84"
+     }
+    },
+    {
+     "file": "libcublasLt.so.11.6.6.84",
+     "sha256": "1d59a97569a4b727a2a1969e451107716ebe4b11d4868780d04cf20d9b73b69c",
+     "size": 373884448,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcublas-11-4",
+      "version": "11.6.6.84-1",
+      "deb_sha256": "53de2203b45dc2e47472c9a48e2dd6c5d11b78a9ee94a1d8e5707e11feffe703",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libcublasLt.so.11.6.6.84"
+     }
+    },
+    {
+     "file": "libcudart.so.11.8.89",
+     "sha256": "9f04715c3616dfbe053666188810474b6756ab4ab4f11e85fdfd9eda55269621",
+     "size": 691288,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cudart-linux-aarch64-11.8.89-archive.tar.xz",
+      "version": "11.8.89",
+      "archive_sha256": "e7622a46261df6424e8cd892e1631ef3bbfae90d0aace4a63fd35cdcffa9c788",
+      "member": "cuda_cudart-linux-aarch64-11.8.89-archive/lib/libcudart.so.11.8.89"
+     }
+    },
+    {
+     "file": "libcudla.so.1.0.0",
+     "sha256": "9d938993bb5d03fc9d0f2164522389dd981bde7702e665966591ee31ee3af75f",
+     "source": {
+      "kind": "built-from-source"
+     },
+     "size": 70072
+    },
+    {
+     "file": "libcudnn.so.8.6.0",
+     "sha256": "08005c522aa4718df558bb625f0214cb5c0dfd92b6b93dcc3b44c3f5c7732f53",
+     "size": 153408,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcudnn8",
+      "version": "8.6.0.166-1+cuda11.4",
+      "deb_sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee",
+      "member": "usr/lib/aarch64-linux-gnu/libcudnn.so.8.6.0"
+     }
+    },
+    {
+     "file": "libcudnn_adv_infer.so.8.6.0",
+     "sha256": "cc4a86a58da53f4b13a8d91fdccc34aeac57d16df6c189e9e9b90e9291055748",
+     "size": 145739568,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcudnn8",
+      "version": "8.6.0.166-1+cuda11.4",
+      "deb_sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee",
+      "member": "usr/lib/aarch64-linux-gnu/libcudnn_adv_infer.so.8.6.0"
+     }
+    },
+    {
+     "file": "libcudnn_adv_train.so.8.6.0",
+     "sha256": "387050e18c4084edebbcfa2f69be100008359be15dfeaef62edde583eaf5408d",
+     "size": 110856728,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcudnn8",
+      "version": "8.6.0.166-1+cuda11.4",
+      "deb_sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee",
+      "member": "usr/lib/aarch64-linux-gnu/libcudnn_adv_train.so.8.6.0"
+     }
+    },
+    {
+     "file": "libcudnn_cnn_infer.so.8.6.0",
+     "sha256": "fca05bc93c35efe6a14cae6eee3c095c62d454813d6b622825a8a0932411e302",
+     "size": 627051944,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcudnn8",
+      "version": "8.6.0.166-1+cuda11.4",
+      "deb_sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee",
+      "member": "usr/lib/aarch64-linux-gnu/libcudnn_cnn_infer.so.8.6.0"
+     }
+    },
+    {
+     "file": "libcudnn_cnn_train.so.8.6.0",
+     "sha256": "6d9b784b8aeb4b196b2f9cc467707840e2cef54e3bff60dd285ef0fe89ffab6d",
+     "size": 111776200,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcudnn8",
+      "version": "8.6.0.166-1+cuda11.4",
+      "deb_sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee",
+      "member": "usr/lib/aarch64-linux-gnu/libcudnn_cnn_train.so.8.6.0"
+     }
+    },
+    {
+     "file": "libcudnn_ops_infer.so.8.6.0",
+     "sha256": "becc60ae2500e901fce52735bb1f9e71348247421dd739cb450a9a6793223e4e",
+     "size": 94841536,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcudnn8",
+      "version": "8.6.0.166-1+cuda11.4",
+      "deb_sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee",
+      "member": "usr/lib/aarch64-linux-gnu/libcudnn_ops_infer.so.8.6.0"
+     }
+    },
+    {
+     "file": "libcudnn_ops_train.so.8.6.0",
+     "sha256": "9e032d22e0a9a597dfae016225a7e9887e7266b194ef871820cdc5b7ec2da8dc",
+     "size": 78283008,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcudnn8",
+      "version": "8.6.0.166-1+cuda11.4",
+      "deb_sha256": "4a679b9676d4d1bfd2d7a3572eefc916706219ad006e38a8fd2377067fd635ee",
+      "member": "usr/lib/aarch64-linux-gnu/libcudnn_ops_train.so.8.6.0"
+     }
+    },
+    {
+     "file": "libcufft.so.10.6.0.202",
+     "sha256": "45aecf75f37f5b94b462c7cdc09ff33fea6b5d824935f8981bf6d548ee8eb731",
+     "size": 175320992,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcufft-11-4",
+      "version": "10.6.0.202-1",
+      "deb_sha256": "87f2161d58e3766f4d1ac695dae673ad6bad0e0e8a5f9866506dccae6c72219f",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libcufft.so.10.6.0.202"
+     }
+    },
+    {
+     "file": "libcufftw.so.10.6.0.202",
+     "sha256": "2bc7649bcdc4b860ad9f086657e346c4b110dc9532aab007db3b3d394b34f713",
+     "size": 773552,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcufft-11-4",
+      "version": "10.6.0.202-1",
+      "deb_sha256": "87f2161d58e3766f4d1ac695dae673ad6bad0e0e8a5f9866506dccae6c72219f",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libcufftw.so.10.6.0.202"
+     }
+    },
+    {
+     "file": "libcupti.so.2022.3.0",
+     "sha256": "743ec9b67776487acb1e97616e0f2f4680310b140e54faf9f2c74e14441fdce1",
+     "size": 6297536,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-11.8.87-archive.tar.xz",
+      "version": "11.8.87",
+      "archive_sha256": "a7d2b993dcfdec7bf24cd8e7cee292679bc351d95bc58e99e3394593f708fa80",
+      "member": "cuda_cupti-linux-aarch64-11.8.87-archive/lib/libcupti.so.2022.3.0"
+     }
+    },
+    {
+     "file": "libcurand.so.10.2.5.297",
+     "sha256": "5181cc053097d27a237f5757e8b417454f26083b63577b7c015031187ed9c3bd",
+     "size": 77999248,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcurand-11-4",
+      "version": "10.2.5.297-1",
+      "deb_sha256": "d4e0025162c0c68d792b373f50843328234918e450258873f6325630580af692",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libcurand.so.10.2.5.297"
+     }
+    },
+    {
+     "file": "libcusolver.so.11.2.0.297",
+     "sha256": "8ee14d5cca87e4daab4460de09f1c19e696f83e4fbcc323d4314564a960a68b0",
+     "size": 219449536,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcusolver-11-4",
+      "version": "11.2.0.297-1",
+      "deb_sha256": "f2e39c718793bfbe6dd99bac3ccf8029b7f869bb92160fce5b281e32b4535c6e",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libcusolver.so.11.2.0.297"
+     }
+    },
+    {
+     "file": "libcusparse.so.11.6.0.299",
+     "sha256": "bfd0610712d2fcfd5ce5d55ce686e88c4e0c587a82500d5b5442b295f4941f9a",
+     "size": 231275008,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcusparse-11-4",
+      "version": "11.6.0.299-1",
+      "deb_sha256": "b1fedfac989075df9dfa3c36977df61fd3f3f1969bef10c451d03b3801dda04a",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libcusparse.so.11.6.0.299"
+     }
+    },
+    {
+     "file": "libnvblas.so.11.6.6.84",
+     "sha256": "60b2ebd983165b93cfa9cc44340fd2271a4639c6a4918cc30b992e67deda2532",
+     "size": 740872,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcublas-11-4",
+      "version": "11.6.6.84-1",
+      "deb_sha256": "53de2203b45dc2e47472c9a48e2dd6c5d11b78a9ee94a1d8e5707e11feffe703",
+      "member": "usr/local/cuda-11.4/targets/aarch64-linux/lib/libnvblas.so.11.6.6.84"
+     }
+    },
+    {
+     "file": "libnvdla_compiler.so",
+     "sha256": "c21986bed8d48a5ef11928aa54a500cd14a997d1d0bed99edf4d161d1c778bec",
+     "size": 8159168,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "nvidia-l4t-dla-compiler",
+      "version": "36.4.4-20250616085344",
+      "deb_sha256": "01f0453a154e077a468c9bfb9b19c817cb130d207cd82d1d57487ffffe7c65b9",
+      "member": "usr/lib/aarch64-linux-gnu/nvidia/libnvdla_compiler.so"
+     }
+    },
+    {
+     "file": "libnvinfer.so.8.5.2",
+     "sha256": "4536788450d9a11f98701aa05021116ef13efd99f9318a03c01a2bc014d1c6ca",
+     "size": 215170200,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libnvinfer8",
+      "version": "8.5.2-1+cuda11.4",
+      "deb_sha256": "55012013528106fca0fb0fd3dbf73a54b8e441567fe7144d1523e5609f036c31",
+      "member": "usr/lib/aarch64-linux-gnu/libnvinfer.so.8.5.2"
+     }
+    },
+    {
+     "file": "libnvinfer_builder_resource.so.8.5.2",
+     "sha256": "d2b5f327256cea80c6a99267c086b4a921a41d45dafcd19fceb07b90a2abb21c",
+     "size": 85794528,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libnvinfer8",
+      "version": "8.5.2-1+cuda11.4",
+      "deb_sha256": "55012013528106fca0fb0fd3dbf73a54b8e441567fe7144d1523e5609f036c31",
+      "member": "usr/lib/aarch64-linux-gnu/libnvinfer_builder_resource.so.8.5.2"
+     }
+    },
+    {
+     "file": "libnvinfer_plugin.so.8.5.2",
+     "sha256": "5a30c8e46ba47c3a93eb825ad0a27cbe969fb6f174ea963e4d22dfe33630097a",
+     "size": 21032368,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libnvinfer-plugin8",
+      "version": "8.5.2-1+cuda11.4",
+      "deb_sha256": "3026cff562d367e35ad25f7d1dde555eea63283317784baa03dd23ef96616db1",
+      "member": "usr/lib/aarch64-linux-gnu/libnvinfer_plugin.so.8.5.2"
+     }
+    },
+    {
+     "file": "libnvonnxparser.so.8.5.2",
+     "sha256": "18b30940d7bdf3dc01c25f512512198a4649f5c51872c2d54e1d7e9b7efc7266",
+     "size": 2871472,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libnvonnxparsers8",
+      "version": "8.5.2-1+cuda11.4",
+      "deb_sha256": "7cd2c461c0ef020853c4df618d0e57ca33bb889d019a691696dba293ac11bbc8",
+      "member": "usr/lib/aarch64-linux-gnu/libnvonnxparser.so.8.5.2"
+     }
+    },
+    {
+     "file": "libnvparsers.so.8.5.2",
+     "sha256": "05ecab9ef155698ddaf6d1cd6573d32d3d3a69ddc4c31aaae2d26de3044fe8b5",
+     "size": 3539248,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libnvparsers8",
+      "version": "8.5.2-1+cuda11.4",
+      "deb_sha256": "5ef03cac6744145037eb6ea00b63eaf4d99a04c41800fc5d76252d55bcc09801",
+      "member": "usr/lib/aarch64-linux-gnu/libnvparsers.so.8.5.2"
+     }
+    },
+    {
+     "file": "libnvperf_host.so",
+     "sha256": "77413ad2dc6cda82529c4dbd87a29fe695b1f386733e51878f1dc360aeb953c5",
+     "size": 24658416,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-11.8.87-archive.tar.xz",
+      "version": "11.8.87",
+      "archive_sha256": "a7d2b993dcfdec7bf24cd8e7cee292679bc351d95bc58e99e3394593f708fa80",
+      "member": "cuda_cupti-linux-aarch64-11.8.87-archive/lib/libnvperf_host.so"
+     }
+    },
+    {
+     "file": "libnvperf_target.so",
+     "sha256": "72af8272d489e1d84546715c547f1810d71c0a648feb15c61514b0987545ad48",
+     "size": 3398272,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-11.8.87-archive.tar.xz",
+      "version": "11.8.87",
+      "archive_sha256": "a7d2b993dcfdec7bf24cd8e7cee292679bc351d95bc58e99e3394593f708fa80",
+      "member": "cuda_cupti-linux-aarch64-11.8.87-archive/lib/libnvperf_target.so"
+     }
+    },
+    {
+     "file": "libnvrtc-builtins.so.11.8.89",
+     "sha256": "9fadf17e3c4020c46e8027c037542076acfc590be3c1460bdedb7ac9d05b1ba3",
+     "size": 7718712,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_nvrtc-linux-aarch64-11.8.89-archive.tar.xz",
+      "version": "11.8.89",
+      "archive_sha256": "89f3f8067b1a5812b0c46a24b4a82864516bf7026c951f8ccfe91c2b7c430596",
+      "member": "cuda_nvrtc-linux-aarch64-11.8.89-archive/lib/libnvrtc-builtins.so.11.8.89"
+     }
+    },
+    {
+     "file": "libnvrtc.so.11.8.89",
+     "sha256": "cb86903b6396d1d830d9e89763441d8efe1cd73c40c1bc66fa0a66ba3ff28d42",
+     "size": 49908144,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_nvrtc-linux-aarch64-11.8.89-archive.tar.xz",
+      "version": "11.8.89",
+      "archive_sha256": "89f3f8067b1a5812b0c46a24b4a82864516bf7026c951f8ccfe91c2b7c430596",
+      "member": "cuda_nvrtc-linux-aarch64-11.8.89-archive/lib/libnvrtc.so.11.8.89"
+     }
+    },
+    {
+     "file": "libpcsamplingutil.so",
+     "sha256": "803cf8d0ed7d164322c68968d9299ee4ed1eb0a18b92c87e1929ff72603f864c",
+     "size": 937192,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-11.8.87-archive.tar.xz",
+      "version": "11.8.87",
+      "archive_sha256": "a7d2b993dcfdec7bf24cd8e7cee292679bc351d95bc58e99e3394593f708fa80",
+      "member": "cuda_cupti-linux-aarch64-11.8.87-archive/lib/libpcsamplingutil.so"
+     }
+    }
+   ],
+   "links": [
+    {
+     "link": "libcublas.so",
+     "target": "libcublas.so.11"
+    },
+    {
+     "link": "libcublas.so.11",
+     "target": "libcublas.so.11.6.6.84"
+    },
+    {
+     "link": "libcublasLt.so",
+     "target": "libcublasLt.so.11"
+    },
+    {
+     "link": "libcublasLt.so.11",
+     "target": "libcublasLt.so.11.6.6.84"
+    },
+    {
+     "link": "libcudart.so",
+     "target": "libcudart.so.11.0"
+    },
+    {
+     "link": "libcudart.so.11.0",
+     "target": "libcudart.so.11.8.89"
+    },
+    {
+     "link": "libcudla.so.1",
+     "target": "libcudla.so.1.0.0"
+    },
+    {
+     "link": "libcudnn.so",
+     "target": "libcudnn.so.8"
+    },
+    {
+     "link": "libcudnn.so.8",
+     "target": "libcudnn.so.8.6.0"
+    },
+    {
+     "link": "libcudnn_adv_infer.so",
+     "target": "libcudnn_adv_infer.so.8"
+    },
+    {
+     "link": "libcudnn_adv_infer.so.8",
+     "target": "libcudnn_adv_infer.so.8.6.0"
+    },
+    {
+     "link": "libcudnn_adv_train.so",
+     "target": "libcudnn_adv_train.so.8"
+    },
+    {
+     "link": "libcudnn_adv_train.so.8",
+     "target": "libcudnn_adv_train.so.8.6.0"
+    },
+    {
+     "link": "libcudnn_cnn_infer.so",
+     "target": "libcudnn_cnn_infer.so.8"
+    },
+    {
+     "link": "libcudnn_cnn_infer.so.8",
+     "target": "libcudnn_cnn_infer.so.8.6.0"
+    },
+    {
+     "link": "libcudnn_cnn_train.so",
+     "target": "libcudnn_cnn_train.so.8"
+    },
+    {
+     "link": "libcudnn_cnn_train.so.8",
+     "target": "libcudnn_cnn_train.so.8.6.0"
+    },
+    {
+     "link": "libcudnn_ops_infer.so",
+     "target": "libcudnn_ops_infer.so.8"
+    },
+    {
+     "link": "libcudnn_ops_infer.so.8",
+     "target": "libcudnn_ops_infer.so.8.6.0"
+    },
+    {
+     "link": "libcudnn_ops_train.so",
+     "target": "libcudnn_ops_train.so.8"
+    },
+    {
+     "link": "libcudnn_ops_train.so.8",
+     "target": "libcudnn_ops_train.so.8.6.0"
+    },
+    {
+     "link": "libcufft.so",
+     "target": "libcufft.so.10"
+    },
+    {
+     "link": "libcufft.so.10",
+     "target": "libcufft.so.10.6.0.202"
+    },
+    {
+     "link": "libcufftw.so",
+     "target": "libcufftw.so.10"
+    },
+    {
+     "link": "libcufftw.so.10",
+     "target": "libcufftw.so.10.6.0.202"
+    },
+    {
+     "link": "libcupti.so",
+     "target": "libcupti.so.11.8"
+    },
+    {
+     "link": "libcupti.so.11.8",
+     "target": "libcupti.so.2022.3.0"
+    },
+    {
+     "link": "libcurand.so",
+     "target": "libcurand.so.10"
+    },
+    {
+     "link": "libcurand.so.10",
+     "target": "libcurand.so.10.2.5.297"
+    },
+    {
+     "link": "libcusolver.so",
+     "target": "libcusolver.so.11"
+    },
+    {
+     "link": "libcusolver.so.11",
+     "target": "libcusolver.so.11.2.0.297"
+    },
+    {
+     "link": "libcusparse.so",
+     "target": "libcusparse.so.11"
+    },
+    {
+     "link": "libcusparse.so.11",
+     "target": "libcusparse.so.11.6.0.299"
+    },
+    {
+     "link": "libnvblas.so",
+     "target": "libnvblas.so.11"
+    },
+    {
+     "link": "libnvblas.so.11",
+     "target": "libnvblas.so.11.6.6.84"
+    },
+    {
+     "link": "libnvcaffe_parser.so.8",
+     "target": "libnvparsers.so.8.5.2"
+    },
+    {
+     "link": "libnvcaffe_parser.so.8.5.2",
+     "target": "libnvparsers.so.8.5.2"
+    },
+    {
+     "link": "libnvinfer.so.8",
+     "target": "libnvinfer.so.8.5.2"
+    },
+    {
+     "link": "libnvinfer_plugin.so.8",
+     "target": "libnvinfer_plugin.so.8.5.2"
+    },
+    {
+     "link": "libnvonnxparser.so.8",
+     "target": "libnvonnxparser.so.8.5.2"
+    },
+    {
+     "link": "libnvparsers.so.8",
+     "target": "libnvparsers.so.8.5.2"
+    },
+    {
+     "link": "libnvrtc-builtins.so",
+     "target": "libnvrtc-builtins.so.11.8"
+    },
+    {
+     "link": "libnvrtc-builtins.so.11.8",
+     "target": "libnvrtc-builtins.so.11.8.89"
+    },
+    {
+     "link": "libnvrtc.so",
+     "target": "libnvrtc.so.11.2"
+    },
+    {
+     "link": "libnvrtc.so.11.2",
+     "target": "libnvrtc.so.11.8.89"
+    }
+   ],
+   "left_out": [
+    {
+     "file": "libcusolverMg.so.11",
+     "why": "cuSolverMG is the API for a single node with several GPUs (cuSOLVER documentation, Introduction); the board has one"
+    },
+    {
+     "file": "libcusolverMg.so.11.2.0.297",
+     "why": "cuSolverMG is the API for a single node with several GPUs (cuSOLVER documentation, Introduction); the board has one"
+    }
+   ],
+   "driver_links": [
+    "libcuda.so",
+    "libcuda.so.1"
+   ]
+  },
+  "modern": {
+   "id": "c1-6a0df8575d6e",
+   "files": [
+    {
+     "file": "libcheckpoint.so",
+     "sha256": "a78e0c4092b88b5998080724aad3817771fa3d869584e02f850347631f9f9f2f",
+     "size": 1117344,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-12.9.79-archive.tar.xz",
+      "version": "12.9.79",
+      "archive_sha256": "74a884691b2c7e5c8db8bd2a38143fc82f7502f0dd484051809df7953f7ae719",
+      "member": "cuda_cupti-linux-aarch64-12.9.79-archive/lib/libcheckpoint.so"
+     }
+    },
+    {
+     "file": "libcublas.so.12.2.5.6",
+     "sha256": "8df13499afada01e4441c16b7c3678d22b1dc1ac2233d519cb057bc04c341acf",
+     "size": 122347448,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcublas-12-2",
+      "version": "12.2.5.6-1",
+      "deb_sha256": "0c49c8ee2198b33e39d15422f0dd2f50671057c26c84c19a5e4876864d9a0b4d",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libcublas.so.12.2.5.6"
+     }
+    },
+    {
+     "file": "libcublasLt.so.12.2.5.6",
+     "sha256": "55488e6125230ed91e44a2108c80724e72e8a5ab7f59c5850885ba32a28f4a1d",
+     "size": 454665808,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcublas-12-2",
+      "version": "12.2.5.6-1",
+      "deb_sha256": "0c49c8ee2198b33e39d15422f0dd2f50671057c26c84c19a5e4876864d9a0b4d",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libcublasLt.so.12.2.5.6"
+     }
+    },
+    {
+     "file": "libcudart.so.12.9.79",
+     "sha256": "ccbed6305eab9acf58f47dc56a636946cc7c1f97a26fb07080a9d368612a0056",
+     "size": 825248,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cudart-linux-aarch64-12.9.79-archive.tar.xz",
+      "version": "12.9.79",
+      "archive_sha256": "f893e2c72be81b0d0e3bc33827c785a96db15fd5aafdc51cc187f3df6fdbb657",
+      "member": "cuda_cudart-linux-aarch64-12.9.79-archive/lib/libcudart.so.12.9.79"
+     }
+    },
+    {
+     "file": "libcudnn.so.9.10.2",
+     "sha256": "9d8fbfee3a7d36098d82609abc2dfdb2ae9fc999969083d651ba4d4758a118ec",
+     "size": 149296,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcudnn_adv.so.9.10.2",
+     "sha256": "0e442c417c264a42f040afba6b89307d1354e3fed32ea19c7efde1cb78f130e7",
+     "size": 337518688,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn_adv.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcudnn_cnn.so.9.10.2",
+     "sha256": "68675165ab5cc689431d1c22ba752382f08be3ec6817c54cc142a5dbc5e7c36a",
+     "size": 6967504,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn_cnn.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcudnn_engines_precompiled.so.9.10.2",
+     "sha256": "bf0323fd76099eb2cb3d8aceb0da2d48f90a1d44530ef2ded9c243e0e81e0ee0",
+     "size": 606792552,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn_engines_precompiled.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcudnn_engines_runtime_compiled.so.9.10.2",
+     "sha256": "797d23e344d4de897ff4af43b1a9c6f5e83abc9db254bc8ce97aaafc6dc68a31",
+     "size": 21435560,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn_engines_runtime_compiled.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcudnn_graph.so.9.10.2",
+     "sha256": "ce39fc28b2710dc0f07ca127e59ff09e58bac92d70c566602a7e520e69a7bda9",
+     "size": 3854768,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn_graph.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcudnn_heuristic.so.9.10.2",
+     "sha256": "ab8944f1948d2dc636942b37a1c25c5ecd747500639b44c0efba2c1d1296f290",
+     "size": 55714912,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn_heuristic.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcudnn_ops.so.9.10.2",
+     "sha256": "b8acf7eab3fe2dba409f86aa2e889174a8fcd1d8a3b78feb4051c0a1d3f9b184",
+     "size": 175306560,
+     "source": {
+      "kind": "redist",
+      "archive": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive.tar.xz",
+      "version": "9.10.2.21",
+      "archive_sha256": "1bb3df3c05480832b0498e317996b54ea8a48a3b6ec5f8c734d02302093d43d9",
+      "member": "cudnn-linux-aarch64-9.10.2.21_cuda12-archive/lib/libcudnn_ops.so.9.10.2"
+     }
+    },
+    {
+     "file": "libcufft.so.11.0.8.103",
+     "sha256": "d54296c0a1bfb4c3d5e205744ace118f646a4218bf94150fe7e62c6ca3ddc280",
+     "size": 178138720,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcufft-12-2",
+      "version": "11.0.8.103-1",
+      "deb_sha256": "8607d66485a81a9d57a642bc3d9a3edea13057a25e82c62b753479fdc55599b4",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libcufft.so.11.0.8.103"
+     }
+    },
+    {
+     "file": "libcufftw.so.11.0.8.103",
+     "sha256": "5649ea5c9a59d9589b0a51db3f029a6cf79854cce954232dc044aa3781db4ad5",
+     "size": 1390896,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcufft-12-2",
+      "version": "11.0.8.103-1",
+      "deb_sha256": "8607d66485a81a9d57a642bc3d9a3edea13057a25e82c62b753479fdc55599b4",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libcufftw.so.11.0.8.103"
+     }
+    },
+    {
+     "file": "libcupti.so.2025.2.1",
+     "sha256": "41837353e7628dcf05f602b9b26aa5e6b83ae1d9bd95d07e586cd59049814a7b",
+     "size": 7085904,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-12.9.79-archive.tar.xz",
+      "version": "12.9.79",
+      "archive_sha256": "74a884691b2c7e5c8db8bd2a38143fc82f7502f0dd484051809df7953f7ae719",
+      "member": "cuda_cupti-linux-aarch64-12.9.79-archive/lib/libcupti.so.2025.2.1"
+     }
+    },
+    {
+     "file": "libcurand.so.10.3.3.141",
+     "sha256": "43975b92d4a9b91d52c72f338016de8cb51c44ecf8e2de5557b662d62b704740",
+     "size": 109807304,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcurand-12-2",
+      "version": "10.3.3.141-1",
+      "deb_sha256": "422e79cb46220a0ac517bb85c98df53a0f4a7813f3e13ced9487f15e0d5ff5b4",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libcurand.so.10.3.3.141"
+     }
+    },
+    {
+     "file": "libcusolver.so.11.5.2.141",
+     "sha256": "d0191f8fe7ebee3ce2b3ffac2fa73518e13b8d35cf5fa8ca53846aac8b9fd417",
+     "size": 136591680,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcusolver-12-2",
+      "version": "11.5.2.141-1",
+      "deb_sha256": "fb092340b981ab7bea21428f34d99e9eb20571de5ff169b3ef338484f007701c",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libcusolver.so.11.5.2.141"
+     }
+    },
+    {
+     "file": "libcusparse.so.12.1.2.141",
+     "sha256": "6c4560bcd877addfd9fb5daa460e7cd7bb1ad75aba853abd7c59db50afd2051d",
+     "size": 288405656,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcusparse-12-2",
+      "version": "12.1.2.141-1",
+      "deb_sha256": "f167c5da94086abdecbb5ae96ce91ca708e9212896afe50456bc85b7a3dc38d0",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libcusparse.so.12.1.2.141"
+     }
+    },
+    {
+     "file": "libnvJitLink.so.12.2.140",
+     "sha256": "d47a2d232d4a1aecbf8c1db15f3a80d9c40e74c418734141f8d8bf5ff3fc4eb7",
+     "size": 46806856,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libnvjitlink-12-2",
+      "version": "12.2.140-1",
+      "deb_sha256": "2ee29d82fc73f9176b1c8126444953815042e4ae650e42fee93e432ef3f05537",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libnvJitLink.so.12.2.140"
+     }
+    },
+    {
+     "file": "libnvblas.so.12.2.5.6",
+     "sha256": "ce7218b4b57c71a51bd37109559676fe359e937e6428d1e02a0142e956a3dc88",
+     "size": 780280,
+     "source": {
+      "kind": "jetson-deb",
+      "package": "libcublas-12-2",
+      "version": "12.2.5.6-1",
+      "deb_sha256": "0c49c8ee2198b33e39d15422f0dd2f50671057c26c84c19a5e4876864d9a0b4d",
+      "member": "usr/local/cuda-12.2/targets/aarch64-linux/lib/libnvblas.so.12.2.5.6"
+     }
+    },
+    {
+     "file": "libnvperf_host.so",
+     "sha256": "c1df0dcd3b585ac7c984d0df4a750b4a5b80cb5f00c479a0690545a32985306d",
+     "size": 28849584,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-12.9.79-archive.tar.xz",
+      "version": "12.9.79",
+      "archive_sha256": "74a884691b2c7e5c8db8bd2a38143fc82f7502f0dd484051809df7953f7ae719",
+      "member": "cuda_cupti-linux-aarch64-12.9.79-archive/lib/libnvperf_host.so"
+     }
+    },
+    {
+     "file": "libnvperf_target.so",
+     "sha256": "20db05d77109f4541d3fc9fbc432bf549bc06bf16c4424550ec5ca730bb15d34",
+     "size": 5321800,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-12.9.79-archive.tar.xz",
+      "version": "12.9.79",
+      "archive_sha256": "74a884691b2c7e5c8db8bd2a38143fc82f7502f0dd484051809df7953f7ae719",
+      "member": "cuda_cupti-linux-aarch64-12.9.79-archive/lib/libnvperf_target.so"
+     }
+    },
+    {
+     "file": "libnvrtc-builtins.so.12.9.86",
+     "sha256": "3a9b60ec065c0ebb08e09760e9a58def671e11de4bdff1c9c691f94abc2f38a5",
+     "size": 7202512,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_nvrtc-linux-aarch64-12.9.86-archive.tar.xz",
+      "version": "12.9.86",
+      "archive_sha256": "785b0952c0f77dd0feb9a674f3fcca3fcf05541bbe27f70a5926da9f85339152",
+      "member": "cuda_nvrtc-linux-aarch64-12.9.86-archive/lib/libnvrtc-builtins.so.12.9.86"
+     }
+    },
+    {
+     "file": "libnvrtc.so.12.9.86",
+     "sha256": "3e72645c9e7824c3881d14462d4b40e63a6c85489d9b9993904f6e88969723f7",
+     "size": 107130600,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_nvrtc-linux-aarch64-12.9.86-archive.tar.xz",
+      "version": "12.9.86",
+      "archive_sha256": "785b0952c0f77dd0feb9a674f3fcca3fcf05541bbe27f70a5926da9f85339152",
+      "member": "cuda_nvrtc-linux-aarch64-12.9.86-archive/lib/libnvrtc.so.12.9.86"
+     }
+    },
+    {
+     "file": "libpcsamplingutil.so",
+     "sha256": "d0d9e445ba8a9676d49d41c874e39624164feed70be8c9af73526e0f9c2399ab",
+     "size": 723312,
+     "source": {
+      "kind": "redist",
+      "archive": "cuda_cupti-linux-aarch64-12.9.79-archive.tar.xz",
+      "version": "12.9.79",
+      "archive_sha256": "74a884691b2c7e5c8db8bd2a38143fc82f7502f0dd484051809df7953f7ae719",
+      "member": "cuda_cupti-linux-aarch64-12.9.79-archive/lib/libpcsamplingutil.so"
+     }
+    }
+   ],
+   "links": [
+    {
+     "link": "libcublas.so",
+     "target": "libcublas.so.12"
+    },
+    {
+     "link": "libcublas.so.12",
+     "target": "libcublas.so.12.2.5.6"
+    },
+    {
+     "link": "libcublasLt.so",
+     "target": "libcublasLt.so.12"
+    },
+    {
+     "link": "libcublasLt.so.12",
+     "target": "libcublasLt.so.12.2.5.6"
+    },
+    {
+     "link": "libcudart.so",
+     "target": "libcudart.so.12"
+    },
+    {
+     "link": "libcudart.so.12",
+     "target": "libcudart.so.12.9.79"
+    },
+    {
+     "link": "libcudnn.so",
+     "target": "libcudnn.so.9"
+    },
+    {
+     "link": "libcudnn.so.9",
+     "target": "libcudnn.so.9.10.2"
+    },
+    {
+     "link": "libcudnn_adv.so",
+     "target": "libcudnn_adv.so.9"
+    },
+    {
+     "link": "libcudnn_adv.so.9",
+     "target": "libcudnn_adv.so.9.10.2"
+    },
+    {
+     "link": "libcudnn_cnn.so",
+     "target": "libcudnn_cnn.so.9"
+    },
+    {
+     "link": "libcudnn_cnn.so.9",
+     "target": "libcudnn_cnn.so.9.10.2"
+    },
+    {
+     "link": "libcudnn_engines_precompiled.so",
+     "target": "libcudnn_engines_precompiled.so.9"
+    },
+    {
+     "link": "libcudnn_engines_precompiled.so.9",
+     "target": "libcudnn_engines_precompiled.so.9.10.2"
+    },
+    {
+     "link": "libcudnn_engines_runtime_compiled.so",
+     "target": "libcudnn_engines_runtime_compiled.so.9"
+    },
+    {
+     "link": "libcudnn_engines_runtime_compiled.so.9",
+     "target": "libcudnn_engines_runtime_compiled.so.9.10.2"
+    },
+    {
+     "link": "libcudnn_graph.so",
+     "target": "libcudnn_graph.so.9"
+    },
+    {
+     "link": "libcudnn_graph.so.9",
+     "target": "libcudnn_graph.so.9.10.2"
+    },
+    {
+     "link": "libcudnn_heuristic.so",
+     "target": "libcudnn_heuristic.so.9"
+    },
+    {
+     "link": "libcudnn_heuristic.so.9",
+     "target": "libcudnn_heuristic.so.9.10.2"
+    },
+    {
+     "link": "libcudnn_ops.so",
+     "target": "libcudnn_ops.so.9"
+    },
+    {
+     "link": "libcudnn_ops.so.9",
+     "target": "libcudnn_ops.so.9.10.2"
+    },
+    {
+     "link": "libcufft.so",
+     "target": "libcufft.so.11"
+    },
+    {
+     "link": "libcufft.so.11",
+     "target": "libcufft.so.11.0.8.103"
+    },
+    {
+     "link": "libcufftw.so",
+     "target": "libcufftw.so.11"
+    },
+    {
+     "link": "libcufftw.so.11",
+     "target": "libcufftw.so.11.0.8.103"
+    },
+    {
+     "link": "libcupti.so",
+     "target": "libcupti.so.12"
+    },
+    {
+     "link": "libcupti.so.12",
+     "target": "libcupti.so.2025.2.1"
+    },
+    {
+     "link": "libcurand.so",
+     "target": "libcurand.so.10"
+    },
+    {
+     "link": "libcurand.so.10",
+     "target": "libcurand.so.10.3.3.141"
+    },
+    {
+     "link": "libcusolver.so",
+     "target": "libcusolver.so.11"
+    },
+    {
+     "link": "libcusolver.so.11",
+     "target": "libcusolver.so.11.5.2.141"
+    },
+    {
+     "link": "libcusparse.so",
+     "target": "libcusparse.so.12"
+    },
+    {
+     "link": "libcusparse.so.12",
+     "target": "libcusparse.so.12.1.2.141"
+    },
+    {
+     "link": "libnvJitLink.so",
+     "target": "libnvJitLink.so.12"
+    },
+    {
+     "link": "libnvJitLink.so.12",
+     "target": "libnvJitLink.so.12.2.140"
+    },
+    {
+     "link": "libnvblas.so",
+     "target": "libnvblas.so.12"
+    },
+    {
+     "link": "libnvblas.so.12",
+     "target": "libnvblas.so.12.2.5.6"
+    },
+    {
+     "link": "libnvrtc-builtins.so",
+     "target": "libnvrtc-builtins.so.12.9"
+    },
+    {
+     "link": "libnvrtc-builtins.so.12.9",
+     "target": "libnvrtc-builtins.so.12.9.86"
+    },
+    {
+     "link": "libnvrtc.so",
+     "target": "libnvrtc.so.12"
+    },
+    {
+     "link": "libnvrtc.so.12",
+     "target": "libnvrtc.so.12.9.86"
+    }
+   ],
+   "left_out": [
+    {
+     "file": "libcusolverMg.so.11",
+     "why": "cuSolverMG is the API for a single node with several GPUs (cuSOLVER documentation, Introduction); the board has one"
+    },
+    {
+     "file": "libcusolverMg.so.11.5.2.141",
+     "why": "cuSolverMG is the API for a single node with several GPUs (cuSOLVER documentation, Introduction); the board has one"
+    }
+   ],
+   "driver_links": [
+    "libcuda.so",
+    "libcuda.so.1"
+   ]
+  }
+ },
+ "nvjitlink_replace": {
+  "editions": {
+   "modern": {
+    "version": "12.9.86",
+    "redist_manifest": "cuda-redistrib_12.9.2.json",
+    "redist_manifest_sha256": "236b051e6c7915a31ed9da369ea74ddb5b0fbf77eb1dffc10640e7ce6ed10257",
+    "archive": "libnvjitlink-linux-aarch64-12.9.86-archive.tar.xz",
+    "archive_sha256": "a24842165d98660d4ba9fd753395f7c9834445552110fabce4baa4c211fd2c52",
+    "archive_size": 54783780,
+    "files": {
+     "lib/libnvJitLink.so.12.9.86": {
+      "member": "libnvjitlink-linux-aarch64-12.9.86-archive/lib/libnvJitLink.so.12.9.86",
+      "sha256": "94092a7b69d62627cb299157fa608e98d9643325ea48812232525786f90b7324",
+      "replaces": "lib/libnvJitLink.so.12.2.140",
+      "replaces_sha256": "b0d4d012d9f2476888903c2d0b121e4a50a51b8c7e03ec731c9bbfbe74a343ee"
+     }
+    },
+    "links": {
+     "lib/libnvJitLink.so.12": {
+      "target": "libnvJitLink.so.12.9.86"
+     }
+    }
+   }
+  }
+ }
+}

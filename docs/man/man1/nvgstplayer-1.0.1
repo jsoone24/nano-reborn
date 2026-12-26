@@ -1,0 +1,46 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVGSTPLAYER\-1.0 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+nvgstplayer\-1.0 \- play video with the hardware decoder
+.SH SYNOPSIS
+.B nvgstplayer\-1.0 \-i
+.I file
+.RI [ option ...]
+.SH DESCRIPTION
+This is the video player of NVIDIA Jetson Linux R32.7.6. The video decoder of the Tegra X1 decodes the video. While it plays, type a command and press Enter in its terminal:
+.B p
+pauses,
+.B r
+goes on,
+.B q
+ends the program,
+.B h
+lists all commands.
+.PP
+All options and commands are in the text of NVIDIA:
+.IR /opt/nvidia/jetson\-desktop/nvgst/doc/nvgstplayer\-1.0_README.txt .
+.PP
+On this system the program shows the video through OpenGL. The element
+.B nvoverlaysink
+of the old system needs the display driver of the old kernel and is not here. The element
+.B nv3dsink
+is here, but it draws into X11 windows only.
+.SH OPTIONS
+.TP
+.BI \-i " file"
+The video file, or its address (URI).
+.TP
+.BI \-\-svs= chain
+Use another GStreamer chain for the display. Without this option it is "nvvidconv ! glimagesink".
+.TP
+.B \-\-help
+Show all options.
+.SH ENVIRONMENT
+.TP
+.B GST_PLUGIN_PATH_1_0
+Folder of the NVIDIA GStreamer elements. The default is
+.IR /opt/nvidia\-gfx\-r36/current/gst .
+.SH SEE ALSO
+.BR nvgstcapture\-1.0 (1),
+.BR jnr\-hwenc (1)

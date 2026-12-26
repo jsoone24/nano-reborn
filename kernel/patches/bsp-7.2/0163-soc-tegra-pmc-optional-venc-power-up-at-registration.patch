@@ -1,0 +1,66 @@
+soc: tegra: pmc: optional VENC power-up at genpd registration
+
+With pmc.venc_boot_on=1 (bool, 0444, default N = upstream) the T210 VENC
+partition (pd_venc: VI, CSI) is powered up while the PMC registers its genpds
+and stays on (GENPD_FLAG_RPM_ALWAYS_ON). The VENC MBIST WAR then runs at
+registration and in the system-resume noirq phase only, never during DC0
+scanout: not at the VI probe and not at VI runtime resumes. System suspend
+still powers the partition off and on through the normal genpd callbacks.
+
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -1406,6 +1406,30 @@ static int tegra_powergate_of_get_resets(struct tegra_powergate *pg,
+ 	return err;
+ }
+ 
++/*
++ * BSP 0163: power the T210 VENC partition (pd_venc: VI, CSI) up once while
++ * the PMC registers its genpds, before any display head scans out, and keep
++ * it on at runtime (GENPD_FLAG_RPM_ALWAYS_ON). The VENC MBIST WAR (PLLD_BASE
++ * CSI_CLKSOURCE toggle, LVL2 overrides) then runs at that point and in the
++ * system-resume noirq phase (display heads still suspended), never during
++ * DC0 scanout from PLL_D: not at the VI probe and not at later VI runtime
++ * resumes (camera start). System suspend still powers the partition off, so
++ * SC7 sees the upstream state. Cost: the VI/CSI partition stays powered at
++ * runtime (clocks stay gated by the VI driver's runtime PM). Default N (upstream genpd
++ * on/off); set on the kernel command line: pmc.venc_boot_on=1.
++ */
++static bool tegra_venc_boot_on;
++module_param_named(venc_boot_on, tegra_venc_boot_on, bool, 0444);
++MODULE_PARM_DESC(venc_boot_on,
++		 "power T210 VENC up at genpd registration and keep it on at runtime (BSP 0163, default N)");
++
++static bool tegra_powergate_boot_on(struct tegra_pmc *pmc,
++				    struct tegra_powergate *pg)
++{
++	return tegra_venc_boot_on && pmc->soc->needs_mbist_war &&
++	       pg->id == TEGRA_POWERGATE_VENC;
++}
++
+ static int tegra_powergate_add(struct tegra_pmc *pmc, struct device_node *np)
+ {
+ 	struct device *dev = pmc->dev;
+@@ -1481,7 +1505,22 @@ static int tegra_powergate_add(struct tegra_pmc *pmc, struct device_node *np)
+ 		goto remove_resets;
+ 	}
+ 
+-	err = pm_genpd_init(&pg->genpd, NULL, true);
++	if (tegra_powergate_boot_on(pmc, pg)) {
++		err = tegra_powergate_power_up(pg, true);
++		if (err) {
++			dev_err(dev, "failed to power up %s at boot: %d\n",
++				pg->genpd.name, err);
++			goto remove_resets;
++		}
++		/* as tegra_genpd_power_on(): the genpd now owns it powered */
++		reset_control_release(pg->reset);
++		pg->genpd.flags |= GENPD_FLAG_RPM_ALWAYS_ON;
++		err = pm_genpd_init(&pg->genpd, NULL, false);
++		dev_info(dev, "PM domain %s powered at boot, kept on outside system suspend (BSP 0163)\n",
++			 pg->genpd.name);
++	} else {
++		err = pm_genpd_init(&pg->genpd, NULL, true);
++	}
+ 	if (err < 0) {
+ 		dev_err(dev, "failed to initialise PM domain %pOFn: %d\n", np,
+ 		       err);

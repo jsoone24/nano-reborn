@@ -1,0 +1,74 @@
+--- a/drivers/gpu/nvgpu/os/linux/nvgpu_mem.c
++++ b/drivers/gpu/nvgpu/os/linux/nvgpu_mem.c
+@@ -64,7 +64,7 @@
+ 		return g->ops.mm.gpu_phys_addr(g, NULL,
+ 			__nvgpu_sgl_phys(g, (struct nvgpu_sgl *)sgl));
+ 
+-	if (sg_dma_address(sgl) == DMA_ERROR_CODE)
++	if (sg_dma_address(sgl) == DMA_MAPPING_ERROR)
+ 		return 0;
+ 
+ 	return nvgpu_mem_iommu_translate(g, sg_dma_address(sgl));
+@@ -274,7 +274,7 @@
+ 		return g->ops.mm.gpu_phys_addr(g, attrs,
+ 				__nvgpu_sgl_phys(g, sgl));
+ 
+-	if (sg_dma_address((struct scatterlist *)sgl) == DMA_ERROR_CODE)
++	if (sg_dma_address((struct scatterlist *)sgl) == DMA_MAPPING_ERROR)
+ 		return 0;
+ 
+ 	return nvgpu_mem_iommu_translate(g,
+--- a/drivers/gpu/nvgpu/os/linux/linux-dma.c
++++ b/drivers/gpu/nvgpu/os/linux/linux-dma.c
+@@ -15,6 +15,8 @@
+  */
+ 
+ #include <linux/dma-mapping.h>
++#include <linux/iommu.h>
++#include <linux/vmalloc.h>
+ #include <linux/version.h>
+ 
+ #include <nvgpu/log.h>
+@@ -156,21 +158,13 @@
+ }
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
+ static void nvgpu_dma_flags_to_attrs(unsigned long *attrs,
+ 		unsigned long flags)
+-#define ATTR_ARG(x) *x
+-#else
+-static void nvgpu_dma_flags_to_attrs(struct dma_attrs *attrs,
+-		unsigned long flags)
+-#define ATTR_ARG(x) x
+-#endif
+ {
+ 	if (flags & NVGPU_DMA_NO_KERNEL_MAPPING)
+-		dma_set_attr(DMA_ATTR_NO_KERNEL_MAPPING, ATTR_ARG(attrs));
++		*attrs |= DMA_ATTR_NO_KERNEL_MAPPING;
+ 	if (flags & NVGPU_DMA_FORCE_CONTIGUOUS)
+-		dma_set_attr(DMA_ATTR_FORCE_CONTIGUOUS, ATTR_ARG(attrs));
+-#undef ATTR_ARG
++		*attrs |= DMA_ATTR_FORCE_CONTIGUOUS;
+ }
+ 
+ int nvgpu_dma_alloc_flags_sys(struct gk20a *g, unsigned long flags,
+@@ -521,12 +515,12 @@
+ {
+ #ifdef CONFIG_TEGRA_GK20A
+ 	struct nvgpu_os_linux *l = nvgpu_os_linux_from_gk20a(g);
+-
+-	/*
+-	 * Check against the nvgpu device to see if it's been marked as
+-	 * IOMMU'able.
+-	 */
+-	if (!device_is_iommuable(l->dev))
++	struct iommu_domain *domain = iommu_get_domain_for_dev(l->dev);
++
++	/* The old predicate checked iommu_dma_ops, not merely group presence.
++	 * Do not classify an identity domain as a translated DMA allocation.
++	 */
++	if (!domain || !iommu_is_dma_domain(domain))
+ 		return false;
+ #endif
+ 

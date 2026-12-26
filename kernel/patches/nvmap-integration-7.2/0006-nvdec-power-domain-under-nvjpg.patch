@@ -1,0 +1,16 @@
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000-nvgpu.dts
+@@ -50,3 +50,13 @@
+ 		status = "okay";
+ 	};
+ };
++
++/*
++ * T210 NVDEC needs the NVJPG partition powered: L4T
++ * tegra210_pg_nvdec_unpowergate() powers NVJPG before NVDEC and gates it
++ * after (kernel-4.9 drivers/platform/tegra/powergate/powergate-t21x.c).
++ * Needs BSP 0013 (parents linked after all powergates exist).
++ */
++&pd_nvdec {
++	power-domains = <&pd_nvjpg>;
++};

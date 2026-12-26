@@ -1,0 +1,78 @@
+{
+  "layer": "gst-dev",
+  "provenance": "Versions, sizes and SHA-256 from Ubuntu's signed arm64 package indexes. The packages are unpacked, not installed.",
+  "packages": [
+    {
+      "package": "libglib2.0-dev",
+      "version": "2.80.0-6ubuntu3.9",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/glib2.0/libglib2.0-dev_2.80.0-6ubuntu3.9_arm64.deb",
+      "filename": "libglib2.0-dev_2.80.0-6ubuntu3.9_arm64.deb",
+      "bytes": 1963852,
+      "sha256": "b943e43170f01f21f264b52a6f9c240c24f0eb4ffdb7e939f7f126813bfeee34"
+    },
+    {
+      "package": "libgstreamer1.0-dev",
+      "version": "1.24.2-1ubuntu0.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/gstreamer1.0/libgstreamer1.0-dev_1.24.2-1ubuntu0.1_arm64.deb",
+      "filename": "libgstreamer1.0-dev_1.24.2-1ubuntu0.1_arm64.deb",
+      "bytes": 524214,
+      "sha256": "4d48cec747ec4b6e30450b04f4c08c567f8d2199b65022b357a46c06f87a8705"
+    },
+    {
+      "package": "libgstreamer-plugins-base1.0-dev",
+      "version": "1.24.2-1ubuntu0.5",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-dev_1.24.2-1ubuntu0.5_arm64.deb",
+      "filename": "libgstreamer-plugins-base1.0-dev_1.24.2-1ubuntu0.5_arm64.deb",
+      "bytes": 466304,
+      "sha256": "336ceee32f7d13acbc3e33c4979b1e80f18b03ecd2e59449b43832b3b63251a9"
+    },
+    {
+      "package": "libv4l-dev",
+      "version": "1.26.1-4build3",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/v/v4l-utils/libv4l-dev_1.26.1-4build3_arm64.deb",
+      "filename": "libv4l-dev_1.26.1-4build3_arm64.deb",
+      "bytes": 121742,
+      "sha256": "62415c96d4d4a9a4c9c1f524fe9ce0c09f884e6164091cb72b847c02e0527556"
+    },
+    {
+      "package": "libegl-dev",
+      "version": "1.7.0-1build1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libg/libglvnd/libegl-dev_1.7.0-1build1_arm64.deb",
+      "filename": "libegl-dev_1.7.0-1build1_arm64.deb",
+      "bytes": 18200,
+      "sha256": "99e364f5b5d5847feeb57bf4bd866331da93f16ba767c25286dd7f65e4b828ec"
+    },
+    {
+      "package": "libgles-dev",
+      "version": "1.7.0-1build1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libg/libglvnd/libgles-dev_1.7.0-1build1_arm64.deb",
+      "filename": "libgles-dev_1.7.0-1build1_arm64.deb",
+      "bytes": 50444,
+      "sha256": "df742afc0b66f24d80920b419723e072ab59d70726519d5994f50cf09e1f3961"
+    },
+    {
+      "package": "libgl-dev",
+      "version": "1.7.0-1build1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libg/libglvnd/libgl-dev_1.7.0-1build1_arm64.deb",
+      "filename": "libgl-dev_1.7.0-1build1_arm64.deb",
+      "bytes": 102444,
+      "sha256": "9bc28c1265bb82ff2498c234893cbb891529e43fa6b100c007ba677c0a77bbc1"
+    },
+    {
+      "package": "liborc-0.4-dev",
+      "version": "1:0.4.38-1ubuntu0.1",
+      "architecture": "arm64",
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/orc/liborc-0.4-dev_0.4.38-1ubuntu0.1_arm64.deb",
+      "filename": "liborc-0.4-dev_0.4.38-1ubuntu0.1_arm64.deb",
+      "bytes": 30250,
+      "sha256": "1162b6af94756e677cfe1e8f6aa753e877c94e8fc6e7fbdef61f66bd0e76a8da"
+    }
+  ]
+}

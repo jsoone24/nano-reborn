@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+#
+# nvidia-docker: docker, with the NVIDIA runtime for "run" and "create".
+#   nvidia-docker run ARGS     is   docker run --runtime=nvidia -e NVIDIA_VISIBLE_DEVICES=all ARGS
+# All other commands and options go to docker unchanged. The variable NV_GPU or NVIDIA_VISIBLE_DEVICES names another
+# value than "all".
+set -eu
+gpu=${NV_GPU:-${NVIDIA_VISIBLE_DEVICES:-all}}
+n=$#
+state=options                   # options of docker itself; value: the value of such an option; rest: after the command
+while [ "$n" -gt 0 ]; do
+	a=$1
+	shift
+	n=$((n - 1))
+	set -- "$@" "$a"
+	case $state:$a in
+	rest:*) ;;
+	value:*) state=options ;;
+	options:--config | options:--context | options:-c | options:--host | options:-H | options:--log-level | options:-l) state=value ;;
+	options:--tlscacert | options:--tlscert | options:--tlskey) state=value ;;
+	options:-* | options:container) ;;
+	options:run | options:create)
+		state=rest
+		set -- "$@" --runtime=nvidia -e "NVIDIA_VISIBLE_DEVICES=$gpu" ;;
+	*) state=rest ;;
+	esac
+done
+exec "${NVIDIA_DOCKER:-docker}" "$@"

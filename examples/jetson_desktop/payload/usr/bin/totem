@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn: Totem (GNOME Videos) launcher.  /usr/bin/totem of the totem package is diverted to
+# /usr/lib/jetson-desktop-off/totem (jd-install.sh); D-Bus activation, the desktop entry and the command line all
+# reach this wrapper.  Totem 43 always renders through glsinkbin + gtkglsink, which shares GDK's GL context; on the
+# NVIDIA R36 EGL stack under Wayland that context share failed with EGL_BAD_CONTEXT ("Failed to initialize OpenGL
+# with Gtk") in our test on the Nano, so Totem stayed at position 0.  /etc/jetson-desktop/totem.env selects the GL
+# environment that works (jd-batch.sh tests it in the step totem_play); variables already set by the caller win.
+[ -r /etc/jetson-desktop/totem.env ] && . /etc/jetson-desktop/totem.env
+exec /usr/lib/jetson-desktop-off/totem "$@"

@@ -1,0 +1,73 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH NVPMODEL.CONF 5 "2026\-12\-23" "Nano Reborn" "File formats"
+.SH NAME
+nvpmodel.conf \- power modes and fan profiles for nvpmodel
+.SH DESCRIPTION
+.I /etc/nvpmodel.conf
+is a text file. It is a link to the file for the Jetson Nano,
+.IR /etc/nvpmodel/nvpmodel_t210_jetson\-nano\-jnr.conf .
+.PP
+Text after # is a comment. A line in angle brackets starts a section. The section names and the setting names are those of the Jetson Linux Developer Guide. The two fan sections with levels are an addition of Nano Reborn.
+.SS Default values
+.nf
+< PM_CONFIG DEFAULT=0 >
+< FAN_CONFIG DEFAULT=quiet >
+.fi
+.PP
+The mode and the fan profile until you choose others. Without PM_CONFIG, mode 0 is the default.
+.SS Power modes
+.nf
+< POWER_MODEL ID=1 NAME=5W >
+CPU_ONLINE CORE_2 0
+CPU_A57 MAX_FREQ 918000
+GPU MAX_FREQ 640000000
+EMC MAX_FREQ 1600000000
+.fi
+.PP
+A setting has a group, an item and a value:
+.TP
+.BI "CPU_ONLINE CORE_" "n value"
+1: the core runs. 0: the core is off. One core must stay on.
+.TP
+.BI "CPU_A57 MIN_FREQ | MAX_FREQ " value
+Limits of the CPU clock in kHz.
+.TP
+.BI "GPU MIN_FREQ | MAX_FREQ " value
+Limits of the GPU clock in Hz.
+.TP
+.BI "EMC MAX_FREQ " value
+Highest memory clock in Hz. The lowest memory clock goes back to its lowest rate.
+.TP
+.BI "GPU_POWER_CONTROL_ENABLE GPU_PWR_CNTL_EN " on
+.TQ
+.BI "GPU_POWER_CONTROL_DISABLE GPU_PWR_CNTL_DIS " auto
+Keep the GPU powered while its clock changes, then let the kernel turn it off when it is idle.
+.TP
+.BI /sys/ "file value"
+Write the value to a file below
+.IR /sys .
+.PP
+MIN_FREQ 0 means no lower limit. MAX_FREQ \-1 means the highest rate that the kernel offers. A maximum goes down, and a minimum goes up, to the next rate that the kernel offers.
+.SS Fan profiles
+.nf
+< FAN_PROFILE NAME=quiet >
+FAN_LEVEL 1 51000
+FAN_LEVEL 2 61000
+.fi
+.PP
+FAN_LEVEL has the number of the fan speed, from 1 up, and the temperature in 1/1000 degree Celsius at which this speed starts. A temperature is from 20000 to 95000, and each level is higher than the one before. The kernel runs the fan.
+.SH NOTES
+To make a mode of your own, copy the file, add a POWER_MODEL section with a new ID, check it with
+.B nvpmodel \-p \-v \-f
+.I FILE
+and set it with
+.B sudo nvpmodel \-f
+.I FILE
+.B \-m
+.IR ID .
+At the start of the system the program reads
+.IR /etc/nvpmodel.conf ,
+so put the mode into that file to keep it.
+.SH SEE ALSO
+.BR nvpmodel (8)

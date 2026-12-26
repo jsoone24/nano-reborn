@@ -1,0 +1,23 @@
+drm/tegra: dc: blend the Tegra210 cursor as premultiplied pixels
+
+The cursor plane has no "pixel blend mode" property. The DRM documentation of
+that property says that a plane without it takes premultiplied pixels, and
+Mutter and the X server write premultiplied cursor images. The driver selected
+K1_TIMES_SRC, which multiplies the color by alpha a second time, so soft edges
+and shadows of the pointer are too dark. K1 with full K1 takes the color as it
+is. The nvdisplay path is not changed.
+
+--- a/drivers/gpu/drm/tegra/dc.c
++++ b/drivers/gpu/drm/tegra/dc.c
+@@ -1090,7 +1090,10 @@
+ 		value |= CURSOR_MODE_NORMAL;
+ 
+ 	value |= CURSOR_DST_BLEND_NEG_K1_TIMES_SRC;
+-	value |= CURSOR_SRC_BLEND_K1_TIMES_SRC;
++	if (dc->soc->has_nvdisplay)
++		value |= CURSOR_SRC_BLEND_K1_TIMES_SRC;
++	else
++		value |= CURSOR_SRC_BLEND_K1;
+ 	value |= CURSOR_ALPHA;
+ 	tegra_dc_writel(dc, value, DC_DISP_BLEND_CURSOR_CONTROL);
+ 

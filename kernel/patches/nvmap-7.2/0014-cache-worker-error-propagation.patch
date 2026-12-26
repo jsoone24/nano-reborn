@@ -1,0 +1,11 @@
+--- a/nvmap_cache.c
++++ b/nvmap_cache.c
+@@ -371,7 +371,7 @@
+ 		nvmap_stats_read(NS_CFLUSH_RQ),
+ 		nvmap_stats_read(NS_CFLUSH_DONE));
+ 
+-	return 0;
++	return err;
+ }
+ 
+ int __nvmap_do_cache_maint(struct nvmap_client *client,

@@ -1,0 +1,349 @@
+{
+  "packages": [
+    {
+      "package": "flex",
+      "version": "2.6.4-8.2build1",
+      "sha256": "c5604f55827b50e3f568b4731b7799f86b147454c867be02bc141d9d8ce561ff",
+      "archive": "cache/host-debs/flex_2.6.4-8.2build1_amd64.deb",
+      "filename": "pool/main/f/flex/flex_2.6.4-8.2build1_amd64.deb"
+    },
+    {
+      "package": "cpio",
+      "version": "2.15+dfsg-1ubuntu2.1",
+      "sha256": "fbac731755302d218d785b4c391530e7773527f553e24946f9580636a47641b2",
+      "archive": "cache/host-debs/cpio_2.15+dfsg-1ubuntu2.1_amd64.deb",
+      "filename": "pool/main/c/cpio/cpio_2.15+dfsg-1ubuntu2.1_amd64.deb"
+    },
+    {
+      "package": "bison",
+      "version": "2:3.8.2+dfsg-1ubuntu0.24.04.1",
+      "sha256": "9d75084d1293f68f3c1a2ee677dea5baa4e010bac2d4c455d8e23177e97aa353",
+      "archive": "cache/host-debs/bison_2%3a3.8.2+dfsg-1ubuntu0.24.04.1_amd64.deb",
+      "filename": "pool/main/b/bison/bison_3.8.2+dfsg-1ubuntu0.24.04.1_amd64.deb"
+    },
+    {
+      "package": "gcc-13-aarch64-linux-gnu-base",
+      "version": "13.3.0-6ubuntu2~24.04.1cross1",
+      "sha256": "2246058ef9d122c26c9ae9b2ab6843d2504806e68e45c7842dd30dda15e94723",
+      "archive": "cache/host-debs/gcc-13-aarch64-linux-gnu-base_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb",
+      "filename": "pool/main/g/gcc-13-cross/gcc-13-aarch64-linux-gnu-base_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb"
+    },
+    {
+      "package": "cpp-13-aarch64-linux-gnu",
+      "version": "13.3.0-6ubuntu2~24.04.1cross1",
+      "sha256": "6aafe2a7820e497263d871519326dc3e5bcecc0583cc49852c05abda8c1d2e55",
+      "archive": "cache/host-debs/cpp-13-aarch64-linux-gnu_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb",
+      "filename": "pool/main/g/gcc-13-cross/cpp-13-aarch64-linux-gnu_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb"
+    },
+    {
+      "package": "cpp-aarch64-linux-gnu",
+      "version": "4:13.2.0-7ubuntu1",
+      "sha256": "2a56cc0ab879a5751c9b517f228ca0a532447812bf80745f65df4b2f91163b1e",
+      "archive": "cache/host-debs/cpp-aarch64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb",
+      "filename": "pool/main/g/gcc-defaults/cpp-aarch64-linux-gnu_13.2.0-7ubuntu1_amd64.deb"
+    },
+    {
+      "package": "binutils-aarch64-linux-gnu",
+      "version": "2.42-4ubuntu2.10",
+      "sha256": "6bb25a05c50681e240b453f6572d8066f2358dee984d0ff1dbcd08852642adf2",
+      "archive": "cache/host-debs/binutils-aarch64-linux-gnu_2.42-4ubuntu2.10_amd64.deb",
+      "filename": "pool/main/b/binutils/binutils-aarch64-linux-gnu_2.42-4ubuntu2.10_amd64.deb"
+    },
+    {
+      "package": "gcc-13-cross-base",
+      "version": "13.3.0-6ubuntu2~24.04.1cross1",
+      "sha256": "02676468c2f71d57be2fbd6e6f74462ab419a49db15a1b1f031b2460a2954cd3",
+      "archive": "cache/host-debs/gcc-13-cross-base_13.3.0-6ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-13-cross/gcc-13-cross-base_13.3.0-6ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "gcc-14-cross-base",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "ed29eff7b53f6c6b10c42bb9539487d1867f119e84f5f678c02411a34b5c09f3",
+      "archive": "cache/host-debs/gcc-14-cross-base_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/gcc-14-cross-base_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libc6-arm64-cross",
+      "version": "2.39-0ubuntu8cross1",
+      "sha256": "76547cb8a4d7f057e23dcade45a17fc0f3d5c2fa0d3ff125bca56f7c4ecd7a07",
+      "archive": "cache/host-debs/libc6-arm64-cross_2.39-0ubuntu8cross1_all.deb",
+      "filename": "pool/main/c/cross-toolchain-base/libc6-arm64-cross_2.39-0ubuntu8cross1_all.deb"
+    },
+    {
+      "package": "libgcc-s1-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "be13b35e1c56c4158817e668f442a363db6f4e13b2ffed1ef6cf91df9961e35d",
+      "archive": "cache/host-debs/libgcc-s1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libgcc-s1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libgomp1-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "8186dd15e27cb872f1d4b963c5adc68094e31b20f60a72211492424e0d3512a1",
+      "archive": "cache/host-debs/libgomp1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libgomp1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libitm1-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "b0b309433d79b119987c3c7b84bbbbbf26650206e1f48d20cd009c4750b67757",
+      "archive": "cache/host-debs/libitm1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libitm1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libatomic1-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "1c24a0d6dfcd52492797f8f534a5d696bc70a58e214d16796ec823b417c36ac3",
+      "archive": "cache/host-debs/libatomic1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libatomic1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libasan8-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "7e65c44cda6a9c3be17f5042fe1f0e403d9c959797f3d876345a9c66310724d3",
+      "archive": "cache/host-debs/libasan8-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libasan8-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "liblsan0-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "b5fd148de67b79fd8308b51270f5cc6eef893d47aaaace297bf4680eeae96e32",
+      "archive": "cache/host-debs/liblsan0-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/liblsan0-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libtsan2-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "9a67551170ab1305e6ed4797f90bd0af5a696b0799b43aeac09e4ff11bfced67",
+      "archive": "cache/host-debs/libtsan2-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libtsan2-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libstdc++6-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "5b9168ad31befddb46fe1b6af88aa90bec0fc63c0abfb4f9c68c2cfcc2acda95",
+      "archive": "cache/host-debs/libstdc++6-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libstdc++6-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libubsan1-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "1a5b3c11901ba5a65b8cadec57ca1af1b567df5bbe7d88d36b2da774fb939a48",
+      "archive": "cache/host-debs/libubsan1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libubsan1-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libhwasan0-arm64-cross",
+      "version": "14.2.0-4ubuntu2~24.04.1cross1",
+      "sha256": "6165c11d179029ae33e12770a6667202f4a6d504b978610c9b3da0b2d165f0d5",
+      "archive": "cache/host-debs/libhwasan0-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-14-cross/libhwasan0-arm64-cross_14.2.0-4ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "libgcc-13-dev-arm64-cross",
+      "version": "13.3.0-6ubuntu2~24.04.1cross1",
+      "sha256": "eda9d79e18170fd46ee0ed62aa391f52bfe8c1a336d53162f2e1c0a675af548f",
+      "archive": "cache/host-debs/libgcc-13-dev-arm64-cross_13.3.0-6ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-13-cross/libgcc-13-dev-arm64-cross_13.3.0-6ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "gcc-13-aarch64-linux-gnu",
+      "version": "13.3.0-6ubuntu2~24.04.1cross1",
+      "sha256": "154d549389d13010bc0ef2e89c7870e22c4193afa69335f8e57c5fc891e75578",
+      "archive": "cache/host-debs/gcc-13-aarch64-linux-gnu_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb",
+      "filename": "pool/main/g/gcc-13-cross/gcc-13-aarch64-linux-gnu_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb"
+    },
+    {
+      "package": "linux-libc-dev-arm64-cross",
+      "version": "6.8.0-25.25cross1",
+      "sha256": "6a5a00b8ba8de66862e05493def87a5cbbb23b949601e45a5e3cbde56505cb6b",
+      "archive": "cache/host-debs/linux-libc-dev-arm64-cross_6.8.0-25.25cross1_all.deb",
+      "filename": "pool/main/c/cross-toolchain-base/linux-libc-dev-arm64-cross_6.8.0-25.25cross1_all.deb"
+    },
+    {
+      "package": "libc6-dev-arm64-cross",
+      "version": "2.39-0ubuntu8cross1",
+      "sha256": "04c6956de42669a53e620ad04a32475ea0bd4325808c227bf5ba52498f0d3f90",
+      "archive": "cache/host-debs/libc6-dev-arm64-cross_2.39-0ubuntu8cross1_all.deb",
+      "filename": "pool/main/c/cross-toolchain-base/libc6-dev-arm64-cross_2.39-0ubuntu8cross1_all.deb"
+    },
+    {
+      "package": "libstdc++-13-dev-arm64-cross",
+      "version": "13.3.0-6ubuntu2~24.04.1cross1",
+      "sha256": "6682425bf6b14a00036684fb338a59a9c5ff89187d0feca5898cc8b0eaa1abfd",
+      "archive": "cache/host-debs/libstdc++-13-dev-arm64-cross_13.3.0-6ubuntu2~24.04.1cross1_all.deb",
+      "filename": "pool/main/g/gcc-13-cross/libstdc++-13-dev-arm64-cross_13.3.0-6ubuntu2~24.04.1cross1_all.deb"
+    },
+    {
+      "package": "g++-13-aarch64-linux-gnu",
+      "version": "13.3.0-6ubuntu2~24.04.1cross1",
+      "sha256": "aa6dcef263e296de40464b7a31cd5f6f8f93e2c407874dc07b176dd2e7e87650",
+      "archive": "cache/host-debs/g++-13-aarch64-linux-gnu_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb",
+      "filename": "pool/main/g/gcc-13-cross/g++-13-aarch64-linux-gnu_13.3.0-6ubuntu2~24.04.1cross1_amd64.deb"
+    },
+    {
+      "package": "gcc-aarch64-linux-gnu",
+      "version": "4:13.2.0-7ubuntu1",
+      "sha256": "4e6c8886c95e5dc4a96e092e5431bbd3c1a2a265cd388a65599fe8d15fbe712a",
+      "archive": "cache/host-debs/gcc-aarch64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb",
+      "filename": "pool/main/g/gcc-defaults/gcc-aarch64-linux-gnu_13.2.0-7ubuntu1_amd64.deb"
+    },
+    {
+      "package": "g++-aarch64-linux-gnu",
+      "version": "4:13.2.0-7ubuntu1",
+      "sha256": "c90c0c5f16aae31fbb62c1bd194cc68949ac6044959ea9556305cdab40bd27e3",
+      "archive": "cache/host-debs/g++-aarch64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb",
+      "filename": "pool/main/g/gcc-defaults/g++-aarch64-linux-gnu_13.2.0-7ubuntu1_amd64.deb"
+    },
+    {
+      "package": "libtalloc2",
+      "version": "2.4.2-1build2",
+      "sha256": "c9728388084bdccdbcfb3e97358535431855f4ce57992c2a775534dc1bd4935f",
+      "archive": "cache/host-debs/libtalloc2_2.4.2-1build2_amd64.deb",
+      "filename": "pool/main/t/talloc/libtalloc2_2.4.2-1build2_amd64.deb"
+    },
+    {
+      "package": "proot",
+      "version": "5.1.0-1.3",
+      "sha256": "01a5d27c4ac16e184bdb356c9e69fa7d494325ac653c4cd64fae4c3fc63cdbbb",
+      "archive": "cache/host-debs/proot_5.1.0-1.3_amd64.deb",
+      "filename": "pool/universe/p/proot/proot_5.1.0-1.3_amd64.deb"
+    },
+    {
+      "package": "qemu-user-static",
+      "version": "1:8.2.2+ds-0ubuntu1.18",
+      "sha256": "5bb397f66063efa349f6fd5cb3b68cd96f29edd0994e4ba5115cf0859a716bf0",
+      "archive": "cache/host-debs/qemu-user-static_1%3a8.2.2+ds-0ubuntu1.18_amd64.deb",
+      "filename": "pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.18_amd64.deb"
+    },
+    {
+      "package": "debootstrap",
+      "version": "1.0.134ubuntu2",
+      "sha256": "836bb4cfe322a415cc9e2b1abe46d65cdc53cefac315764edb498380f8f28de5",
+      "archive": "cache/host-debs/debootstrap_1.0.134ubuntu2_all.deb",
+      "filename": "pool/main/d/debootstrap/debootstrap_1.0.134ubuntu2_all.deb"
+    },
+    {
+      "package": "libfdt1",
+      "version": "1.7.0-2build1",
+      "sha256": "274d20dfab9d6b216b5de85446a93f6ce5b2cd82c847b8dfdc508577f76eb96a",
+      "archive": "cache/host-debs/libfdt1_1.7.0-2build1_amd64.deb",
+      "filename": "pool/main/d/device-tree-compiler/libfdt1_1.7.0-2build1_amd64.deb"
+    },
+    {
+      "package": "device-tree-compiler",
+      "version": "1.7.0-2build1",
+      "sha256": "b2c1e8c86f18b6bda26408f92bfb9ec1a1e40bfdc41f1034600ccd68e82d2ed7",
+      "archive": "cache/host-debs/device-tree-compiler_1.7.0-2build1_amd64.deb",
+      "filename": "pool/main/d/device-tree-compiler/device-tree-compiler_1.7.0-2build1_amd64.deb"
+    },
+    {
+      "package": "libtalloc-dev",
+      "version": "2.4.2-1build2",
+      "sha256": "df3168d1dde37a058cdbc2799fd4e4c760b79e30073fb6eaae092490df2a5999",
+      "archive": "cache/host-debs/libtalloc-dev_2.4.2-1build2_amd64.deb",
+      "filename": "pool/main/t/talloc/libtalloc-dev_2.4.2-1build2_amd64.deb"
+    },
+    {
+      "package": "acl",
+      "version": "2.3.2-1build1.1",
+      "sha256": "0beec20d005bb4b3138ac9c99ab7c10a06acaf1ea1ad4e10ad760e56561edd58",
+      "archive": "cache/host-debs/acl_2.3.2-1build1.1_amd64.deb",
+      "filename": "pool/main/a/acl/acl_2.3.2-1build1.1_amd64.deb"
+    },
+    {
+      "package": "libaio1t64",
+      "version": "0.3.113-6build1.1",
+      "sha256": "433212b33e26d424605c01cec1de33b63f2cc12870987b4cb7b3625baba66a19",
+      "archive": "cache/host-debs/libaio1t64_0.3.113-6build1.1_amd64.deb",
+      "filename": "pool/main/liba/libaio/libaio1t64_0.3.113-6build1.1_amd64.deb"
+    },
+    {
+      "package": "libbrlapi0.8",
+      "version": "6.6-4ubuntu5",
+      "sha256": "82272b3090c912e45d92ff7ed200de289c47e504513559377a6f6c5a372cbcf5",
+      "archive": "cache/host-debs/libbrlapi0.8_6.6-4ubuntu5_amd64.deb",
+      "filename": "pool/main/b/brltty/libbrlapi0.8_6.6-4ubuntu5_amd64.deb"
+    },
+    {
+      "package": "libpcsclite1",
+      "version": "2.0.3-1build1",
+      "sha256": "703bacc9204a7ecc24486ac8c96d15d0b9e2c91c385388e132ad4fd8f56f035a",
+      "archive": "cache/host-debs/libpcsclite1_2.0.3-1build1_amd64.deb",
+      "filename": "pool/main/p/pcsc-lite/libpcsclite1_2.0.3-1build1_amd64.deb"
+    },
+    {
+      "package": "libcacard0",
+      "version": "1:2.8.0-3build4",
+      "sha256": "7a75de14b0fdff2828a3d218a49e7fe4da2df533185ba9ccbabd0647db05e33c",
+      "archive": "cache/host-debs/libcacard0_1%3a2.8.0-3build4_amd64.deb",
+      "filename": "pool/main/libc/libcacard/libcacard0_2.8.0-3build4_amd64.deb"
+    },
+    {
+      "package": "libdaxctl1",
+      "version": "77-2ubuntu2",
+      "sha256": "c6629b49c79343fb11ae404aeaa3156f051168da6c6d3d9d8d516acd94705061",
+      "archive": "cache/host-debs/libdaxctl1_77-2ubuntu2_amd64.deb",
+      "filename": "pool/main/n/ndctl/libdaxctl1_77-2ubuntu2_amd64.deb"
+    },
+    {
+      "package": "libndctl6",
+      "version": "77-2ubuntu2",
+      "sha256": "4eab53588a8fa9e3192635e118c2d91bc069cde46a4a3785c77a0bb1ae001d02",
+      "archive": "cache/host-debs/libndctl6_77-2ubuntu2_amd64.deb",
+      "filename": "pool/main/n/ndctl/libndctl6_77-2ubuntu2_amd64.deb"
+    },
+    {
+      "package": "libpmem1",
+      "version": "1.13.1-1.1ubuntu2",
+      "sha256": "8f1be1cc834a98f0cf5c0950153f7f939a0c2c92095e98cd7bb40c752c545c1b",
+      "archive": "cache/host-debs/libpmem1_1.13.1-1.1ubuntu2_amd64.deb",
+      "filename": "pool/main/p/pmdk/libpmem1_1.13.1-1.1ubuntu2_amd64.deb"
+    },
+    {
+      "package": "libslirp0",
+      "version": "4.7.0-1ubuntu3.1",
+      "sha256": "4efa2d1c509de4d10fe965e86a3d864bf542996caf476d9111fd882c73857164",
+      "archive": "cache/host-debs/libslirp0_4.7.0-1ubuntu3.1_amd64.deb",
+      "filename": "pool/main/libs/libslirp/libslirp0_4.7.0-1ubuntu3.1_amd64.deb"
+    },
+    {
+      "package": "liburing2",
+      "version": "2.5-1build1",
+      "sha256": "c2aef62accee92a06263c3ad4ef46132c13e409b54296c44792a20491830a7b0",
+      "archive": "cache/host-debs/liburing2_2.5-1build1_amd64.deb",
+      "filename": "pool/main/libu/liburing/liburing2_2.5-1build1_amd64.deb"
+    },
+    {
+      "package": "libusbredirparser1t64",
+      "version": "0.13.0-2.1build1",
+      "sha256": "78be9176f05512bcac369fcada499686b1dd34320965d27e3405c7aacbc4e461",
+      "archive": "cache/host-debs/libusbredirparser1t64_0.13.0-2.1build1_amd64.deb",
+      "filename": "pool/main/u/usbredir/libusbredirparser1t64_0.13.0-2.1build1_amd64.deb"
+    },
+    {
+      "package": "qemu-system-common",
+      "version": "1:8.2.2+ds-0ubuntu1.18",
+      "sha256": "0a0b744f31e87d72dd0465436b8dfbb1ef9f574ecd0d5a2e9dd8c5cb7d0fef1f",
+      "archive": "cache/host-debs/qemu-system-common_1%3a8.2.2+ds-0ubuntu1.18_amd64.deb",
+      "filename": "pool/main/q/qemu/qemu-system-common_8.2.2+ds-0ubuntu1.18_amd64.deb"
+    },
+    {
+      "package": "qemu-system-data",
+      "version": "1:8.2.2+ds-0ubuntu1.18",
+      "sha256": "a14b88d864859bd61c8a3274971da4ecb7da6cec15be6c265d0d411f783d5f2e",
+      "archive": "cache/host-debs/qemu-system-data_1%3a8.2.2+ds-0ubuntu1.18_all.deb",
+      "filename": "pool/main/q/qemu/qemu-system-data_8.2.2+ds-0ubuntu1.18_all.deb"
+    },
+    {
+      "package": "qemu-system-arm",
+      "version": "1:8.2.2+ds-0ubuntu1.18",
+      "sha256": "06184a21b9c8dc573ab6d255e9826cc4732df90e56bd65c52e92ad640af4d60a",
+      "archive": "cache/host-debs/qemu-system-arm_1%3a8.2.2+ds-0ubuntu1.18_amd64.deb",
+      "filename": "pool/main/q/qemu/qemu-system-arm_8.2.2+ds-0ubuntu1.18_amd64.deb"
+    }
+  ],
+  "host": "Ubuntu noble amd64",
+  "method": "Ubuntu packages, downloaded and unpacked into .local/toolchain without root; not installed"
+}

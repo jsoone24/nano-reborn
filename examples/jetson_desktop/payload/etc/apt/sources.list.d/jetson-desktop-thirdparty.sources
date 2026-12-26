@@ -1,0 +1,24 @@
+# Nano Reborn: deb routes for the stock JetPack desktop apps that Ubuntu 24.04 ships only as snaps.
+# Firefox: Mozilla's official APT repository (arm64 debs).
+Types: deb
+URIs: https://packages.mozilla.org/apt
+Suites: mozilla
+Components: main
+Architectures: arm64
+Signed-By: /etc/apt/keyrings/jetson-desktop-mozilla.gpg
+
+# Thunderbird: the Ubuntu Mozilla Team PPA (Launchpad builds of the Ubuntu packaging).
+Types: deb
+URIs: https://ppa.launchpadcontent.net/mozillateam/ppa/ubuntu
+Suites: noble
+Components: main
+Architectures: arm64
+Signed-By: /etc/apt/keyrings/jetson-desktop-mozillateam.gpg
+
+# Chromium: the xtradeb applications PPA (Launchpad builds of Debian's chromium packaging).
+Types: deb
+URIs: https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu
+Suites: noble
+Components: main
+Architectures: arm64
+Signed-By: /etc/apt/keyrings/jetson-desktop-xtradeb.gpg

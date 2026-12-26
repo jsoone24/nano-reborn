@@ -1,0 +1,316 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl.c
+@@ -36,6 +36,7 @@
+ #include <nvgpu/channel.h>
+ 
+ #include "ioctl_ctrl.h"
++#include "ioctl_ctrl_r36.h"
+ #include "ioctl_dbg.h"
+ #include "ioctl_as.h"
+ #include "ioctl_tsg.h"
+@@ -268,6 +269,68 @@ static void nvgpu_set_preemption_mode_flags(struct gk20a *g,
+ 			preemption_mode_rec.default_compute_preempt_mode);
+ }
+ 
++/*
++ * R36 layout from the filled R32 one, plus the R36-only fields with the
++ * values R36 itself reports for a legacy (pre-subcontext) integrated GPU.
++ */
++static void nvgpu_gpu_characteristics_to_r36(struct gk20a *g,
++					     const struct nvgpu_gpu_characteristics *gpu,
++					     struct nvgpu_gpu_characteristics_r36 *r36)
++{
++	memset(r36, 0, sizeof(*r36));
++#define R36_COPY(f) (r36->f = gpu->f)
++	R36_COPY(arch); R36_COPY(impl); R36_COPY(rev); R36_COPY(num_gpc);
++	R36_COPY(L2_cache_size); R36_COPY(on_board_video_memory_size);
++	R36_COPY(num_tpc_per_gpc); R36_COPY(bus_type); R36_COPY(big_page_size);
++	R36_COPY(compression_page_size); R36_COPY(pde_coverage_bit_count);
++	R36_COPY(available_big_page_sizes);
++	R36_COPY(twod_class); R36_COPY(threed_class); R36_COPY(compute_class);
++	R36_COPY(gpfifo_class); R36_COPY(inline_to_memory_class); R36_COPY(dma_copy_class);
++	R36_COPY(gpc_mask); R36_COPY(sm_arch_sm_version); R36_COPY(sm_arch_spa_version);
++	R36_COPY(sm_arch_warp_count);
++	R36_COPY(tsg_ioctl_nr_last); R36_COPY(dbg_gpu_ioctl_nr_last);
++	R36_COPY(ioctl_channel_nr_last); R36_COPY(as_ioctl_nr_last);
++	R36_COPY(gpu_va_bit_count);
++	R36_COPY(max_fbps_count); R36_COPY(fbp_en_mask); R36_COPY(max_ltc_per_fbp);
++	R36_COPY(max_lts_per_ltc); R36_COPY(max_tex_per_tpc); R36_COPY(max_gpc_count);
++	memcpy(r36->chipname, gpu->chipname, sizeof(r36->chipname));
++	R36_COPY(gr_compbit_store_base_hw); R36_COPY(gr_gobs_per_comptagline_per_slice);
++	R36_COPY(num_ltc); R36_COPY(lts_per_ltc); R36_COPY(cbc_cache_line_size);
++	R36_COPY(cbc_comptags_per_line); R36_COPY(map_buffer_batch_limit);
++	R36_COPY(max_freq);
++	R36_COPY(graphics_preemption_mode_flags); R36_COPY(compute_preemption_mode_flags);
++	R36_COPY(default_graphics_preempt_mode); R36_COPY(default_compute_preempt_mode);
++	R36_COPY(local_video_memory_size);
++	R36_COPY(pci_vendor_id); R36_COPY(pci_device_id);
++	R36_COPY(pci_subsystem_vendor_id); R36_COPY(pci_subsystem_device_id);
++	R36_COPY(pci_class); R36_COPY(pci_revision); R36_COPY(vbios_oem_version);
++	R36_COPY(vbios_version); R36_COPY(reg_ops_limit);
++	R36_COPY(event_ioctl_nr_last); R36_COPY(max_css_buffer_size);
++#undef R36_COPY
++
++	/* R36 bit assignments: drop R32-only bits, add the class bits. */
++	r36->flags = (gpu->flags & ~NVGPU_GPU_FLAGS_R32_ONLY_MASK) |
++		NVGPU_GPU_FLAGS_R36_SUPPORT_2D | NVGPU_GPU_FLAGS_R36_SUPPORT_3D |
++		NVGPU_GPU_FLAGS_R36_SUPPORT_COMPUTE | NVGPU_GPU_FLAGS_R36_SUPPORT_I2M |
++		NVGPU_GPU_FLAGS_R36_SUPPORT_ZBC;
++	/* GPU ioctls 41-44 are served with R36 semantics. */
++	r36->gpu_ioctl_nr_last = NVGPU_GPU_IOCTL_R36_LAST;
++	r36->numa_domain_id = dev_to_node(dev_from_gk20a(g));
++	r36->num_ppc_per_gpc = g->gr.pe_count_per_gpc;
++	/* Legacy chips: no subcontexts (R36 grmgr: max_subctx_count 0). */
++	r36->max_veid_count_per_tsg = 0;
++	/* iGPU: no FBPA sub-partitions; single GPU/GR instance. */
++	r36->num_sub_partition_per_fbpa = 0;
++	r36->gpu_instance_id = 0;
++	r36->gr_instance_id = 0;
++	r36->max_gpfifo_entries = rounddown_pow_of_two(U32_MAX /
++					sizeof(struct nvgpu_gpfifo_entry));
++	/* No ctxsw-trace, profiler-v2 or NVS device nodes in this build. */
++	r36->ctxsw_ioctl_nr_last = 0;
++	r36->prof_ioctl_nr_last = 0;
++	r36->nvs_ioctl_nr_last = 0;
++}
++
+ static long
+ gk20a_ctrl_ioctl_gpu_characteristics(
+ 	struct gk20a *g,
+@@ -367,6 +430,22 @@ gk20a_ctrl_ioctl_gpu_characteristics(
+ 
+ 	nvgpu_set_preemption_mode_flags(g, &gpu);
+ 
++	/* An R36 user driver passes its 328-byte buffer; R32 passes 256. */
++	if (request->gpu_characteristics_buf_size >=
++	    sizeof(struct nvgpu_gpu_characteristics_r36)) {
++		struct nvgpu_gpu_characteristics_r36 r36;
++
++		nvgpu_gpu_characteristics_to_r36(g, &gpu, &r36);
++		nvgpu_speculation_barrier();
++		err = copy_to_user((void __user *)(uintptr_t)
++				   request->gpu_characteristics_buf_addr,
++				   &r36, sizeof(r36));
++		if (err == 0)
++			request->gpu_characteristics_buf_size = sizeof(r36);
++		gk20a_idle(g);
++		return err ? -EFAULT : 0;
++	}
++
+ 	if (request->gpu_characteristics_buf_size > 0) {
+ 		size_t write_size = sizeof(gpu);
+ 
+@@ -1662,6 +1741,28 @@ out:
+ 	return err;
+ }
+ 
++/*
++ * R36 GPC local->physical/logical maps. The GM20B HAL has no get_gpc_mask
++ * operation, so every one of the gpc_count GPCs is present and both ids are
++ * the local index. No register is read: the GPU may be powered off here.
++ */
++static int nvgpu_gpu_r36_gpc_map(struct gk20a *g, struct nvgpu_gpu_r36_gpc_map_args *args)
++{
++	u32 gpc_count = g->gr.gpc_count;
++	u32 map[32];
++	u32 i;
++
++	if (gpc_count == 0U || gpc_count > ARRAY_SIZE(map) ||
++	    args->map_buf_size != sizeof(u32) * gpc_count)
++		return -EINVAL;
++	for (i = 0; i < gpc_count; i++)
++		map[i] = i;
++	if (copy_to_user((void __user *)(uintptr_t)args->gpc_buf_addr, map,
++			 args->map_buf_size))
++		return -EFAULT;
++	return 0;
++}
++
+ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ {
+ 	struct gk20a_ctrl_priv *priv = filp->private_data;
+@@ -1680,7 +1781,7 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 
+ 	if ((_IOC_TYPE(cmd) != NVGPU_GPU_IOCTL_MAGIC) ||
+ 		(_IOC_NR(cmd) == 0) ||
+-		(_IOC_NR(cmd) > NVGPU_GPU_IOCTL_LAST) ||
++		(_IOC_NR(cmd) > NVGPU_GPU_IOCTL_R36_LAST) ||
+ 		(_IOC_SIZE(cmd) > NVGPU_GPU_IOCTL_MAX_ARG_SIZE))
+ 		return -EINVAL;
+ 
+@@ -1972,6 +2073,17 @@ long gk20a_ctrl_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
+ 			(struct nvgpu_gpu_set_deterministic_opts_args *)buf);
+ 		break;
+ 
++	case NVGPU_GPU_IOCTL_R36_REGISTER_BUFFER:
++	case NVGPU_GPU_IOCTL_R36_GET_BUFFER_INFO:
++		/* R36 returns -EINVAL without NVGPU_SUPPORT_BUFFER_METADATA. */
++		err = -EINVAL;
++		break;
++
++	case NVGPU_GPU_IOCTL_R36_GET_GPC_LOCAL_TO_PHYSICAL_MAP:
++	case NVGPU_GPU_IOCTL_R36_GET_GPC_LOCAL_TO_LOGICAL_MAP:
++		err = nvgpu_gpu_r36_gpc_map(g, (struct nvgpu_gpu_r36_gpc_map_args *)buf);
++		break;
++
+ 	default:
+ 		nvgpu_log_info(g, "unrecognized gpu ioctl cmd: 0x%x", cmd);
+ 		err = -ENOTTY;
+--- /dev/null
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_ctrl_r36.h
+@@ -0,0 +1,155 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * L4T R36.4.4 nvgpu-ctrl.h ABI subset served by this R32-derived GM20B driver:
++ * the 328-byte nvgpu_gpu_characteristics layout and GPU ioctls 41-44. Layout
++ * and request numbers are those of that header (sizeof 328; offsets asserted
++ * below). R32 callers (buf_size 256) keep the R32 layout.
++ */
++#ifndef NVGPU_IOCTL_CTRL_R36_H
++#define NVGPU_IOCTL_CTRL_R36_H
++
++#include <linux/build_bug.h>
++#include <linux/stddef.h>
++#include <linux/types.h>
++#include <uapi/linux/nvgpu.h>
++
++struct nvgpu_gpu_characteristics_r36 {
++	__u32 arch;
++	__u32 impl;
++	__u32 rev;
++	__u32 num_gpc;
++	__s32 numa_domain_id;
++	__u64 L2_cache_size;
++	__u64 on_board_video_memory_size;
++	__u32 num_tpc_per_gpc;
++	__u32 bus_type;
++	__u32 big_page_size;
++	__u32 compression_page_size;
++	__u32 pde_coverage_bit_count;
++	__u32 available_big_page_sizes;
++	__u64 flags;
++	__u32 twod_class;
++	__u32 threed_class;
++	__u32 compute_class;
++	__u32 gpfifo_class;
++	__u32 inline_to_memory_class;
++	__u32 dma_copy_class;
++	__u32 gpc_mask;
++	__u32 sm_arch_sm_version;
++	__u32 sm_arch_spa_version;
++	__u32 sm_arch_warp_count;
++	__s16 gpu_ioctl_nr_last;
++	__s16 tsg_ioctl_nr_last;
++	__s16 dbg_gpu_ioctl_nr_last;
++	__s16 ioctl_channel_nr_last;
++	__s16 as_ioctl_nr_last;
++	__u8 gpu_va_bit_count;
++	__u8 reserved;
++	__u32 max_fbps_count;
++	__u32 fbp_en_mask;
++	__u32 emc_en_mask;
++	__u32 max_ltc_per_fbp;
++	__u32 max_lts_per_ltc;
++	__u32 max_tex_per_tpc;
++	__u32 max_gpc_count;
++	__u32 rop_l2_en_mask_DEPRECATED[2];
++	__u8 chipname[8];
++	__u64 gr_compbit_store_base_hw;
++	__u32 gr_gobs_per_comptagline_per_slice;
++	__u32 num_ltc;
++	__u32 lts_per_ltc;
++	__u32 cbc_cache_line_size;
++	__u32 cbc_comptags_per_line;
++	__u32 map_buffer_batch_limit;
++	__u64 max_freq;
++	__u32 graphics_preemption_mode_flags;
++	__u32 compute_preemption_mode_flags;
++	__u32 default_graphics_preempt_mode;
++	__u32 default_compute_preempt_mode;
++	__u64 local_video_memory_size;
++	__u16 pci_vendor_id, pci_device_id;
++	__u16 pci_subsystem_vendor_id, pci_subsystem_device_id;
++	__u16 pci_class;
++	__u8 pci_revision;
++	__u8 vbios_oem_version;
++	__u32 vbios_version;
++	__u32 reg_ops_limit;
++	__u32 reserved1;
++	__s16 event_ioctl_nr_last;
++	__u16 pad;
++	__u32 max_css_buffer_size;
++	__s16 ctxsw_ioctl_nr_last;
++	__s16 prof_ioctl_nr_last;
++	__s16 nvs_ioctl_nr_last;
++	__u8 reserved2[2];
++	__u32 max_ctxsw_ring_buffer_size;
++	__u32 reserved3;
++	__u64 per_device_identifier;
++	__u32 num_ppc_per_gpc;
++	__u32 max_veid_count_per_tsg;
++	__u32 num_sub_partition_per_fbpa;
++	__u32 gpu_instance_id;
++	__u32 gr_instance_id;
++	__u32 max_gpfifo_entries;
++	__u32 max_dbg_tsg_timeslice;
++	__u32 reserved5;
++	__u64 device_instance_id;
++};
++
++/* As in the R36.4.4 nvgpu-ctrl.h. */
++static_assert(sizeof(struct nvgpu_gpu_characteristics_r36) == 328);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, numa_domain_id) == 16);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, L2_cache_size) == 24);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, flags) == 64);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, gpu_ioctl_nr_last) == 112);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, max_fbps_count) == 124);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, emc_en_mask) == 132);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, max_ltc_per_fbp) == 136);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, chipname) == 160);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, max_freq) == 200);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, max_css_buffer_size) == 260);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, ctxsw_ioctl_nr_last) == 264);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, max_ctxsw_ring_buffer_size) == 272);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, per_device_identifier) == 280);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, num_ppc_per_gpc) == 288);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, max_gpfifo_entries) == 308);
++static_assert(offsetof(struct nvgpu_gpu_characteristics_r36, device_instance_id) == 320);
++
++/* R32 flag bits that R36 no longer assigns. */
++#define NVGPU_GPU_FLAGS_R32_ONLY_MASK	(BIT_ULL(1) | BIT_ULL(7) | BIT_ULL(23))
++/* R36 class support bits; GM20B has all of these classes. */
++#define NVGPU_GPU_FLAGS_R36_SUPPORT_2D		BIT_ULL(40)
++#define NVGPU_GPU_FLAGS_R36_SUPPORT_3D		BIT_ULL(41)
++#define NVGPU_GPU_FLAGS_R36_SUPPORT_COMPUTE	BIT_ULL(42)
++#define NVGPU_GPU_FLAGS_R36_SUPPORT_I2M		BIT_ULL(43)
++#define NVGPU_GPU_FLAGS_R36_SUPPORT_ZBC		BIT_ULL(44)
++
++struct nvgpu_gpu_r36_buffer_args {	/* REGISTER_BUFFER / GET_BUFFER_INFO */
++	__u8 opaque[24];
++};
++
++struct nvgpu_gpu_r36_gpc_map_args {	/* GPC local->physical / ->logical */
++	__u32 map_buf_size;
++	__u32 reserved;
++	__u64 gpc_buf_addr;
++};
++
++#define NVGPU_GPU_IOCTL_R36_REGISTER_BUFFER \
++	_IOWR(NVGPU_GPU_IOCTL_MAGIC, 41, struct nvgpu_gpu_r36_buffer_args)
++#define NVGPU_GPU_IOCTL_R36_GET_BUFFER_INFO \
++	_IOWR(NVGPU_GPU_IOCTL_MAGIC, 42, struct nvgpu_gpu_r36_buffer_args)
++#define NVGPU_GPU_IOCTL_R36_GET_GPC_LOCAL_TO_PHYSICAL_MAP \
++	_IOWR(NVGPU_GPU_IOCTL_MAGIC, 43, struct nvgpu_gpu_r36_gpc_map_args)
++#define NVGPU_GPU_IOCTL_R36_GET_GPC_LOCAL_TO_LOGICAL_MAP \
++	_IOWR(NVGPU_GPU_IOCTL_MAGIC, 44, struct nvgpu_gpu_r36_gpc_map_args)
++#define NVGPU_GPU_IOCTL_R36_LAST \
++	_IOC_NR(NVGPU_GPU_IOCTL_R36_GET_GPC_LOCAL_TO_LOGICAL_MAP)
++
++/* Request numbers of the R36.4.4 nvgpu-ctrl.h. */
++static_assert(NVGPU_GPU_IOCTL_R36_REGISTER_BUFFER == 0xc0184729);
++static_assert(NVGPU_GPU_IOCTL_R36_GET_BUFFER_INFO == 0xc018472a);
++static_assert(NVGPU_GPU_IOCTL_R36_GET_GPC_LOCAL_TO_PHYSICAL_MAP == 0xc010472b);
++static_assert(NVGPU_GPU_IOCTL_R36_GET_GPC_LOCAL_TO_LOGICAL_MAP == 0xc010472c);
++static_assert(NVGPU_GPU_IOCTL_LAST == 40);
++
++#endif

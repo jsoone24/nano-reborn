@@ -1,0 +1,157 @@
+--- a/drivers/video/tegra/nvmap/nvmap_cache.c
++++ b/drivers/video/tegra/nvmap/nvmap_cache.c
+@@ -467,8 +467,16 @@
+ 		(vma->vm_pgoff << PAGE_SHIFT);
+ 	end = start + op->len;
+ 
+-	err = __nvmap_do_cache_maint(client, priv->handle, start, end, op->op,
++	/*
++	 * The maintenance works on the handle (held by the fd reference), not
++	 * on this VMA, and may zap user mappings of the handle, which takes
++	 * each owning mm's mmap lock. Do not hold current->mm's lock across it.
++	 */
++	mmap_read_unlock(current->mm);
++	err = __nvmap_do_cache_maint(client, handle, start, end, op->op,
+ 				     false);
++	nvmap_handle_put(handle);
++	return err;
+ out:
+ 	mmap_read_unlock(current->mm);
+ 	nvmap_handle_put(handle);
+--- a/drivers/video/tegra/nvmap/nvmap_mm.c
++++ b/drivers/video/tegra/nvmap/nvmap_mm.c
+@@ -28,11 +28,60 @@
+ 	NVMAP_HANDLE_PROT_RESTORE = 2,
+ };
+ 
++/*
++ * One user mapping of a handle, captured under handle->lock and zapped later
++ * under its own mm's mmap lock. R32 zapped every tracked VMA directly with only
++ * handle->lock held. On 7.2 that walks page tables of mms whose mmap lock is
++ * not held (another process's VMA, or one that exit/exec is tearing down), and
++ * upstream __zap_vma_range no longer clamps to the VMA, so R32's unsigned
++ * "vm_size = vma length - offset" underflow zapped far outside the mapping.
++ */
++struct nvmap_zap_target {
++	struct mm_struct *mm;
++	unsigned long vm_start;
++};
++
++static void nvmap_zap_one(struct nvmap_handle *handle,
++			  struct nvmap_zap_target *t, u64 offset, u64 size)
++{
++	struct vm_area_struct *vma;
++	struct nvmap_vma_priv *priv;
++	unsigned long start, end, len;
++
++	mmap_read_lock(t->mm);
++	vma = vma_lookup(t->mm, t->vm_start);
++	/* The VMA may have been unmapped, split or replaced meanwhile. */
++	if (!vma || vma->vm_start != t->vm_start || !is_nvmap_vma(vma))
++		goto out;
++	priv = vma->vm_private_data;
++	if (!priv || priv->handle != handle)
++		goto out;
++
++	len = vma->vm_end - vma->vm_start;
++	if (priv->offs || vma->vm_pgoff) {
++		/*
++		 * vma mapping starts in the middle of handle memory.
++		 * zapping needs special care. zap entire range for now.
++		 */
++		start = vma->vm_start;
++		end = vma->vm_end;
++	} else {
++		if (offset >= len)
++			goto out;
++		start = vma->vm_start + offset;
++		end = vma->vm_start + min_t(u64, len, offset + size);
++	}
++	if (start < end)
++		zap_vma_range(vma, start, end - start);
++out:
++	mmap_read_unlock(t->mm);
++}
++
+ void nvmap_zap_handle(struct nvmap_handle *handle, u64 offset, u64 size)
+ {
+-	struct list_head *vmas;
+ 	struct nvmap_vma_list *vma_list;
+-	struct vm_area_struct *vma;
++	struct nvmap_zap_target *targets = NULL;
++	unsigned int n, cap = 0, i;
+ 
+ 	if (!handle->heap_pgalloc)
+ 		return;
+@@ -47,30 +96,49 @@
+ 	}
+ 
+ 	size = PAGE_ALIGN((offset & ~PAGE_MASK) + size);
++	offset &= PAGE_MASK;
++
++	for (;;) {
++		n = 0;
++		mutex_lock(&handle->lock);
++		list_for_each_entry(vma_list, &handle->vmas, list) {
++			struct mm_struct *mm = vma_list->vma->vm_mm;
++
++			if (n == cap) {
++				n = cap + 1;	/* count only from here on */
++				continue;
++			}
++			if (n > cap) {
++				n++;
++				continue;
++			}
++			/* An exiting mm tears its page tables down itself. */
++			if (!mmget_not_zero(mm))
++				continue;
++			targets[n].mm = mm;
++			targets[n].vm_start = vma_list->vma->vm_start;
++			n++;
++		}
++		mutex_unlock(&handle->lock);
++		if (n <= cap)
++			break;
++		/* The list outgrew the array: drop what we took and retry. */
++		for (i = 0; i < cap; i++)
++			mmput(targets[i].mm);
++		kfree(targets);
++		cap = n + 4;
++		targets = kmalloc_array(cap, sizeof(*targets), GFP_KERNEL);
++		if (!targets) {
++			WARN_ONCE(1, "nvmap: zap target allocation failed\n");
++			return;
++		}
++	}
+ 
+-	mutex_lock(&handle->lock);
+-	vmas = &handle->vmas;
+-	list_for_each_entry(vma_list, vmas, list) {
+-		struct nvmap_vma_priv *priv;
+-		size_t vm_size = size;
+-
+-		vma = vma_list->vma;
+-		priv = vma->vm_private_data;
+-		if ((offset + size) > (vma->vm_end - vma->vm_start))
+-			vm_size = vma->vm_end - vma->vm_start - offset;
+-
+-		if (priv->offs || vma->vm_pgoff)
+-			/* vma mapping starts in the middle of handle memory.
+-			 * zapping needs special care. zap entire range for now.
+-			 * FIXME: optimze zapping.
+-			 */
+-			zap_vma_range(vma, vma->vm_start,
+-				vma->vm_end - vma->vm_start);
+-		else
+-			zap_vma_range(vma, vma->vm_start + offset,
+-				vm_size);
++	for (i = 0; i < n; i++) {
++		nvmap_zap_one(handle, &targets[i], offset, size);
++		mmput(targets[i].mm);
+ 	}
+-	mutex_unlock(&handle->lock);
++	kfree(targets);
+ }
+ 
+ static int nvmap_prot_handle(struct nvmap_handle *handle, u64 offset,

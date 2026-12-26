@@ -1,0 +1,321 @@
+gpu: host1x: nvhost-compat: R32 SYNC_IOC_MERGE on sync_fence fds
+
+R32 answers SYNC_IOC_MERGE (kernel-4.9 staging/android/uapi/sync.h, _IOWR('>',
+1, struct sync_merge_data), 40 bytes) on an nvhost sync_fence fd. The fd here
+did not.
+
+R32 staging/android/sync.c sync_fence_ioctl_merge(): reserve an fd, copy
+in (EFAULT), fd2 must be a sync_fence fd (sync_fence_fdget(), else
+ENOENT), name[31] = 0, sync_fence_merge() (ENOMEM), write the fd back
+(EFAULT, nothing installed), install. sync_fence_merge() keeps every
+point of both fences and, for a timeline in both (nvhost_sync: one
+timeline per syncpoint), the later point by wrapping compare.
+
+With nvhost_compat.sync_fence_merge=Y (0644, default Y) the merge builds a new
+sync_fence over the union of both point sets, keeping the later threshold
+((s32)(a - b) > 0) of a syncpoint in both, in the R32 order above. Its points
+are resolved and evaluated like SYNC_FENCE_CREATE points (an expired point is
+complete). Differences from R32: an error a source point completed with is not
+inherited (R32 shared the sync_pt object), and build errors other than ENOMEM
+(ENODEV after detach, EINVAL) are returned as they are.
+
+nvc_fence_create() is split into nvc_fence_build() (fence and armed
+callbacks, no file), nvc_fence_file() and nvc_fence_destroy(); its
+behaviour and error order are unchanged.
+
+--- a/drivers/gpu/host1x/nvhost-compat.c
++++ b/drivers/gpu/host1x/nvhost-compat.c
+@@ -22,7 +22,8 @@
+  *   status otherwise), SYNC_IOC_FENCE_INFO (40-byte header, one
+  *   sync_pt_info per point with driver data {id, thresh}, timeline name
+  *   "<id>", driver "nvhost_sync"), poll (POLLIN when signalled, POLLERR on
+- *   error); SYNC_IOC_MERGE is refused.
++ *   error), SYNC_IOC_MERGE (BSP 0134: union of both point sets, the later
++ *   threshold of a repeated syncpoint; sync_fence_merge=N refuses it).
+  * Differences from L4T: only syncpoints registered through this API are
+  * known (L4T accepted any hardware syncpoint); WAITMEX and fence
+  * timestamps are CLOCK_MONOTONIC when the completion is observed.
+@@ -247,6 +248,15 @@ struct sync_fence_info_data {
+ #define SYNC_IOC_WAIT		_IOW(SYNC_IOC_MAGIC, 0, __s32)
+ #define SYNC_IOC_FENCE_INFO	_IOWR(SYNC_IOC_MAGIC, 2, struct sync_fence_info_data)
+ 
++/* R32 include/uapi/linux/sync.h (staging/android/uapi/sync.h). */
++struct sync_merge_data {
++	__s32 fd2;
++	char name[32];
++	__s32 fence;
++};
++
++#define SYNC_IOC_MERGE		_IOWR(SYNC_IOC_MAGIC, 1, struct sync_merge_data)
++
+ static_assert(sizeof(struct nvhost_ctrl_sync_fence_create_args) == 24);
+ static_assert(NVHOST32_IOCTL_CTRL_SYNC_FENCE_CREATE == 0xc020480a);
+ static_assert(offsetof(struct nvhost32_ctrl_sync_fence_create_args, pts) == 8);
+@@ -264,6 +274,9 @@ static_assert(sizeof(struct nvhost_ctrl_sync_fence_name_args) == 16);
+ static_assert(sizeof(struct nvhost_characteristics) == 32);
+ static_assert(sizeof(struct sync_pt_info) == 80);
+ static_assert(sizeof(struct sync_fence_info_data) == 40);
++static_assert(sizeof(struct sync_merge_data) == 40);
++/* SYNC_IOC_MERGE of the R32 sync.h. */
++static_assert(SYNC_IOC_MERGE == 0xc0283e01);
+ /* ioctl numbers of L4T R32.7.6 include/uapi/linux/nvhost_ioctl.h. */
+ static_assert(NVHOST_IOCTL_CTRL_GET_VERSION == 0x80044807);
+ static_assert(NVHOST_IOCTL_CTRL_POLL_FD_CREATE == 0x80084810);
+@@ -1065,6 +1078,9 @@ out:
+ 	return ret;
+ }
+ 
++static bool nvc_fence_merge = true;
++static long nvc_fence_ioctl_merge(struct nvc_fence *fence, unsigned long arg);
++
+ static long nvc_fence_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+ 	struct nvc_fence *fence = file->private_data;
+@@ -1074,6 +1090,10 @@ static long nvc_fence_ioctl(struct file *file, unsigned int cmd, unsigned long a
+ 		return nvc_fence_ioctl_wait(fence, arg);
+ 	case SYNC_IOC_FENCE_INFO:
+ 		return nvc_fence_ioctl_info(fence, arg);
++	case SYNC_IOC_MERGE:
++		if (READ_ONCE(nvc_fence_merge))
++			return nvc_fence_ioctl_merge(fence, arg);
++		fallthrough;
+ 	default:
+ 		pr_warn_ratelimited("nvhost sync_fence: unsupported ioctl 0x%x\n", cmd);
+ 		return -ENOTTY;
+@@ -1139,23 +1159,26 @@ int nvhost_compat_fence_create_fd(const struct nvhost_compat_fence_pt *pts,
+ }
+ EXPORT_SYMBOL_GPL(nvhost_compat_fence_create_fd);
+ 
+-/* *bad_pt: index of the point that failed validation, else num_pts. */
+-static int nvc_fence_create(const struct nvhost_compat_fence_pt *pts, u32 num_pts,
+-			    const char *name, int *fence_fd, u32 *bad_pt)
++/*
++ * A fence over (id, thresh) points with its host1x callbacks armed, on
++ * the fence list but without a file (nvc_fence_file()). *bad_pt: index of
++ * the point that failed validation, else num_pts.
++ */
++static struct nvc_fence *nvc_fence_build(const struct nvhost_compat_fence_pt *pts,
++					 u32 num_pts, const char *name, u32 *bad_pt)
+ {
+ 	struct platform_device *host1x_pdev;
+ 	struct nvc_fence *fence;
+-	struct file *file;
+ 	unsigned int i;
+-	int fd, err;
++	int err;
+ 
+ 	if (bad_pt)
+ 		*bad_pt = num_pts;
+ 	if (!num_pts || num_pts > NVHOST_COMPAT_MAX_PTS)
+-		return -EINVAL;
++		return ERR_PTR(-EINVAL);
+ 	fence = kzalloc(struct_size(fence, pts, num_pts), GFP_KERNEL);
+ 	if (!fence)
+-		return -ENOMEM;
++		return ERR_PTR(-ENOMEM);
+ 	spin_lock_init(&fence->lock);
+ 	init_waitqueue_head(&fence->wq);
+ 	INIT_LIST_HEAD(&fence->node);
+@@ -1168,7 +1191,7 @@ static int nvc_fence_create(const struct nvhost_compat_fence_pt *pts, u32 num_pt
+ 	if (!host1x_pdev) {
+ 		mutex_unlock(&nvc_lock);
+ 		kfree(fence);
+-		return -ENODEV;
++		return ERR_PTR(-ENODEV);
+ 	}
+ 	fence->host1x_pdev = host1x_pdev;
+ 	for (i = 0; i < num_pts; i++) {
+@@ -1212,41 +1235,170 @@ static int nvc_fence_create(const struct nvhost_compat_fence_pt *pts, u32 num_pt
+ 		}
+ 	}
+ 	mutex_unlock(&nvc_lock);
+-
+-	fd = get_unused_fd_flags(O_CLOEXEC);
+-	if (fd < 0) {
+-		err = fd;
+-		goto release;
+-	}
+-	file = anon_inode_getfile("sync_fence", &nvc_fence_fops, fence, O_RDWR);
+-	if (IS_ERR(file)) {
+-		put_unused_fd(fd);
+-		err = PTR_ERR(file);
+-		goto release;
+-	}
+-	fd_install(fd, file);
+-	*fence_fd = fd;
+-	return 0;
++	return fence;
+ 
+ teardown:
+ 	list_del_init(&fence->node);
+ 	nvc_fence_teardown(fence, err);
+ 	mutex_unlock(&nvc_lock);
+ 	kfree(fence);
+-	return err;
+-release:
+-	mutex_lock(&nvc_lock);
+-	list_del_init(&fence->node);
+-	nvc_fence_teardown(fence, err);
+-	mutex_unlock(&nvc_lock);
+-	kfree(fence);
+-	return err;
++	return ERR_PTR(err);
+ unwind:
+ 	while (i--)
+ 		if (fence->pts[i].sp_ref)
+ 			host1x_syncpt_put(fence->pts[i].sp);
+ 	mutex_unlock(&nvc_lock);
+ 	kfree(fence);
++	return ERR_PTR(err);
++}
++
++/* Undo nvc_fence_build() of a fence that never got a file. */
++static void nvc_fence_destroy(struct nvc_fence *fence, int err)
++{
++	mutex_lock(&nvc_lock);
++	list_del_init(&fence->node);
++	nvc_fence_teardown(fence, err);
++	mutex_unlock(&nvc_lock);
++	kfree(fence);
++}
++
++/* The fence's file; on failure the fence is destroyed. */
++static struct file *nvc_fence_file(struct nvc_fence *fence)
++{
++	struct file *file;
++
++	file = anon_inode_getfile("sync_fence", &nvc_fence_fops, fence, O_RDWR);
++	if (IS_ERR(file))
++		nvc_fence_destroy(fence, PTR_ERR(file));
++	return file;
++}
++
++/* *bad_pt: index of the point that failed validation, else num_pts. */
++static int nvc_fence_create(const struct nvhost_compat_fence_pt *pts, u32 num_pts,
++			    const char *name, int *fence_fd, u32 *bad_pt)
++{
++	struct nvc_fence *fence;
++	struct file *file;
++	int fd;
++
++	fence = nvc_fence_build(pts, num_pts, name, bad_pt);
++	if (IS_ERR(fence))
++		return PTR_ERR(fence);
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0) {
++		nvc_fence_destroy(fence, fd);
++		return fd;
++	}
++	file = nvc_fence_file(fence);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		return PTR_ERR(file);
++	}
++	fd_install(fd, file);
++	*fence_fd = fd;
++	return 0;
++}
++
++/*
++ * BSP 0134: R32 sync_fence_ioctl_merge() (staging/android/sync.c). The new
++ * fence holds every point of both fences; for a syncpoint in both (one
++ * nvhost_sync timeline per syncpoint) it keeps the later threshold, as
++ * sync_fence_merge() keeps the later sync_pt of a shared timeline. Order as
++ * R32: reserve the fd, copy in (EFAULT), fd2 must be a sync_fence fd (else
++ * ENOENT, R32 sync_fence_fdget()), name[31] = 0, build, copy out the fd
++ * (EFAULT, nothing installed), install. Each point is resolved and evaluated
++ * again as by SYNC_FENCE_CREATE: an expired point is complete, but an error a
++ * source point completed with is not inherited (R32 shared the sync_pt). Build
++ * errors (ENODEV after detach, EINVAL, ENOMEM) are returned as they are; R32
++ * could only fail with ENOMEM here.
++ * N: the previous behaviour (ENOTTY, rate-limited "unsupported ioctl").
++ */
++module_param_named(sync_fence_merge, nvc_fence_merge, bool, 0644);
++MODULE_PARM_DESC(sync_fence_merge, "Handle R32 SYNC_IOC_MERGE on sync_fence fds (BSP 0134)");
++
++/* Add (id, thresh) to pts[0..*n), keeping the later threshold of an id. */
++static void nvc_merge_add(struct nvhost_compat_fence_pt *pts, u32 *n, u32 id, u32 thresh)
++{
++	u32 i;
++
++	for (i = 0; i < *n; i++) {
++		if (pts[i].id != id)
++			continue;
++		/* nvhost_syncpt_compare(): wrapping 32-bit order. */
++		if ((s32)(thresh - pts[i].thresh) > 0)
++			pts[i].thresh = thresh;
++		return;
++	}
++	pts[*n].id = id;
++	pts[*n].thresh = thresh;
++	(*n)++;
++}
++
++static long nvc_fence_ioctl_merge(struct nvc_fence *fence, unsigned long arg)
++{
++	struct nvhost_compat_fence_pt *pts;
++	struct sync_merge_data data;
++	struct nvc_fence *other, *merged;
++	struct file *f2, *file;
++	unsigned int i;
++	u32 n = 0;
++	int fd, err;
++
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0)
++		return fd;
++	if (copy_from_user(&data, (void __user *)arg, sizeof(data))) {
++		err = -EFAULT;
++		goto put_fd;
++	}
++	f2 = fget(data.fd2);
++	if (!f2) {
++		err = -ENOENT;
++		goto log;
++	}
++	if (f2->f_op != &nvc_fence_fops) {
++		fput(f2);
++		err = -ENOENT;
++		goto log;
++	}
++	other = f2->private_data;
++	/* Point ids and thresholds are fixed once a fence has its file. */
++	pts = kmalloc_array(fence->num_pts + other->num_pts, sizeof(*pts), GFP_KERNEL);
++	if (!pts) {
++		fput(f2);
++		err = -ENOMEM;
++		goto put_fd;
++	}
++	for (i = 0; i < fence->num_pts; i++)
++		nvc_merge_add(pts, &n, fence->pts[i].id, fence->pts[i].thresh);
++	for (i = 0; i < other->num_pts; i++)
++		nvc_merge_add(pts, &n, other->pts[i].id, other->pts[i].thresh);
++	fput(f2);
++	data.name[sizeof(data.name) - 1] = '\0';
++	merged = nvc_fence_build(pts, n, data.name, NULL);
++	kfree(pts);
++	if (IS_ERR(merged)) {
++		err = PTR_ERR(merged);
++		goto log;
++	}
++	file = nvc_fence_file(merged);
++	if (IS_ERR(file)) {
++		err = PTR_ERR(file);
++		goto log;
++	}
++	data.fence = fd;
++	if (copy_to_user((void __user *)arg, &data, sizeof(data))) {
++		fput(file);	/* nvc_fence_release() tears the fence down */
++		err = -EFAULT;
++		goto put_fd;
++	}
++	fd_install(fd, file);
++	return 0;
++
++log:
++	pr_warn_ratelimited("nvhost sync_fence: merge with fd %d: %d\n", data.fd2, err);
++put_fd:
++	put_unused_fd(fd);
+ 	return err;
+ }
+ 

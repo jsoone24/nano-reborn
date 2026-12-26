@@ -1,0 +1,62 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_tsg.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_tsg.c
+@@ -35,6 +35,48 @@
+ #include "ioctl_channel.h"
+ #include "os_linux.h"
+ 
++/*
++ * nvgpu 0046: the R36.4.4 subcontext requests of a TSG (nvgpu.h). GM20B has
++ * one context per TSG and reports max_veid_count_per_tsg 0 (0041). The R36
++ * handlers (os/linux/ioctl_tsg.c, nvgpu_tsg_ioctl_create_subcontext() and
++ * _delete_subcontext()) return 0 at once on a GPU without subcontexts,
++ * before they look at any argument. The veid returned here is 0.
++ */
++struct nvgpu_r36_tsg_create_subcontext_args {
++	__u32 type;
++	__s32 as_fd;
++	__u32 veid;
++	__u32 reserved;
++};
++
++struct nvgpu_r36_tsg_delete_subcontext_args {
++	__u32 veid;
++	__u32 reserved;
++};
++
++#define NVGPU_TSG_IOCTL_R36_CREATE_SUBCONTEXT \
++	_IOWR(NVGPU_TSG_IOCTL_MAGIC, 18, struct nvgpu_r36_tsg_create_subcontext_args)
++#define NVGPU_TSG_IOCTL_R36_DELETE_SUBCONTEXT \
++	_IOW(NVGPU_TSG_IOCTL_MAGIC, 19, struct nvgpu_r36_tsg_delete_subcontext_args)
++
++static long nvgpu_r36_tsg_subcontext(struct gk20a *g, unsigned int cmd,
++				     unsigned long arg)
++{
++	struct nvgpu_r36_tsg_create_subcontext_args a;
++
++	BUILD_BUG_ON(sizeof(struct nvgpu_r36_tsg_create_subcontext_args) != 16);
++	BUILD_BUG_ON(sizeof(struct nvgpu_r36_tsg_delete_subcontext_args) != 8);
++
++	if (cmd == NVGPU_TSG_IOCTL_R36_DELETE_SUBCONTEXT)
++		return 0;
++	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
++		return -EFAULT;
++	a.veid = 0;
++	if (copy_to_user((void __user *)arg, &a, sizeof(a)))
++		return -EFAULT;
++	return 0;
++}
++
+ struct tsg_private {
+ 	struct gk20a *g;
+ 	struct tsg_gk20a *tsg;
+@@ -613,6 +655,10 @@ long nvgpu_ioctl_tsg_dev_ioctl(struct file *filp, unsigned int cmd,
+ 
+ 	nvgpu_log_fn(g, "start %d", _IOC_NR(cmd));
+ 
++	if (cmd == NVGPU_TSG_IOCTL_R36_CREATE_SUBCONTEXT ||
++	    cmd == NVGPU_TSG_IOCTL_R36_DELETE_SUBCONTEXT)
++		return nvgpu_r36_tsg_subcontext(g, cmd, arg);
++
+ 	if ((_IOC_TYPE(cmd) != NVGPU_TSG_IOCTL_MAGIC) ||
+ 	    (_IOC_NR(cmd) == 0) ||
+ 	    (_IOC_NR(cmd) > NVGPU_TSG_IOCTL_LAST) ||

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nano Reborn: clock rates for tegrastats
+
+[Socket]
+ListenStream=/run/nano-reborn/clock-rates.sock
+# Every user may read the rates; the service takes no command.
+SocketMode=0666
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

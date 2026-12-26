@@ -1,0 +1,16 @@
+# Nano Reborn: keep the locally rebuilt PipeWire 1.0.5-1ubuntu3.3+jnr1.
+# It fixes a bluez5 use-after-free: the RegisterApplication call was not cancelled when the adapter
+# went away (s2idle resume / Bluetooth unbind), which crashed wireplumber with SIGSEGV or SIGABRT.
+# Upstream fixes are pipewire ddab12a5 and eec372ba. Ubuntu noble does not carry them as of 1.0.5-1ubuntu3.3.
+#
+# Priority 1001 beats every archive version (500), unattended-upgrades and an APT::Default-Release
+# target (990), so a newer Ubuntu pipewire does not silently replace the fix. The binary packages
+# depend on each other at the exact version, so all 11 are pinned together.
+# The pin does not block a deliberate `apt install <package>=<version>` of all 11 packages.
+# Maintenance: when noble-updates or noble-security publishes a pipewire newer than
+# 1.0.5-1ubuntu3.3, rebuild +jnr on top of it, or drop this file once Ubuntu carries the fix.
+
+Explanation: locally rebuilt pipewire 1.0.5-1ubuntu3.3+jnr1 (bluez5 RegisterApplication use-after-free fix)
+Package: gstreamer1.0-pipewire libpipewire-0.3-0t64 libpipewire-0.3-common libpipewire-0.3-modules libspa-0.2-bluetooth libspa-0.2-modules pipewire pipewire-alsa pipewire-audio pipewire-bin pipewire-pulse
+Pin: version 1.0.5-1ubuntu3.3+jnr1
+Pin-Priority: 1001

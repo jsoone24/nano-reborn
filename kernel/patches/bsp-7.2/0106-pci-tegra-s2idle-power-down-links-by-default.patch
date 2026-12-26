@@ -1,0 +1,29 @@
+PCI: tegra: power links down in suspend-to-idle again by default (gated)
+
+BSP 0049 kept the links up in suspend-to-idle to avoid a link loss. BSP 0050
+adds the missing T210 RP0 MBIST workaround, so the links can go down again.
+Default s2idle_keep_link to false (upstream behaviour).
+pci_tegra.s2idle_keep_link=1 keeps the links up.
+
+--- a/drivers/pci/controller/pci-tegra.c
++++ b/drivers/pci/controller/pci-tegra.c
+@@ -2861,13 +2861,15 @@ poweroff:
+  * controller, PHY and PEX clock down and retrain every link. If a link does not
+  * come back, the config read in the endpoint's pci_restore_state() raises an
+  * SError. Keep the links up for s2idle and let the endpoints handle their own
+- * D-states; deep sleep (SC7) still takes the full power-down path.
+- * pci_tegra.s2idle_keep_link=0 restores the old behaviour.
++ * D-states; deep sleep (SC7) still takes the full power-down path. The T210 RP0
++ * MBIST workaround (BSP 0050) lets the links train again, so the default is the
++ * upstream power-down path (BSP 0106); pci_tegra.s2idle_keep_link=1 keeps the
++ * links.
+  */
+-static bool s2idle_keep_link = true;
++static bool s2idle_keep_link;
+ module_param(s2idle_keep_link, bool, 0644);
+ MODULE_PARM_DESC(s2idle_keep_link,
+-		 "Keep the controller and links powered across suspend-to-idle (default true)");
++		 "Keep the controller and links powered across suspend-to-idle (default false)");
+ 
+ static int tegra_pcie_pm_suspend_noirq(struct device *dev)
+ {

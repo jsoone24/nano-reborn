@@ -1,0 +1,7 @@
+{
+  "host": "REPLACE_WITH_CONFIRMED_ADDRESS",
+  "user": "REPLACE_WITH_CONFIRMED_USER",
+  "port": 22,
+  "serial": "REPLACE_WITH_DEVICE_TREE_SERIAL",
+  "known_hosts": ".local/known_hosts"
+}

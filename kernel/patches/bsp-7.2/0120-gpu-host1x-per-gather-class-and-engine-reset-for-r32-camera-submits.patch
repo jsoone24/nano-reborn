@@ -1,0 +1,179 @@
+gpu: host1x: per-gather class and engine reset for R32 camera submits
+
+An INCR_SYNCPT word has the syncpoint in bits 7:0 and a condition in bits 15:8
+(hw_host1x04_uclass.h), so an engine can hold an increment until its condition
+occurs.
+
+Per-gather class. Stock R32 accepts class_ids[i] equal to the engine class
+or to the host1x class (bus_client.c submit_add_gathers()); submit_work()
+(host1x/host1x_channel.c) pushes SETCLASS(class_id, 0, 0) before every
+gather whose class differs from the current one, starting with none. On
+T210 the ISPs are RESOURCE_PER_DEVICE without init_class_context, so the
+SETCLASS is all R32 adds; the channel's KERNEL_FILTER_GBUFFER gather filter
+is enabled by R32 (nvhost_gather_filter_enabled() returns 1) and by
+upstream host1x (host1x_enable_gather_filter(), HOST1X_HW >= 4) alike.
+host1x_job_add_gather_class() records the class of a gather; on host1x
+before Tegra186 submit_gathers() pushes a SETCLASS when it differs from the
+class in effect (job->class, or a wait's next_class). Gathers added with
+host1x_job_add_gather() keep class 0 and the existing behaviour; a job with
+a per-gather class is refused on Tegra186+, whose engine MLOCK and stream
+ID sequence this does not cover.
+
+Engine reset. R32 cdma_timeout_teardown_begin() calls nvhost_module_reset()
+when nvhost_channel_is_reset_required(), which is always true for
+RESOURCE_PER_DEVICE modules such as the T210 ISPs, before
+nvhost_cdma_update_sync_queue() completes the job's syncpoints from the CPU.
+Upstream recovery resets only the channel (HOST1X_SYNC_CH_TEARDOWN), so an
+engine keeps increments it still holds, like the conditional ones above,
+and can fire them on top of the CPU increments once later work produces
+the condition, carrying the syncpoints past their end values. A job may
+now name job->engine_reset, called in the syncpoint recovery branch of
+host1x_cdma_update_sync_queue() before the CPU increments; it requires
+job->syncpt_recovery. NULL keeps the upstream behaviour.
+
+The recovery itself (rev 3: extras CPU- incremented to their ends, restart
+at cdma->last_pos as no job follows) is unchanged.
+
+The new fields are appended to struct host1x_job and struct
+host1x_job_gather; users of <linux/host1x.h> must be rebuilt.
+
+--- a/include/linux/host1x.h
++++ b/include/linux/host1x.h
+@@ -366,6 +366,14 @@
+ 	 */
+ 	struct host1x_job_syncpt *extra_syncpts;
+ 	unsigned int num_extra_syncpts;
++
++	/*
++	 * L4T R32 nvhost_module_reset() on a channel timeout: called during
++	 * syncpoint recovery, before the CPU increments, so that the engine
++	 * drops the syncpoint increments it still holds. NULL: no reset.
++	 */
++	void (*engine_reset)(void *data);
++	void *engine_reset_data;
+ };
+ 
+ /* At most 10 syncpoints per R32 submit (NVHOST_SUBMIT_MAX_NUM_SYNCPT_INCRS). */
+@@ -385,6 +393,8 @@
+ 				    bool skip_firewall);
+ void host1x_job_add_gather(struct host1x_job *job, struct host1x_bo *bo,
+ 			   unsigned int words, unsigned int offset);
++void host1x_job_add_gather_class(struct host1x_job *job, struct host1x_bo *bo,
++				 unsigned int words, unsigned int offset, u32 class);
+ void host1x_job_add_wait(struct host1x_job *job, u32 id, u32 thresh,
+ 			 bool relative, u32 next_class);
+ int host1x_job_add_syncpt_incr(struct host1x_job *job, struct host1x_syncpt *sp,
+--- a/drivers/gpu/host1x/job.h
++++ b/drivers/gpu/host1x/job.h
+@@ -16,6 +16,7 @@
+ 	struct host1x_bo *bo;
+ 	unsigned int offset;
+ 	bool handled;
++	u32 class;	/* 0: the current class; else a SETCLASS precedes it */
+ };
+ 
+ struct host1x_job_wait {
+--- a/drivers/gpu/host1x/job.c
++++ b/drivers/gpu/host1x/job.c
+@@ -133,11 +133,35 @@
+ 	gather->words = words;
+ 	gather->bo = bo;
+ 	gather->offset = offset;
++	gather->class = 0;
+ 
+ 	job->num_cmds++;
+ }
+ EXPORT_SYMBOL(host1x_job_add_gather);
+ 
++/**
++ * host1x_job_add_gather_class() - add a gather executed in a given class
++ * @job: job
++ * @bo: buffer of the gather
++ * @words: length in words
++ * @offset: offset in bytes into @bo
++ * @class: class the gather's methods are for
++ *
++ * L4T R32 per-gather class (bus_client.c submit_add_gathers(), class_ids):
++ * like R32 submit_work(), a SETCLASS to @class is pushed before the gather
++ * whenever it differs from the class in effect, e.g. host1x class gathers
++ * between engine class gathers of an R32 camera submit. The channel's
++ * gather filter applies to them as on R32. Only host1x before Tegra186
++ * supports this.
++ */
++void host1x_job_add_gather_class(struct host1x_job *job, struct host1x_bo *bo,
++				 unsigned int words, unsigned int offset, u32 class)
++{
++	host1x_job_add_gather(job, bo, words, offset);
++	job->cmds[job->num_cmds - 1].gather.class = class;
++}
++EXPORT_SYMBOL(host1x_job_add_gather_class);
++
+ void host1x_job_add_wait(struct host1x_job *job, u32 id, u32 thresh,
+ 			 bool relative, u32 next_class)
+ {
+--- a/drivers/gpu/host1x/hw/channel_hw.c
++++ b/drivers/gpu/host1x/hw/channel_hw.c
+@@ -112,6 +112,7 @@
+ #if HOST1X_HW < 6
+ 	struct device *dev = job->channel->dev;
+ #endif
++	u32 cur_class = job->class;	/* set before the gathers, if any */
+ 	unsigned int i;
+ 	u32 threshold;
+ 
+@@ -126,12 +127,19 @@
+ 
+ 			submit_wait(job, cmd->wait.id, threshold);
+ 			submit_setclass(job, cmd->wait.next_class);
++			cur_class = cmd->wait.next_class;
+ 		} else {
+ 			struct host1x_job_gather *g = &cmd->gather;
+ 
+ 			dma_addr_t addr = g->base + g->offset;
+ 			u32 op2, op3;
+ 
++			/* R32 submit_work(): SETCLASS when the gather class changes. */
++			if (g->class && g->class != cur_class) {
++				submit_setclass(job, g->class);
++				cur_class = g->class;
++			}
++
+ 			op2 = lower_32_bits(addr);
+ 			op3 = upper_32_bits(addr);
+ 
+@@ -354,6 +362,17 @@
+ 	if (job->num_extra_syncpts &&
+ 	    (HOST1X_HW >= 6 || !job->syncpt_recovery))
+ 		return -EINVAL;
++	/*
++	 * Per-gather classes (R32 class_ids) do not take the Tegra186+ engine
++	 * MLOCK and stream ID sequence into account; and an engine reset is
++	 * part of syncpoint recovery only.
++	 */
++	for (i = 0; i < job->num_cmds; i++)
++		if (!job->cmds[i].is_wait && job->cmds[i].gather.class &&
++		    HOST1X_HW >= 6)
++			return -EINVAL;
++	if (job->engine_reset && !job->syncpt_recovery)
++		return -EINVAL;
+ 
+ 	trace_host1x_channel_submit(dev_name(ch->dev),
+ 				    job->num_cmds, job->num_relocs,
+--- a/drivers/gpu/host1x/cdma.c
++++ b/drivers/gpu/host1x/cdma.c
+@@ -492,6 +492,15 @@
+ 		/* won't need a timeout when replayed */
+ 		job->timeout = 0;
+ 
++		/*
++		 * R32 cdma_timeout_teardown_begin() resets the engine before
++		 * the CPU increments, so that increments it still holds (e.g.
++		 * ones waiting for an engine event) cannot fire later on top of
++		 * them and carry the syncpoints past their end values.
++		 */
++		if (job->engine_reset)
++			job->engine_reset(job->engine_reset_data);
++
+ 		if (job->num_extra_syncpts) {
+ 			unsigned int i;
+ 

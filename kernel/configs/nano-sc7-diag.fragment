@@ -1,0 +1,5 @@
+# Built-in, runtime-armed
+# Tegra210 SC7 diagnostics from BSP 0070 (canary + text/rodata CRC + MC/CAR/PMC
+# snapshot). Inert until written under
+# /sys/module/tegra210_sc7_diag/parameters. Diagnostics only.
+CONFIG_TEGRA210_SC7_DIAG=y

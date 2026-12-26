@@ -1,0 +1,52 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JNR\-VKCLEAR 1 "2026\-12\-23" "Nano Reborn" "User commands"
+.SH NAME
+jnr\-vkclear \- test Vulkan output to a window with a known picture
+.SH SYNOPSIS
+.B jnr\-vkclear
+.RB [ \-\-wsi
+.BR wayland | xcb ]
+.RB [ \-\-frames
+.IR N ]
+.RB [ \-\-format
+.BR bgra | rgba ]
+.RB [ \-\-size
+.IR W x H ]
+.RB [ \-\-present
+.BR fifo | mailbox | immediate ]
+.RB [ \-\-recreate
+.IR K ]
+.SH DESCRIPTION
+The program opens a window and shows
+.I N
+frames with four areas: red at the top left, green at the top right, blue at the bottom left and dark blue at the bottom right. On X11 it reads the window back and compares each pixel. It prints one line that begins with VKCLEAR and ends with result=ok or result=fail.
+.SH OPTIONS
+.TP
+.BR "\-\-wsi wayland" | xcb
+Window system. The default is wayland.
+.TP
+.BI "\-\-frames " N
+Number of frames. The default is 120.
+.TP
+.BR "\-\-format bgra" | rgba
+Order of the colours. The default is bgra.
+.TP
+.BI "\-\-size " W x H
+Size of the window. The default is 256x192.
+.TP
+.BR "\-\-present fifo" | mailbox | immediate
+How frames wait for the display. The default is fifo.
+.TP
+.BI "\-\-recreate " K
+Make the swapchain again at frame
+.IR K .
+.SH ENVIRONMENT
+.TP
+.BI JNR_VKCLEAR_MAPS= file
+Write the list of the loaded libraries to
+.IR file .
+.SH EXIT STATUS
+0 only when every frame was shown and, on X11, every pixel was right.
+.SH SEE ALSO
+.BR jsdk_vkcompute (1)

@@ -1,0 +1,352 @@
+--- a/nvmap_carveout.c
++++ b/nvmap_carveout.c
+@@ -22,6 +22,8 @@
+ 
+ extern struct nvmap_device *nvmap_dev;
+ 
++DEFINE_MUTEX(nvmap_carveout_publication);
++
+ extern const struct file_operations debug_clients_fops;
+ extern const struct file_operations debug_allocations_fops;
+ extern const struct file_operations debug_all_allocations_fops;
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -40,6 +40,7 @@
+ #include <linux/swap.h>
+ #include <linux/swapops.h>
+ #include <linux/of.h>
++#include <linux/of_reserved_mem.h>
+ #include <linux/iommu.h>
+ #include <linux/version.h>
+ #include <linux/pagewalk.h>
+@@ -1396,6 +1397,7 @@
+ 	unsigned int i;
+ 	int e;
+ 	int generic_carveout_present = 0;
++	bool heaps_retained = false;
+ 	int iommu_available;
+ 	ulong start_time = sched_clock();
+ 
+@@ -1480,8 +1482,10 @@
+ 
+ 	nvmap_dev->dynamic_dma_map_mask = ~0;
+ 	nvmap_dev->cpu_access_mask = ~0;
++	mutex_lock(&nvmap_carveout_publication);
+ 	for (i = 0; i < plat->nr_carveouts; i++)
+ 		(void)nvmap_create_carveout(&plat->carveouts[i]);
++	mutex_unlock(&nvmap_carveout_publication);
+ 
+ 	nvmap_iovmm_debugfs_init();
+ #ifdef CONFIG_NVMAP_PAGE_POOLS
+@@ -1527,47 +1531,111 @@
+ 	mutex_unlock(&dev->clients_lock);
+ 	goto finish;
+ fail_heaps:
++	mutex_lock(&nvmap_carveout_publication);
++	dev->carveouts_closed = true;
++	mutex_unlock(&nvmap_carveout_publication);
++	/* Heap debugfs files reference the heaps; join readers first. */
++	debugfs_remove_recursive(dev->debug_root);
++	dev->debug_root = NULL;
+ 	for (i = 0; i < dev->nr_carveouts; i++) {
+ 		struct nvmap_carveout_node *node = &dev->heaps[i];
+-		nvmap_heap_destroy(node->carveout);
++		if (nvmap_heap_destroy(node->carveout))
++			heaps_retained = true;
+ 	}
+ fail:
++	debugfs_remove_recursive(dev->debug_root);
++	dev->debug_root = NULL;
+ #ifdef CONFIG_NVMAP_PAGE_POOLS
+ 	nvmap_page_pool_fini(nvmap_dev);
+ #endif
+-	kfree(dev->heaps);
++	/* A refused heap still points into this array; never free it. */
++	if (!heaps_retained)
++		kfree(dev->heaps);
+ 	if (dev->dev_user.minor != MISC_DYNAMIC_MINOR)
+ 		misc_deregister(&dev->dev_user);
++	platform_set_drvdata(pdev, NULL);
++	mutex_lock(&nvmap_carveout_publication);
+ 	nvmap_dev = NULL;
++	mutex_unlock(&nvmap_carveout_publication);
+ free_dev:
++	of_reserved_mem_device_release(&pdev->dev);
+ 	kfree(dev);
+ finish:
+ 	nvmap_init_time += sched_clock() - start_time;
+ 	return e;
+ }
+ 
+-int nvmap_remove(struct platform_device *pdev)
++/*
++ * Driver core ignores any remove result and releases managed state after
++ * this returns, so retire every probe publication in reverse dependency
++ * order only after the original consumers have returned. The consumer join
++ * deliberately waits rather than timing out. Live handles or a refused heap
++ * are never raw-freed: if any owner refuses, the device, its heaps and the
++ * global publication are retained.
++ */
++void nvmap_remove(struct platform_device *pdev)
+ {
+ 	struct nvmap_device *dev = platform_get_drvdata(pdev);
+-	struct rb_node *n;
+-	struct nvmap_handle *h;
++	bool retained = false;
+ 	int i;
+ 
++	if (WARN_ON(!dev || dev != nvmap_dev))
++		return;
++
++	/* No external carveout may grow the heap array from here on. */
++	mutex_lock(&nvmap_carveout_publication);
++	dev->carveouts_closed = true;
++	mutex_unlock(&nvmap_carveout_publication);
++
+ 	nvmap_misc_close_and_drain(dev);
+ 
+-	while ((n = rb_first(&dev->handles))) {
+-		h = rb_entry(n, struct nvmap_handle, node);
+-		rb_erase(&h->node, &dev->handles);
+-		kfree(h);
++	/* Client pid files are gone with their clients; removal now joins any
++	 * active debugfs reader of clients, heaps, pools and statistics.
++	 */
++	debugfs_remove_recursive(dev->debug_root);
++	dev->debug_root = NULL;
++	dev->handles_by_pid = NULL;
++
++	spin_lock(&dev->handle_lock);
++	if (!RB_EMPTY_ROOT(&dev->handles))
++		retained = true;
++	spin_unlock(&dev->handle_lock);
++	spin_lock(&dev->lru_lock);
++	if (!list_empty(&dev->lru_handles))
++		retained = true;
++	spin_unlock(&dev->lru_lock);
++	if (WARN_ON(retained)) {
++		dev_err(&pdev->dev, "retaining nvmap device with live handles\n");
++		return;
+ 	}
+ 
++#ifdef CONFIG_NVMAP_PAGE_POOLS
++	if (nvmap_page_pool_fini(dev))
++		retained = true;
++#endif
++	if (nvmap_dmabuf_stash_deinit())
++		retained = true;
+ 	for (i = 0; i < dev->nr_carveouts; i++) {
+ 		struct nvmap_carveout_node *node = &dev->heaps[i];
+-		nvmap_heap_destroy(node->carveout);
++
++		if (nvmap_heap_destroy(node->carveout))
++			retained = true;
++		else
++			node->carveout = NULL;
++	}
++	if (retained) {
++		dev_err(&pdev->dev, "retaining nvmap device with live owners\n");
++		return;
+ 	}
+-	kfree(dev->heaps);
+ 
+-	kfree(dev);
++	of_reserved_mem_device_release(&pdev->dev);
++	platform_set_drvdata(pdev, NULL);
++	pdev->dev.dma_parms = NULL;
++	mutex_lock(&nvmap_carveout_publication);
+ 	nvmap_dev = NULL;
+-	return 0;
++	mutex_unlock(&nvmap_carveout_publication);
++	nvmap_convert_iovmm_to_carveout = 0;
++	nvmap_convert_carveout_to_iovmm = 0;
++	kfree(dev->heaps);
++	kfree(dev);
+ }
+--- a/nvmap_dmabuf.c
++++ b/nvmap_dmabuf.c
+@@ -95,6 +95,26 @@
+ 	return 0;
+ }
+ 
++/*
++ * Destroy the sgt cache only after every original map/info owner returned;
++ * a populated stash is reported and the cache is retained.
++ */
++int nvmap_dmabuf_stash_deinit(void)
++{
++	int err = 0;
++
++	mutex_lock(&nvmap_stashed_maps_lock);
++	if (WARN_ON(!list_empty(&nvmap_stashed_maps)))
++		err = -EBUSY;
++	mutex_unlock(&nvmap_stashed_maps_lock);
++	if (err)
++		return err;
++
++	kmem_cache_destroy(handle_sgt_cache);
++	handle_sgt_cache = NULL;
++	return 0;
++}
++
+ static int nvmap_dmabuf_attach(struct dma_buf *dmabuf,
+ 			       struct dma_buf_attachment *attach)
+ {
+--- a/nvmap_heap.c
++++ b/nvmap_heap.c
+@@ -477,24 +477,25 @@
+ }
+ 
+ /* nvmap_heap_destroy: frees all resources in heap */
+-void nvmap_heap_destroy(struct nvmap_heap *heap)
++int nvmap_heap_destroy(struct nvmap_heap *heap)
+ {
+     if (!heap)
+-        return;
++        return 0;
+     /* Caller must quiesce publication and drain actual handle/exporter users.
+-     * A void legacy caller cannot safely discard a live heap's ownership. */
++     * A refused live heap is reported so its caller retains every owner. */
+     mutex_lock(&heap->lock);
+     if (WARN_ON(!list_empty(&heap->all_list))) {
+         mutex_unlock(&heap->lock);
+-        return;
++        return -EBUSY;
+     }
+     if (heap->fixed_pool.bitmap &&
+         WARN_ON(nvmap_phys_pool_destroy(&heap->fixed_pool))) {
+         mutex_unlock(&heap->lock);
+-        return;
++        return -EBUSY;
+     }
+     mutex_unlock(&heap->lock);
+     kfree(heap);
++    return 0;
+ }
+ 
+ int nvmap_heap_init(void)
+--- a/nvmap_heap.h
++++ b/nvmap_heap.h
+@@ -32,7 +32,7 @@
+ 				     const struct nvmap_platform_carveout *co,
+ 				     phys_addr_t base, size_t len, void *arg);
+ 
+-void nvmap_heap_destroy(struct nvmap_heap *heap);
++int nvmap_heap_destroy(struct nvmap_heap *heap);
+ 
+ struct nvmap_heap_block *nvmap_heap_alloc(struct nvmap_heap *heap,
+ 					  struct nvmap_handle *handle,
+--- a/nvmap_init.c
++++ b/nvmap_init.c
+@@ -172,23 +172,38 @@
+ 				phys_addr_t base, size_t size)
+ {
+ 	struct nvmap_platform_carveout *vidmem_co;
++	int err;
+ 
+ 	if (!base || !size || (base != PAGE_ALIGN(base)) ||
+ 	    (size != PAGE_ALIGN(size)))
+ 		return -EINVAL;
+ 
++	/* External registration must not race probe publication or remove. */
++	mutex_lock(&nvmap_carveout_publication);
++	if (!nvmap_dev || nvmap_dev->carveouts_closed) {
++		err = -ENODEV;
++		goto out;
++	}
++
+ 	vidmem_co = nvmap_get_carveout_pdata("vidmem");
+-	if (!vidmem_co)
+-		return -ENODEV;
++	if (!vidmem_co) {
++		err = -ENODEV;
++		goto out;
++	}
+ 
+-	if (vidmem_co->base || vidmem_co->size)
+-		return -EEXIST;
++	if (vidmem_co->base || vidmem_co->size) {
++		err = -EEXIST;
++		goto out;
++	}
+ 
+ 	vidmem_co->base = base;
+ 	vidmem_co->size = size;
+ 	if (dma_dev)
+ 		vidmem_co->dma_dev = dma_dev;
+-	return nvmap_create_carveout(vidmem_co);
++	err = nvmap_create_carveout(vidmem_co);
++out:
++	mutex_unlock(&nvmap_carveout_publication);
++	return err;
+ }
+ EXPORT_SYMBOL(nvmap_register_vidmem_carveout);
+ 
+--- a/nvmap_pp.c
++++ b/nvmap_pp.c
+@@ -730,6 +730,7 @@
+ int nvmap_page_pool_fini(struct nvmap_device *dev)
+ {
+ 	struct nvmap_page_pool *pool = &dev->pool;
++	int err = 0;
+ 
+ 	/* Dynamic shrinker may exist even when worker creation failed.
+ 	 * Wait for in-flight reclaim before stopping/freeing pool providers.
+@@ -739,7 +740,19 @@
+ 		kthread_stop(background_allocator);
+ 	background_allocator = NULL;
+ 
+-	WARN_ON(!list_empty(&pool->page_list));
++	/* Reclaim and the zeroing batch have been joined, so pooled pages have
++	 * no other owner. Return them instead of leaking them with the device.
++	 */
++	rt_mutex_lock(&pool->lock);
++	if (pool->under_zero)
++		err = -EBUSY;
++	else
++		(void)nvmap_page_pool_free_pages_locked(pool,
++					pool->count + pool->to_zero);
++	if (!list_empty(&pool->page_list) || !list_empty(&pool->zero_list) ||
++	    !list_empty(&pool->page_list_bp))
++		err = -EBUSY;
++	rt_mutex_unlock(&pool->lock);
+ 
+-	return 0;
++	return WARN_ON(err) ? err : 0;
+ }
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -308,6 +308,7 @@
+ 	unsigned int exporters_live;
+ 	unsigned int handles_live;
+ 	bool clients_closing;
++	bool carveouts_closed;	/* under nvmap_carveout_publication */
+ 	struct list_head lru_handles;
+ 	spinlock_t	lru_lock;
+ 	struct dentry *handles_by_pid;
+@@ -322,6 +323,8 @@
+ 
+ extern struct nvmap_device *nvmap_dev;
+ extern ulong nvmap_init_time;
++/* Serializes heap array growth against device publication and remove. */
++extern struct mutex nvmap_carveout_publication;
+ 
+ static inline void nvmap_ref_lock(struct nvmap_client *priv)
+ {
+@@ -381,7 +384,7 @@
+ }
+ 
+ int nvmap_probe(struct platform_device *pdev);
+-int nvmap_remove(struct platform_device *pdev);
++void nvmap_remove(struct platform_device *pdev);
+ int nvmap_init(struct platform_device *pdev);
+ 
+ int nvmap_create_carveout(const struct nvmap_platform_carveout *co);
+@@ -520,6 +523,7 @@
+ void nvmap_misc_close_and_drain(struct nvmap_device *dev);
+ 
+ int nvmap_dmabuf_stash_init(void);
++int nvmap_dmabuf_stash_deinit(void);
+ 
+ void *nvmap_altalloc(size_t len);
+ void nvmap_altfree(void *ptr, size_t len);

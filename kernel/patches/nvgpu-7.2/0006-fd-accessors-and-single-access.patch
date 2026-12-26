@@ -1,0 +1,109 @@
+--- a/drivers/gpu/nvgpu/os/linux/ioctl_clk_arb.c
++++ b/drivers/gpu/nvgpu/os/linux/ioctl_clk_arb.c
+@@ -427,15 +427,15 @@
+ 	clk_arb_dbg(g, " ");
+ 
+ 	fd  = fdget(request_fd);
+-	if (!fd.file)
++	if (!fd_file(fd))
+ 		return -EINVAL;
+ 
+-	if (fd.file->f_op != &completion_dev_ops) {
++	if (fd_file(fd)->f_op != &completion_dev_ops) {
+ 		err = -EINVAL;
+ 		goto fdput_fd;
+ 	}
+ 
+-	dev = (struct nvgpu_clk_dev *) fd.file->private_data;
++	dev = (struct nvgpu_clk_dev *) fd_file(fd)->private_data;
+ 
+ 	if (!dev || dev->session != session) {
+ 		err = -EINVAL;
+@@ -468,15 +468,15 @@
+ 			"domain=0x%08x target_mhz=%u", api_domain, target_mhz);
+ 
+ 	fd = fdget(request_fd);
+-	if (!fd.file)
++	if (!fd_file(fd))
+ 		return -EINVAL;
+ 
+-	if (fd.file->f_op != &completion_dev_ops) {
++	if (fd_file(fd)->f_op != &completion_dev_ops) {
+ 		err = -EINVAL;
+ 		goto fdput_fd;
+ 	}
+ 
+-	dev = fd.file->private_data;
++	dev = fd_file(fd)->private_data;
+ 	if (!dev || dev->session != session) {
+ 		err = -EINVAL;
+ 		goto fdput_fd;
+--- a/drivers/gpu/nvgpu/include/nvgpu/linux/barrier.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/linux/barrier.h
+@@ -30,7 +30,8 @@
+ #define __nvgpu_read_barrier_depends()	read_barrier_depends()
+ #define __nvgpu_smp_read_barrier_depends()	smp_read_barrier_depends()
+ 
+-#define __NV_ACCESS_ONCE(x)	ACCESS_ONCE(x)
++#define __NV_ACCESS_ONCE(x)	READ_ONCE(x)
++#define __NV_WRITE_ONCE(x, value)	WRITE_ONCE(x, value)
+ 
+ /* ARM64 port: retain the L4T 4.9 dsb sy; isb sequence, not a no-op. */
+ #define __nvgpu_speculation_barrier() do { dsb(sy); isb(); } while (0)
+--- a/drivers/gpu/nvgpu/include/nvgpu/posix/barrier.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/posix/barrier.h
+@@ -40,5 +40,6 @@
+ #define __nvgpu_smp_read_barrier_depends()
+ 
+ #define __NV_ACCESS_ONCE(x)	ACCESS_ONCE(x)
++#define __NV_WRITE_ONCE(x, value)	(ACCESS_ONCE(x) = (value))
+ 
+ #endif
+--- a/drivers/gpu/nvgpu/include/nvgpu/barrier.h
++++ b/drivers/gpu/nvgpu/include/nvgpu/barrier.h
+@@ -48,6 +48,7 @@
+ #define nvgpu_smp_read_barrier_depends() __nvgpu_smp_read_barrier_depends()
+ 
+ #define NV_ACCESS_ONCE(x)	__NV_ACCESS_ONCE(x)
++#define NV_WRITE_ONCE(x, value)	__NV_WRITE_ONCE(x, value)
+ 
+ /*
+  * Sometimes we want to prevent speculation.
+--- a/drivers/gpu/nvgpu/common/mm/lockless_allocator.c
++++ b/drivers/gpu/nvgpu/common/mm/lockless_allocator.c
+@@ -102,7 +102,7 @@
+ 
+ 	while (1) {
+ 		head = NV_ACCESS_ONCE(pa->head);
+-		NV_ACCESS_ONCE(pa->next[cur_idx]) = head;
++		NV_WRITE_ONCE(pa->next[cur_idx], head);
+ 		ret = cmpxchg(&pa->head, head, cur_idx);
+ 		if (ret == head) {
+ 			nvgpu_atomic_dec(&pa->nr_allocs);
+--- a/drivers/gpu/nvgpu/os/linux/thread.c
++++ b/drivers/gpu/nvgpu/os/linux/thread.c
+@@ -60,11 +60,11 @@
+ 
+ bool nvgpu_thread_is_running(struct nvgpu_thread *thread)
+ {
+-	return ACCESS_ONCE(thread->running);
++	return READ_ONCE(thread->running);
+ };
+ 
+ void nvgpu_thread_join(struct nvgpu_thread *thread)
+ {
+-	while (ACCESS_ONCE(thread->running))
++	while (READ_ONCE(thread->running))
+ 		nvgpu_msleep(10);
+ };
+--- a/drivers/gpu/nvgpu/os/linux/sysfs.c
++++ b/drivers/gpu/nvgpu/os/linux/sysfs.c
+@@ -538,7 +538,7 @@
+ 			g->mscg_enabled = true;
+ 			if (g->ops.pmu.pmu_is_lpwr_feature_supported(g,
+ 					PMU_PG_LPWR_FEATURE_MSCG)) {
+-				if (!ACCESS_ONCE(pmu->mscg_stat)) {
++				if (!READ_ONCE(pmu->mscg_stat)) {
+ 					WRITE_ONCE(pmu->mscg_stat,
+ 						PMU_MSCG_ENABLED);
+ 					/* make status visible */

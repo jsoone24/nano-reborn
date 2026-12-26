@@ -1,0 +1,65 @@
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -63,6 +63,7 @@
+ #include "nvmap-usercopy.h"
+ #include "nvmap_ioctl.h"
+ #include "nvmap-debug-mapcount.h"
++#include "nvmap-allocator-iommu.h"
+ 
+ #define NVMAP_CARVEOUT_KILLER_RETRY_TIME 100 /* msecs */
+ 
+@@ -1219,11 +1220,19 @@
+ 	unsigned int i;
+ 	int e;
+ 	int generic_carveout_present = 0;
++	int iommu_available;
+ 	ulong start_time = sched_clock();
+ 
+ 	if (WARN_ON(nvmap_dev != NULL)) {
+ 		dev_err(&pdev->dev, "only one nvmap device may be present\n");
+ 		e = -ENODEV;
++		goto finish;
++	}
++
++	/* Check this controller before exposing state or allocating heaps. */
++	iommu_available = nvmap_allocator_iommu_ready(&pdev->dev);
++	if (iommu_available < 0) {
++		e = iommu_available;
+ 		goto finish;
+ 	}
+ 
+@@ -1318,13 +1327,13 @@
+ 			generic_carveout_present = 1;
+ 
+ 	if (generic_carveout_present) {
+-		if (!iommu_present(&platform_bus_type))
++		if (!iommu_available)
+ 			nvmap_convert_iovmm_to_carveout = 1;
+ 		else if (!of_property_read_bool(pdev->dev.of_node,
+ 				"dont-convert-iovmm-to-carveout"))
+ 			nvmap_convert_iovmm_to_carveout = 1;
+ 	} else {
+-		BUG_ON(!iommu_present(&platform_bus_type));
++		BUG_ON(!iommu_available);
+ 		nvmap_convert_carveout_to_iovmm = 1;
+ 	}
+ 
+--- /dev/null
++++ b/nvmap-allocator-iommu.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LAB_NVMAP_ALLOCATOR_IOMMU_H
++#define LAB_NVMAP_ALLOCATOR_IOMMU_H
++#include <linux/iommu.h>
++/* Allocation-controller provider readiness, never attachment DMA translation. */
++static inline int nvmap_allocator_iommu_ready(struct device *dev)
++{
++    if (!dev)
++        return -EINVAL;
++    if (iommu_get_domain_for_dev(dev))
++        return 1;
++    if (dev_iommu_fwspec_get(dev))
++        return -EPROBE_DEFER;
++    return 0;
++}
++#endif

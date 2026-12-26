@@ -1,0 +1,1087 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+#
+# This is an independent program. It is not an NVIDIA product and NVIDIA does
+# not endorse or support it.
+"""Show and set the power mode of the board.
+
+A mode is a POWER_MODEL section of /etc/nvpmodel.conf. The section syntax, the
+setting names, the units and the options -m, -q, --verbose and -h follow
+"To define a custom power mode" and "Supported Modes and Power Efficiency" in
+the NVIDIA Jetson Linux Developer Guide (R32.7.5, Jetson Nano and TX2 pages)
+and "Setting and Verifying Supported Power Modes" (R36.5.2 test plan page).
+The sysfs files are described in the Linux kernel documentation (cpufreq, CPU
+hotplug, sysfs-class-devfreq, sysfs-devices-power), and the memory clock files
+of the upstream kernel in drivers/memory/tegra/tegra210-emc-core.c, "debugfs
+interface".
+
+MAX_FREQ -1 means the highest rate that the kernel offers. This is a rule of
+this project's configuration file; the Developer Guide does not describe it.
+With the upstream memory clock files, a mode that sets the memory maximum also
+sets the minimum to the lowest rate, unless it names a minimum of its own.
+Otherwise a minimum that jetson_clocks raised would stay in the new mode.
+
+The options -d, -f, -p, -u and -w and the output of -q and -p follow the help
+text and the output of the stock tool that its users have published, and the fan
+profile names quiet and cool are those of the Developer Guide. --verify, --import, --list and --restore are options of
+this project. So are the FAN_PROFILE sections of the configuration file:
+
+  < FAN_PROFILE NAME=quiet >
+  FAN_LEVEL 1 51000
+
+means that the fan goes to its first speed at 51 degrees Celsius. nvpmodel
+writes that number to the trip point that the kernel uses for the fan
+(Documentation/driver-api/thermal/sysfs-api.rst); the kernel runs the fan.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+
+# SYSFS_PATH is the override for test cases that the kernel's
+# Documentation/sysfs-rules.txt suggests.
+SYSFS = os.environ.get("SYSFS_PATH", "/sys").rstrip("/")
+HIGHEST = -1
+STATE_FILE = os.path.join(
+    os.environ.get("NANO_REBORN_STATE_DIR", "/var/lib/nano-reborn"),
+    "nvpmodel.json")
+FAN_FILE = os.path.join(os.path.dirname(STATE_FILE), "nvpmodel-fan.json")
+CONFIG_FILE = "/etc/nvpmodel.conf"
+# Where a stock installation saves the mode, as a line "pmode:0002".
+STOCK_STATUS = os.environ.get("NANO_REBORN_STOCK_STATUS",
+                              "/var/lib/nvpmodel/status")
+
+CPU_DIR = "devices/system/cpu"
+# TX2 page of the Developer Guide, example entry for mode 2.
+EMC_CAP = "kernel/nvpmodel_emc_cap/emc_iso_cap"
+# Developer Guide, Jetson Nano page, "Getting and Setting Frequencies".
+EMC_L4T_MAX = "kernel/debug/tegra_bwmgr/emc_max_rate"
+# Upstream Linux, drivers/memory/tegra/tegra210-emc-core.c: min_rate, max_rate
+# and available_rates in Hz. The driver takes only the listed rates.
+EMC_DIR = "kernel/debug/emc"
+# Device names the Developer Guide shows for the GPU: 57000000.gpu,
+# 17000000.gp10b and 17000000.gv11b.
+GPU_NAMES = (".gpu", ".gp10b", ".gv11b")
+
+# Kind of clock -> (minimum file, maximum file, file with the steps)
+CLOCK_FILES = {
+    "cpu": ("scaling_min_freq", "scaling_max_freq",
+            "scaling_available_frequencies"),
+    "devfreq": ("min_freq", "max_freq", "available_frequencies"),
+    "emc": ("min_rate", "max_rate", "available_rates"),
+}
+# File name -> (which limit it holds, kind of clock)
+LIMIT_FILES = {
+    name: (which, kind) for kind, names in CLOCK_FILES.items()
+    for which, name in zip(("min", "max"), names)
+}
+# 19 digits always fit into the 64 bits that the kernel reads.
+NUMBER = re.compile(r"[0-9]{1,19}")
+IDENT = re.compile(r"[0-9]{1,9}")
+MAX_NAME = 64
+NO_MEMORY = "; the memory clock limit was not set"
+FAN_DEVICE = "pwm-fan"          # cooling device type of drivers/hwmon/pwm-fan.c
+# A profile must bring the fan to full speed before the kernel slows the clocks
+# down (97 degrees Celsius, Developer Guide, Jetson Nano page).
+FAN_RANGE = (20000, 95000)
+
+
+class PowerError(Exception):
+    """An error with a text for the user."""
+
+
+class MissingError(PowerError):
+    """The board or the kernel does not have what a setting needs."""
+
+
+# --- sysfs access ----------------------------------------------------------
+
+def sys_path(relative):
+    return os.path.join(SYSFS, relative)
+
+
+def shown(path):
+    """The path as it looks on the real system."""
+    return "/sys" + path[len(SYSFS):] if path.startswith(SYSFS) else path
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            return stream.read().strip()
+    except OSError as error:
+        raise PowerError("cannot read %s: %s" % (shown(path), error.strerror))
+
+
+def read_number(path):
+    text = read(path)
+    if not NUMBER.fullmatch(text):
+        raise PowerError("%s does not hold a number: '%s'" % (shown(path), text))
+    return int(text)
+
+
+def raw_write(path, value):
+    """Write to an existing file; never create one."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_TRUNC)
+    try:
+        os.write(descriptor, ("%s\n" % value).encode())
+    finally:
+        os.close(descriptor)
+
+
+class Writer:
+    """Writes only what differs, and can put the old values back."""
+
+    def __init__(self):
+        self.undo_log = []
+
+    def write(self, path, value):
+        old = read(path)
+        if old == str(value):
+            return
+        try:
+            raw_write(path, value)
+        except OSError as error:
+            hint = " (run the command as root)" \
+                if isinstance(error, PermissionError) else ""
+            raise PowerError("cannot write %s to %s: %s%s"
+                             % (value, shown(path), error.strerror, hint))
+        self.undo_log.append((path, old))
+
+    def undo(self):
+        """Return the paths that could not be put back."""
+        failed = []
+        for path, old in reversed(self.undo_log):
+            try:
+                raw_write(path, old)
+            except OSError:
+                failed.append(shown(path))
+        self.undo_log = []
+        return failed
+
+
+# --- configuration file ----------------------------------------------------
+
+class Mode:
+    def __init__(self, ident, name):
+        self.ident = ident
+        self.name = name
+        self.entries = []       # (line number, key, value)
+
+
+class Fan:
+    """A fan profile: the temperature at which each speed starts."""
+
+    def __init__(self, name, number):
+        self.name = name
+        self.number = number    # line of the section
+        self.levels = []        # thousandths of a degree Celsius
+
+
+class Config:
+    def __init__(self):
+        self.modes = {}         # mode ID -> Mode
+        self.unused = []        # names of sections that are not used
+        self.default = None     # PM_CONFIG DEFAULT
+        self.fans = {}          # name -> Fan
+        self.default_fan = None     # FAN_CONFIG DEFAULT
+
+
+def parse_config(path):
+    """Return ({mode ID: Mode}, names of sections that are not used)."""
+    config = read_config(path)
+    return config.modes, config.unused
+
+
+def read_config(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            lines = stream.read().split("\n")
+    except OSError as error:
+        raise PowerError("cannot read %s: %s" % (path, error.strerror))
+    except UnicodeDecodeError:
+        raise PowerError("%s is not a text file" % path)
+
+    def bad(number, text):
+        return PowerError("%s, line %d: %s" % (path, number, text))
+
+    config = Config()
+    modes, unused = config.modes, config.unused
+    mode, fan, in_section = None, None, False
+    default_line = fan_line = 0
+    for number, line in enumerate(lines, 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if not line.replace("\t", " ").isprintable():
+            # Names and settings are shown on terminals and in the menu.
+            raise bad(number, "the line has a character that cannot be shown")
+        if line.startswith("<"):
+            words = line[1:-1].split()
+            if not line.endswith(">") or not words:
+                raise bad(number, "the section header is not complete")
+            mode, fan, in_section = None, None, True
+            fields = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+            if words[0] == "PM_CONFIG":
+                if not IDENT.fullmatch(fields.get("DEFAULT", "")):
+                    raise bad(number, "PM_CONFIG needs DEFAULT=<number>")
+                config.default, default_line = int(fields["DEFAULT"]), number
+                continue
+            if words[0] == "FAN_CONFIG":
+                if not fields.get("DEFAULT"):
+                    raise bad(number, "FAN_CONFIG needs DEFAULT=<name>")
+                config.default_fan, fan_line = fields["DEFAULT"], number
+                continue
+            if words[0] == "FAN_PROFILE":
+                name = fields.get("NAME", "")
+                if not name or len(name) > MAX_NAME:
+                    raise bad(number, "FAN_PROFILE needs NAME=<name>")
+                if name in config.fans:
+                    raise bad(number, "fan profile %s is used twice" % name)
+                fan = config.fans[name] = Fan(name, number)
+                continue
+            if words[0] != "POWER_MODEL":
+                if words[0] not in unused:
+                    unused.append(words[0])
+                continue
+            if not IDENT.fullmatch(fields.get("ID", "")):
+                raise bad(number, "POWER_MODEL needs ID=<number>")
+            if not fields.get("NAME"):
+                raise bad(number, "POWER_MODEL needs NAME=<name>")
+            if len(fields["NAME"]) > MAX_NAME:
+                raise bad(number, "the name is longer than %d characters"
+                          % MAX_NAME)
+            mode = Mode(int(fields["ID"]), fields["NAME"])
+            if mode.ident in modes:
+                raise bad(number, "mode ID %d is used twice" % mode.ident)
+            modes[mode.ident] = mode
+        elif not in_section:
+            raise bad(number, "setting outside a section")
+        elif fan is not None:
+            words = line.split()
+            if len(words) != 3 or words[0] != "FAN_LEVEL" or \
+                    words[1] != str(len(fan.levels) + 1) or \
+                    not IDENT.fullmatch(words[2]):
+                raise bad(number, "expected 'FAN_LEVEL %d <temperature>'"
+                          % (len(fan.levels) + 1))
+            level = int(words[2])
+            if not FAN_RANGE[0] <= level <= FAN_RANGE[1]:
+                raise bad(number, "a fan temperature is from %d to %d" %
+                          FAN_RANGE)
+            if fan.levels and level <= fan.levels[-1]:
+                raise bad(number, "a higher fan level needs a higher "
+                                  "temperature")
+            fan.levels.append(level)
+        elif mode is not None:
+            words = line.split()
+            if len(words) not in (2, 3) or \
+                    (len(words) == 2) != line.startswith("/"):
+                raise bad(number, "expected '<group> <item> <value>' or "
+                                  "'/sys/<file> <value>'")
+            mode.entries.append((number, " ".join(words[:-1]), words[-1]))
+    if not modes:
+        raise PowerError("%s defines no POWER_MODEL" % path)
+    if config.default is not None and config.default not in modes:
+        raise bad(default_line, "there is no mode %d" % config.default)
+    for fan in config.fans.values():
+        if not fan.levels:
+            raise bad(fan.number, "fan profile %s has no FAN_LEVEL" % fan.name)
+    if config.default_fan and config.default_fan not in config.fans:
+        if config.fans:
+            raise bad(fan_line, "there is no fan profile %s"
+                      % config.default_fan)
+        # A stock file names a profile that is defined somewhere else.
+        config.default_fan = None
+        unused.append("FAN_CONFIG")
+    return config
+
+
+# --- from setting names to files -------------------------------------------
+
+def cpu_policies():
+    """One cpufreq directory for each group of CPUs that share a clock."""
+    found = {}
+    for path in glob.glob(sys_path(CPU_DIR + "/cpu[0-9]*/cpufreq")):
+        number = int(re.search(r"cpu(\d+)/cpufreq$", path).group(1))
+        found.setdefault(os.path.realpath(path), []).append((number, path))
+    return [path for _, path in sorted(min(v) for v in found.values())]
+
+
+def gpu_devfreq():
+    for path in sorted(glob.glob(sys_path("class/devfreq/*"))):
+        if path.endswith(GPU_NAMES):
+            return path
+    raise MissingError("no GPU found in /sys/class/devfreq")
+
+
+def gpu_device():
+    # /sys/devices/<gpu>/devfreq/<gpu> -> /sys/devices/<gpu>
+    return os.path.dirname(os.path.dirname(os.path.realpath(gpu_devfreq())))
+
+
+def emc_steps():
+    """The rates of the upstream memory clock files, or None without them.
+
+    The file is missing without the driver, without debugfs and for users
+    other than root. It is empty when the driver has no table of rates.
+    """
+    try:
+        steps = [int(x) for x in
+                 read(sys_path(EMC_DIR + "/available_rates")).split()
+                 if NUMBER.fullmatch(x)]
+    except PowerError:
+        return None
+    return steps or None
+
+
+def emc_max_file():
+    path = sys_path(EMC_CAP)
+    if not os.path.exists(path) and emc_steps():
+        return sys_path(EMC_DIR + "/max_rate")
+    return path
+
+
+def is_memory(path):
+    return path in (sys_path(EMC_CAP), sys_path(EMC_DIR + "/min_rate"),
+                    sys_path(EMC_DIR + "/max_rate"))
+
+
+def resolve(key):
+    """Return the file for a setting name of the Developer Guide."""
+    if key.startswith("/"):
+        relative = os.path.normpath(key)
+        if not relative.startswith("/sys/"):
+            raise PowerError("%s is not below /sys" % key)
+        return sys_path(relative[len("/sys/"):])
+    group, item = key.split()
+    if group == "CPU_ONLINE":
+        match = re.fullmatch(r"CORE_([0-9]{1,4})", item)
+        if match:
+            return sys_path("%s/cpu%s/online" % (CPU_DIR, match.group(1)))
+    elif group.startswith("CPU_") and item in ("MIN_FREQ", "MAX_FREQ"):
+        policies = cpu_policies()
+        number = re.search(r"_([0-9]{1,4})$", group)
+        if number is None and len(policies) > 1:
+            raise PowerError("%s is not clear: this board has %d CPU clock "
+                             "groups; write the /sys file instead"
+                             % (group, len(policies)))
+        index = int(number.group(1)) if number else 0
+        if index >= len(policies):
+            raise MissingError("no CPU clock group for %s" % group)
+        return "%s/scaling_%s" % (policies[index], item.lower())
+    elif group == "GPU" and item in ("MIN_FREQ", "MAX_FREQ"):
+        return "%s/%s" % (gpu_devfreq(), item.lower())
+    elif group in ("GPU_POWER_CONTROL_ENABLE", "GPU_POWER_CONTROL_DISABLE"):
+        return gpu_device() + "/power/control"
+    elif key == "EMC MAX_FREQ":
+        return emc_max_file()
+    raise PowerError("unknown setting '%s'; write the /sys file instead" % key)
+
+
+# --- frequencies -----------------------------------------------------------
+
+def frequency_steps(directory, kind):
+    try:
+        steps = [int(x) for x in
+                 read("%s/%s" % (directory, CLOCK_FILES[kind][2])).split()
+                 if NUMBER.fullmatch(x)]
+    except PowerError:
+        steps = []
+    if not steps and kind == "cpu":
+        # No table: accept every value between the limits of the hardware.
+        return None, (read_number(directory + "/cpuinfo_min_freq"),
+                      read_number(directory + "/cpuinfo_max_freq"))
+    if not steps:
+        raise PowerError("no frequencies listed in %s" % shown(directory))
+    return sorted(steps), (min(steps), max(steps))
+
+
+def round_limit(which, wanted, steps, bounds):
+    """Fit a wanted limit to the hardware.
+
+    A maximum goes down to the next step and a minimum goes up to the next
+    step, so the result always stays inside what the mode allows. 0 as a
+    minimum means "no lower limit". A maximum above the hardware, or HIGHEST,
+    becomes the highest step.
+    """
+    low, high = bounds
+    if wanted == HIGHEST:
+        return high
+    if which == "max":
+        if wanted < low:
+            raise PowerError("maximum %d is below the lowest frequency %d"
+                             % (wanted, low))
+        return max(s for s in steps if s <= wanted) if steps \
+            else min(wanted, high)
+    if wanted > high:
+        raise PowerError("minimum %d is above the highest frequency %d"
+                         % (wanted, high))
+    return min(s for s in steps if s >= wanted) if steps else max(wanted, low)
+
+
+def plan_limits(directory, kind, wanted):
+    """Return the writes for one clock, in an order the kernel accepts."""
+    files = {which: "%s/%s" % (directory, name)
+             for which, name in zip(("min", "max"), CLOCK_FILES[kind])}
+    steps, bounds = frequency_steps(directory, kind)
+    target = {}
+    for which, value in wanted.items():
+        try:
+            target[which] = round_limit(which, value, steps, bounds)
+        except PowerError as error:
+            raise PowerError("%s: %s" % (shown(directory), error))
+    if {"min", "max"} <= set(wanted) and \
+            (wanted["max"] == HIGHEST or wanted["min"] <= wanted["max"]):
+        # Rounding must not turn a valid pair into an invalid one.
+        target["min"] = min(target["min"], target["max"])
+    now_min = read_number(files["min"])
+    now_max = read_number(files["max"])
+    # In devfreq a maximum of 0 means "no limit" (sysfs-class-devfreq).
+    present_max = now_max or bounds[1]
+    top = target.get("max", present_max)
+    if "min" not in target and now_min > top:
+        target["min"] = top
+    if target.get("min", now_min) > top:
+        raise PowerError("%s: minimum %d is above maximum %d"
+                         % (shown(directory), target["min"], top))
+    writes = [(files[which], target[which])
+              for which in ("max", "min") if which in target]
+    if "max" in target and target["max"] < now_min:
+        writes.reverse()        # lower the minimum first
+    return writes
+
+
+# --- applying a mode -------------------------------------------------------
+
+def real(path):
+    """One name for a file that has several, as with the cpufreq links."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)),
+                        os.path.basename(path))
+
+
+def is_power_control(path):
+    return path.endswith("/power/control")
+
+
+def highest_memory_rate():
+    path = sys_path(EMC_L4T_MAX)
+    if not os.path.exists(path):
+        raise MissingError("the highest memory rate is not known, because "
+                           "%s does not exist" % shown(path))
+    return str(read_number(path))
+
+
+class Plan:
+    """The settings of a mode, split into cores, clocks and single files."""
+
+    def __init__(self, mode, config, skip_missing, warn):
+        self.cores, self.limits, self.singles = {}, {}, []
+        self.problems = []
+        self.no_memory = False      # a memory setting was left out
+        self.lines = {}             # real path -> line that sets it
+        self.folders = {}           # real folder -> its name in the settings
+        for number, key, value in mode.entries:
+            where = "%s, line %d: " % (config, number)
+            path = None
+            try:
+                path = resolve(key)
+                self.add(number, path, value)
+            except MissingError as error:
+                if path is not None and is_memory(path):
+                    # The other settings are useful without this one.
+                    self.no_memory = True
+                    warn(where + "the memory clock cannot be set: %s" % error)
+                elif skip_missing:
+                    warn(where + "%s; setting skipped" % error)
+                else:
+                    self.problems.append(where + str(error))
+            except PowerError as error:
+                self.problems.append(where + str(error))
+
+    def add(self, number, path, value):
+        name = real(path)
+        # Power control is set twice: on for the clock change, then auto.
+        if name in self.lines and not is_power_control(path):
+            raise PowerError("%s is already set in line %d"
+                             % (shown(path), self.lines[name]))
+        self.lines.setdefault(name, number)
+        core = re.search(r"/cpu/cpu([0-9]+)/online$", path)
+        if core:
+            self.add_core(path, value, core.group(1))
+            return
+        which, kind = LIMIT_FILES.get(os.path.basename(path), (None, None))
+        highest = value == str(HIGHEST) and \
+            (which == "max" or path == sys_path(EMC_CAP))
+        if (which or path == sys_path(EMC_CAP)) and not highest and \
+                not NUMBER.fullmatch(value):
+            raise PowerError("'%s' is not a frequency" % value)
+        if is_power_control(path) and value not in ("on", "auto"):
+            raise PowerError("the value must be 'on' or 'auto'")
+        if not os.path.exists(path):
+            raise MissingError("%s does not exist" % shown(path))
+        if is_memory(path) and which and not emc_steps():
+            raise MissingError("the kernel lists no memory rates")
+        if which:
+            folder = self.folders.setdefault(os.path.dirname(name),
+                                             os.path.dirname(path))
+            limits = self.limits.setdefault((folder, kind), {})
+            limits[which] = int(value)
+            if kind == "emc" and which == "max":
+                limits.setdefault("min", 0)
+        else:
+            self.singles.append(
+                (path, highest_memory_rate() if highest else value))
+
+    def add_core(self, path, value, core):
+        if value not in ("0", "1"):
+            raise PowerError("a core is 0 (off) or 1 (on)")
+        if not os.path.isdir(os.path.dirname(path)):
+            raise MissingError("this board has no core " + core)
+        if os.path.exists(path):
+            self.cores[path] = value
+        elif value == "0":
+            # The kernel leaves the file out for a CPU that has to stay on.
+            raise PowerError("core %s cannot be turned off" % core)
+
+
+def check_one_core_stays(cores):
+    for directory in glob.glob(sys_path(CPU_DIR + "/cpu[0-9]*")):
+        path = directory + "/online"
+        if not os.path.exists(path) or cores.get(path, read(path)) == "1":
+            return
+    raise PowerError("the mode turns every core off")
+
+
+def apply_mode(mode, config, skip_missing, warn):
+    """Set the mode. Return False when the memory setting was left out."""
+    writer = Writer()
+    try:
+        # A core that is off may hide its clock files, so cores come up first.
+        for _, key, value in mode.entries:
+            if value == "1" and (key.startswith("CPU_ONLINE ") or
+                                 key.endswith("/online")):
+                path = resolve(key)
+                if os.path.exists(path):
+                    writer.write(path, "1")
+        plan = Plan(mode, config, skip_missing, warn)
+        singles, problems = plan.singles, plan.problems
+        writes = []
+        for (directory, kind), wanted in plan.limits.items():
+            try:
+                writes += plan_limits(directory, kind, wanted)
+            except PowerError as error:
+                problems.append(str(error))
+        if problems:
+            raise PowerError("\n  ".join(
+                ["mode %d (%s) was not set:" % (mode.ident, mode.name)] +
+                problems))
+        check_one_core_stays(plan.cores)
+
+        # Keep the order of the file for single files: a GPU that is held
+        # awake for the clock change is released again by its last entry.
+        if any(read(path) != str(value) for path, value in writes):
+            first = {}
+            for path, value in singles:
+                first.setdefault(path, value)
+            for path, value in first.items():
+                writer.write(path, value)
+        for path, value in writes:
+            writer.write(path, value)
+        last = dict(singles)
+        for path, value in last.items():
+            writer.write(path, value)
+        for path, value in plan.cores.items():
+            writer.write(path, value)
+    except PowerError as error:
+        failed = writer.undo()
+        if failed:
+            raise PowerError("%s\nThese files keep a changed value: %s"
+                             % (error, ", ".join(failed)))
+        raise
+    for path, value in writes:
+        if read(path) != str(value):
+            warn("%s is now %s, not %s; the kernel limits it at the moment"
+                 % (shown(path), read(path), value))
+    return not plan.no_memory
+
+
+def check_mode(mode, config):
+    """Return [(file, value of the mode, present value)] for what differs."""
+    def ignore(_text):
+        pass
+
+    plan = Plan(mode, config, False, ignore)
+    problems = plan.problems
+    wanted = dict(plan.singles)
+    for (directory, kind), limits in plan.limits.items():
+        try:
+            wanted.update(plan_limits(directory, kind, limits))
+        except PowerError as error:
+            problems.append(str(error))
+    wanted.update(plan.cores)
+    if problems:
+        raise PowerError("\n  ".join(
+            ["mode %d (%s) cannot be checked:" % (mode.ident, mode.name)] +
+            problems))
+    present = [(path, str(value), read(path)) for path, value in wanted.items()]
+    return [row for row in present if row[1] != row[2]], plan.no_memory
+
+
+# --- fan -------------------------------------------------------------------
+
+def fan_trips():
+    """Return the trip point files of the fan, for speed 1 and up.
+
+    A thermal zone names its cooling devices in the links cdev<N>, and the
+    trip point of each in cdev<N>_trip_point (sysfs-api.rst). The speed of a
+    trip point is not in sysfs. A device tree gives a higher speed to a higher
+    temperature, so the order of the temperatures is the order of the speeds.
+    There is one trip point more than speeds when the lowest one is for "off".
+    """
+    found = {}
+    speeds = 0
+    for link in glob.glob(sys_path("class/thermal/thermal_zone*/cdev*")):
+        if not re.search(r"/cdev[0-9]+$", link) or \
+                read(link + "/type") != FAN_DEVICE:
+            continue
+        number = read(link + "_trip_point")
+        if IDENT.fullmatch(number):
+            found.setdefault(os.path.dirname(link), set()).add(int(number))
+            speeds = read_number(link + "/max_state")
+    if not found:
+        raise MissingError("the kernel has no trip point for a fan")
+    if len(found) > 1:
+        raise PowerError("more than one thermal zone runs the fan")
+    zone, numbers = found.popitem()
+    paths = sorted(("%s/trip_point_%d_temp" % (zone, n) for n in numbers),
+                   key=read_number)
+    if len(paths) == speeds + 1:
+        del paths[0]
+    if not paths or len(paths) != speeds:
+        raise PowerError("the fan has %d speeds but %d trip points"
+                         % (speeds, len(paths)))
+    return paths
+
+
+def fan_writes(fan, warn):
+    """Return [(trip point file, temperature)] for a profile."""
+    paths = []
+    for path in fan_trips():
+        if read(path[:-len("temp")] + "type") == "hot":
+            # The kernel does not change the fan at a hot trip point. A write
+            # to one never ends in the soctherm driver of Linux 7.2: it waits
+            # for the lock of the zone, which the write already holds.
+            warn("this kernel does not use %s for the fan: it is of type hot"
+                 % shown(path))
+        else:
+            paths.append(path)
+    levels = fan.levels
+    if len(paths) > len(levels):
+        raise PowerError("fan profile %s has %d levels, but the fan has %d "
+                         "speeds" % (fan.name, len(levels), len(paths)))
+    # With fewer speeds than levels, the last one is still the full speed.
+    levels = levels[:max(len(paths) - 1, 0)] + levels[-1:]
+    return list(zip(paths, levels))
+
+
+def apply_fan(fan, warn):
+    writer = Writer()
+    try:
+        for path, level in fan_writes(fan, warn):
+            writer.write(path, level)
+    except PowerError:
+        writer.undo()
+        raise
+
+
+def pick_fan(config):
+    """Return (Fan or None, was it chosen with -d)."""
+    name = load_json(FAN_FILE, "fan", str, "set a fan profile again with -d")
+    if name is not None:
+        if name not in config.fans:
+            raise PowerError("the saved fan profile %s is not in the "
+                             "configuration file" % ascii(name))
+        return config.fans[name], True
+    return config.fans.get(config.default_fan), False
+
+
+# --- saved mode ------------------------------------------------------------
+
+def load_json(path, key, kind, advice):
+    """Return a saved value, or None when nothing was saved."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            value = json.load(stream)[key]
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise PowerError("cannot read %s: %s" % (path, error.strerror))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        value = None
+    if type(value) is not kind:
+        raise PowerError("%s is damaged; %s" % (path, advice))
+    return value
+
+
+def load_state():
+    """Return the saved mode ID, or None when nothing was saved."""
+    return load_json(STATE_FILE, "mode", int, "set a mode again with -m")
+
+
+def read_status(path):
+    """Return (mode ID or None, fan mode or None, other words) of a stock file.
+
+    A Jetson Nano has "pmode:0000 fmode:fanNull" on one line; boards without
+    fan modes have "pmode:0002" only. "fanNull" means that no fan mode is set.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            words = stream.read(4096).split()
+    except FileNotFoundError:
+        return None, None, []
+    except OSError as error:
+        raise PowerError("cannot read %s: %s" % (path, error.strerror))
+    ident, fan, other = None, None, []
+    for word in words:
+        match = re.fullmatch(r"pmode:([0-9]{1,9})", word)
+        if match and ident is None:
+            ident = int(match.group(1))
+        elif word.startswith("fmode:") and fan is None:
+            fan = word[len("fmode:"):]
+        else:
+            other.append(ascii(word[:MAX_NAME]))
+    return ident, None if fan == "fanNull" else fan, other
+
+
+def save_state(mode, user_data=None):
+    if user_data:
+        save_file(user_data, "pmode:%04d\n" % mode.ident, "the mode")
+    else:
+        save_file(STATE_FILE, json.dumps({"mode": mode.ident,
+                                          "name": mode.name}) + "\n",
+                  "the mode")
+
+
+def save_file(path, text, what):
+    directory = os.path.dirname(path)
+    temporary = None
+    try:
+        os.makedirs(directory, mode=0o755, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=directory)
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    except OSError as error:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+        raise PowerError("%s is set but cannot be saved in %s: %s"
+                         % (what, path, error.strerror))
+
+
+def default_mode(config):
+    """PM_CONFIG DEFAULT, else mode 0, the default in the Guide."""
+    modes = config.modes
+    if config.default is not None:
+        return modes[config.default]
+    return modes[0 if 0 in modes else min(modes)]
+
+
+def pick_current(config, user_data=None):
+    """Return (mode, was it saved).
+
+    Until a mode is saved here, the mode that a stock installation saved
+    counts. Like the stock tool, an invalid one gives the default mode.
+    """
+    modes = config.modes
+    ident = None if user_data else load_state()
+    if ident is None:
+        stock = read_status(user_data or STOCK_STATUS)[0]
+        if stock in modes:
+            return modes[stock], True
+        return default_mode(config), False
+    if ident not in modes:
+        raise PowerError("the saved mode %d is not in the configuration file"
+                         % ident)
+    return modes[ident], True
+
+
+# --- commands --------------------------------------------------------------
+
+def mode_number(text):
+    if not IDENT.fullmatch(text):
+        raise argparse.ArgumentTypeError("the mode must be a number")
+    return int(text)
+
+
+def seconds(text):
+    if not re.fullmatch("[0-9]{1,4}", text):
+        raise argparse.ArgumentTypeError("the wait must be a number of seconds")
+    return int(text)
+
+
+def absolute(text):
+    if not text.startswith("/"):
+        raise argparse.ArgumentTypeError("the path must start with /")
+    return text
+
+
+def show_current(mode, fan, prefix=""):
+    """Two lines, as the stock tool on a Jetson Nano: name, then ID.
+
+    Boards with fan profiles have a line for the fan before them. The Nano had
+    none, and scripts take the first line for the mode. So the line is here
+    only after the user has chosen a profile.
+    """
+    if fan:
+        print("NV Fan Mode:%s" % fan.name)
+    print("%sNV Power Mode: %s\n%d" % (prefix, mode.name, mode.ident))
+
+
+def show_config(path, config, verbose):
+    print("succeed to parse file %s." % path)
+    if not verbose:
+        return
+    default = default_mode(config)
+    lines = ["PM_CONFIG: DEFAULT=%s(%d)" % (default.name, default.ident)]
+    if config.default_fan:
+        lines.append("FAN_CONFIG: DEFAULT=%s" % config.default_fan)
+    for fan in config.fans.values():
+        lines.append("FAN_PROFILE: NAME=%s" % fan.name)
+        lines += ["FAN_LEVEL %d %d" % row for row in enumerate(fan.levels, 1)]
+    for ident in sorted(config.modes):
+        mode = config.modes[ident]
+        lines.append("POWER_MODEL: ID=%d NAME=%s" % (ident, mode.name))
+        lines += ["%s %s" % (key, value) for _, key, value in mode.entries]
+    for line in lines:
+        print("NVPM VERB: " + line)
+
+
+def verify(mode, fan, path, warn):
+    """Print what is not as the mode says. Return True when nothing is."""
+    rows, no_memory = check_mode(mode, path)
+    if fan:
+        try:
+            rows += [(file, str(level), read(file))
+                     for file, level in fan_writes(fan, warn)
+                     if read(file) != str(level)]
+        except MissingError as error:
+            warn("the fan profile cannot be checked: %s" % error)
+    for file, wanted, present in rows:
+        print("%s: %s, the mode says %s" % (shown(file), present, wanted))
+    print("Power mode %d (%s): %s%s" % (
+        mode.ident, mode.name,
+        "%d settings differ" % len(rows) if rows else "in effect",
+        "; the memory clock limit cannot be checked" if no_memory else ""))
+    return not rows
+
+
+def show_settings(mode):
+    print("Settings (configured -> present value):")
+    for _, key, value in mode.entries:
+        try:
+            present = read(resolve(key))
+        except PowerError as error:
+            present = "not available, %s" % error
+        print("  %s: %s -> %s" % (key, value, present))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="nvpmodel", description="Show and set the power mode. This is "
+        "not an NVIDIA product.", epilog="Exit status: 0 done, 1 error (a "
+        "mode that cannot be set changes nothing; --verify: a setting "
+        "differs), 2 wrong option. A memory "
+        "clock that this kernel cannot limit gives a warning, not an error.")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("-q", "--query", action="store_true",
+                        help="show the power mode (default): its name, then "
+                        "its ID on a line of its own")
+    action.add_argument("-m", "--mode", type=mode_number, metavar="ID",
+                        help="set the power mode and save it")
+    action.add_argument("--restore", action="store_true",
+                        help="set the saved mode and fan profile again, for "
+                        "use at boot")
+    action.add_argument("--verify", action="store_true",
+                        help="compare the present settings with the mode")
+    action.add_argument("--import", dest="stock", nargs="?", type=absolute,
+                        const=STOCK_STATUS, metavar="FILE",
+                        help="set and save the power mode and the fan mode "
+                        "that a stock installation saved in FILE (default: "
+                        "%(const)s)")
+    action.add_argument("-p", "--parse", action="store_true",
+                        help="only read the configuration file; with "
+                        "--verbose, show what it says")
+    action.add_argument("--list", action="store_true",
+                        help="list the modes: ID, name and 'current', "
+                        "separated by tabs")
+    action.add_argument("-d", "--fmode", "--fan-mode", metavar="NAME",
+                        help="set a fan profile and save it: quiet or cool")
+    parser.add_argument("-c", "--config", default=CONFIG_FILE, metavar="FILE",
+                        help="configuration file (default: %(default)s)")
+    parser.add_argument("-f", "--conf", metavar="FILE",
+                        help="the same; without another action, set the saved "
+                        "mode as FILE defines it, or the default mode of FILE")
+    parser.add_argument("-u", "--udata", type=absolute, metavar="FILE",
+                        help="save and read the mode in FILE, in the format "
+                        "of a stock installation")
+    parser.add_argument("-w", "--wait", type=seconds, default=0,
+                        metavar="SECONDS", help="wait before the action")
+    parser.add_argument("--boot", action="store_true",
+                        help="accepted for scripts, no effect: the stock tool "
+                        "does nothing on a sanity-flashed build with it, and "
+                        "this system is never one")
+    parser.add_argument("-o", "--os", type=str.lower, choices=("l4t",),
+                        help="accepted for scripts, no effect: the operating "
+                        "system is always l4t")
+    parser.add_argument("--skip-missing", action="store_true",
+                        help="skip settings that this board or kernel "
+                        "does not have")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="also show every setting of the mode")
+    return parser
+
+
+def run(options):
+    def warn(text):
+        print("nvpmodel: warning: %s" % text, file=sys.stderr)
+
+    def set_mode(mode, text, remark=""):
+        done = apply_mode(mode, path, options.skip_missing, warn)
+        return "Power mode %s: %d (%s)%s%s" % (
+            text, mode.ident, mode.name, remark, "" if done else NO_MEMORY)
+
+    def set_fan(fan, text):
+        apply_fan(fan, warn)
+        save_file(FAN_FILE, json.dumps({"fan": fan.name}) + "\n",
+                  "the fan profile")
+        print("Fan profile %s: %s" % (text, fan.name))
+
+    def restore_fan():
+        # The fan is an extra: a board without one still gets its power mode,
+        # and hears about it only when somebody chose a fan profile.
+        chosen = False
+        try:
+            fan, chosen = pick_fan(config)
+            if fan:
+                apply_fan(fan, warn if chosen or options.verbose else str)
+                if chosen or options.verbose:
+                    print("Fan profile restored: %s" % fan.name)
+        except PowerError as error:
+            if isinstance(error, MissingError) and \
+                    not (chosen or options.verbose):
+                return
+            warn("the fan profile was not set: %s" % error)
+
+    path = options.conf or options.config
+    time.sleep(options.wait)
+    config = read_config(path)
+    modes = config.modes
+    given = (options.query, options.mode is not None, options.restore,
+             options.list, options.fmode is not None, options.parse,
+             options.verify, options.stock is not None)
+    only_conf = options.conf is not None and not any(given)
+    if config.unused and (options.verbose or options.restore or only_conf or
+                          options.mode is not None):
+        warn("%s: sections not used: %s" % (path, ", ".join(config.unused)))
+
+    if options.parse:
+        show_config(path, config, options.verbose)
+        return 0
+    if options.fmode is not None:
+        fan = config.fans.get(options.fmode)
+        if fan is None:
+            raise PowerError("there is no fan profile %s; choose one of: %s" % (
+                options.fmode, ", ".join(config.fans) or
+                "none, because %s defines no FAN_PROFILE" % path))
+        set_fan(fan, "set")
+        return 0
+    if options.mode is not None:
+        if options.mode not in modes:
+            raise PowerError("there is no mode %d; choose one of: %s" % (
+                options.mode, ", ".join("%d (%s)" % (i, modes[i].name)
+                                        for i in sorted(modes))))
+        mode = modes[options.mode]
+        text = set_mode(mode, "set")
+        save_state(mode, options.udata)
+        print(text)
+    elif options.stock is not None:
+        ident, stock_fan, other = read_status(options.stock)
+        if ident is None:
+            raise PowerError("%s holds no 'pmode:<number>'" % options.stock)
+        if ident not in modes:
+            raise PowerError("the stock mode %d is not in %s" % (ident, path))
+        if other:
+            warn("%s: not used: %s" % (options.stock, ", ".join(other)))
+        mode = modes[ident]
+        text = set_mode(mode, "imported")
+        save_state(mode, options.udata)
+        print(text)
+        if stock_fan is not None:
+            try:
+                if stock_fan not in config.fans:
+                    raise PowerError("there is no fan profile %s"
+                                     % ascii(stock_fan[:MAX_NAME]))
+                set_fan(config.fans[stock_fan], "imported")
+            except PowerError as error:
+                warn("the fan profile was not set: %s" % error)
+    elif options.restore or only_conf:
+        try:
+            mode, saved = pick_current(config, options.udata)
+        except PowerError as error:
+            if not only_conf:
+                raise
+            warn("%s; the default mode is used" % error)
+            mode, saved = default_mode(config), False
+        print(set_mode(mode, "restored", "" if saved else ", the default"))
+        restore_fan()
+    elif options.verify:
+        mode, _ = pick_current(config, options.udata)
+        return 0 if verify(mode, pick_fan(config)[0], path, warn) else 1
+    elif options.list:
+        try:
+            current = pick_current(config, options.udata)[0].ident
+        except PowerError as error:
+            warn(error)
+            current = None
+        for ident in sorted(modes):
+            print("%d\t%s\t%s" % (ident, modes[ident].name,
+                                  "current" if ident == current else ""))
+        return 0
+    else:
+        mode, saved = pick_current(config, options.udata)
+        fan, chosen = pick_fan(config)
+        if options.verbose:
+            print("NVPM VERB: Config file: %s\nNVPM VERB: parsing done for %s"
+                  % (path, path))
+            if not saved:
+                print("NVPM VERB: no mode was saved; this is the default")
+        show_current(mode, fan if chosen else None,
+                     "NVPM VERB: Current mode: " if options.verbose else "")
+    if options.verbose:
+        show_settings(mode)
+    return 0
+
+
+def main(arguments=None):
+    for stream in (sys.stdout, sys.stderr):
+        # A mode name may not fit the character set of the terminal.
+        stream.reconfigure(errors="backslashreplace")
+    options = build_parser().parse_args(arguments)
+    try:
+        return run(options)
+    except PowerError as error:
+        print("nvpmodel: %s" % error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

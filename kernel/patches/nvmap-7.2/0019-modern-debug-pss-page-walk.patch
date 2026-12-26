@@ -1,0 +1,160 @@
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -42,6 +42,9 @@
+ #include <linux/of.h>
+ #include <linux/iommu.h>
+ #include <linux/version.h>
++#include <linux/pagewalk.h>
++#include <linux/leafops.h>
++#include <linux/sched/clock.h>
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+ #include <linux/sched/mm.h>
+@@ -59,6 +62,7 @@
+ #include "nvmap_priv.h"
+ #include "nvmap-usercopy.h"
+ #include "nvmap_ioctl.h"
++#include "nvmap-debug-mapcount.h"
+ 
+ #define NVMAP_CARVEOUT_KILLER_RETRY_TIME 100 /* msecs */
+ 
+@@ -735,7 +739,7 @@
+ 		for (i = 0; i < h->size >> PAGE_SHIFT; i++) {
+ 			struct page *page = nvmap_to_page(h->pgalloc.pages[i]);
+ 
+-			if (page_mapcount(page) > 0)
++			if (nvmap_debug_page_mapcount(page) > 0)
+ 				*pss += PAGE_SIZE;
+ 		}
+ 	}
+@@ -1066,23 +1070,26 @@
+ 		struct mm_walk *walk)
+ {
+ 	struct procrank_stats *mss = walk->private;
+-	struct vm_area_struct *vma = mss->vma;
++	struct vm_area_struct *vma = walk->vma;
++	pte_t entry = ptep_get(pte);
++	bool present = pte_present(entry);
+ 	struct page *page = NULL;
+ 	int mapcount;
+ 
+-	if (pte_present(*pte))
+-		page = vm_normal_page(vma, addr, *pte);
+-	else if (is_swap_pte(*pte)) {
+-		swp_entry_t swpent = pte_to_swp_entry(*pte);
+-
+-		if (is_migration_entry(swpent))
+-			page = migration_entry_to_page(swpent);
++	if (present)
++		page = vm_normal_page(vma, addr, entry);
++	else if (!pte_none(entry)) {
++		softleaf_t leaf = softleaf_from_pte(entry);
++
++		if (softleaf_is_migration(leaf))
++			page = softleaf_to_page(leaf);
+ 	}
+ 
+ 	if (!page)
+ 		return 0;
+ 
+-	mapcount = page_mapcount(page);
++	/* Non-present migration entries have no safe mapcount snapshot. */
++	mapcount = present ? nvmap_debug_page_mapcount(page) : 1;
+ 	if (mapcount >= 2)
+ 		mss->pss += (PAGE_SIZE << PSS_SHIFT) / mapcount;
+ 	else
+@@ -1101,9 +1108,8 @@
+ 	struct rb_node *n;
+ 	struct nvmap_vma_list *tmp;
+ 	struct procrank_stats mss;
+-	struct mm_walk procrank_walk = {
++	const struct mm_walk_ops procrank_ops = {
+ 		.pte_entry = procrank_pte_entry,
+-		.private = &mss,
+ 	};
+ 	struct mm_struct *mm;
+ 
+@@ -1114,8 +1120,7 @@
+ 			PTRACE_MODE_READ_FSCREDS);
+ 	if (!mm || IS_ERR(mm)) return;
+ 
+-	down_read(&mm->mmap_sem);
+-	procrank_walk.mm = mm;
++	mmap_read_lock(mm);
+ 
+ 	nvmap_ref_lock(client);
+ 	n = rb_first(&client->handle_refs);
+@@ -1131,16 +1136,16 @@
+ 		list_for_each_entry(tmp, &h->vmas, list) {
+ 			if (client->task->pid == tmp->pid) {
+ 				mss.vma = tmp->vma;
+-				walk_page_range(tmp->vma->vm_start,
++				walk_page_range(mm, tmp->vma->vm_start,
+ 						tmp->vma->vm_end,
+-						&procrank_walk);
++						&procrank_ops, &mss);
+ 			}
+ 		}
+ 		mutex_unlock(&h->lock);
+ 		*total += h->size / atomic_read(&h->share_count);
+ 	}
+ 
+-	up_read(&mm->mmap_sem);
++	mmap_read_unlock(mm);
+ 	mmput(mm);
+ 	*pss = (mss.pss >> PSS_SHIFT);
+ 	nvmap_ref_unlock(client);
+--- /dev/null
++++ b/nvmap-debug-mapcount.h
+@@ -0,0 +1,51 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Existing NvMap debug statistics: core fs/proc/internal.h mapcount rules.
++ * Never use these snapshots for allocation, migration or lifetime decisions. */
++#ifndef LAB_NVMAP_DEBUG_MAPCOUNT_H
++#define LAB_NVMAP_DEBUG_MAPCOUNT_H
++#include <linux/mm.h>
++#ifdef CONFIG_PAGE_MAPCOUNT
++static inline int nvmap_debug_precise_mapcount(struct folio *folio,
++		struct page *page)
++{
++	int mapcount = atomic_read(&page->_mapcount) + 1;
++
++	if (page_mapcount_is_type(mapcount))
++		mapcount = 0;
++	if (folio_test_large(folio))
++		mapcount += folio_entire_mapcount(folio);
++
++	return mapcount;
++}
++#else
++static inline int nvmap_debug_average_mapcount(struct folio *folio)
++{
++	int mapcount, entire_mapcount, avg;
++
++	if (!folio_test_large(folio))
++		return atomic_read(&folio->_mapcount) + 1;
++
++	mapcount = folio_large_mapcount(folio);
++	if (unlikely(mapcount <= 0))
++		return 0;
++	entire_mapcount = folio_entire_mapcount(folio);
++	if (mapcount <= entire_mapcount)
++		return entire_mapcount;
++	mapcount -= entire_mapcount;
++
++	/* Round to closest integer ... */
++	avg = ((unsigned int)mapcount + folio_large_nr_pages(folio) / 2) >> folio_large_order(folio);
++	/* ... but return at least 1. */
++	return max_t(int, avg + entire_mapcount, 1);
++}
++#endif
++static inline int nvmap_debug_page_mapcount(struct page *page)
++{
++	struct folio *folio = page_folio(page);
++#ifdef CONFIG_PAGE_MAPCOUNT
++	return nvmap_debug_precise_mapcount(folio, page);
++#else
++	return nvmap_debug_average_mapcount(folio);
++#endif
++}
++#endif

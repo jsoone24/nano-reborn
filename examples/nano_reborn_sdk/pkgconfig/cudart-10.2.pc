@@ -1,0 +1,9 @@
+prefix=/opt/nano-reborn/sdk-kit/cudagdb10-r32/cuda-10.2/targets/aarch64-linux
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: cudart
+Description: CUDA 10.2 runtime library, for programs that use the R32 driver
+Version: 10.2
+Libs: -L${libdir} -Wl,-rpath-link,${libdir} -lcudart
+Cflags: -I${includedir}

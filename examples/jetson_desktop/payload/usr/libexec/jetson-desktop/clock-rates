@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Nano Reborn contributors
+"""Give the clock rates that only root can read to one tegrastats.
+
+jnr-clock-rates.socket starts this program for each connection. Standard input
+and output are the connection. Each byte that comes in asks for one sample, and
+its value does not matter; the answer is one line of JSON:
+
+  {"emc": [rate in Hz, users of the clock], "vic03": ..., "ape": ...,
+   "nvenc": ..., "nvdec": ..., "iram": [used, size, largest free block in kB]}
+
+A value without a source is left out. The program only reads the fixed files
+below: clk_rate and clk_enable_count of drivers/clk/clk.c in Linux, and base,
+size and all_allocations of a heap of the nvmap driver in the kernel sources of
+Jetson Linux R32.7.6 (nvmap_heap.c, nvmap_dev.c).
+"""
+
+import json
+import os
+import sys
+
+DEBUGFS = sys.argv[1] if len(sys.argv) > 1 else "/sys/kernel/debug"
+CLOCKS = "emc", "vic03", "ape", "nvenc", "nvdec"
+
+
+def read(name):
+    with open(os.path.join(DEBUGFS, name), encoding="ascii") as stream:
+        return stream.read()
+
+
+def iram():
+    start = int(read("nvmap/iram/base"), 0)
+    end = start + int(read("nvmap/iram/size"), 0)
+    used = largest = 0
+    free = start
+    blocks = []
+    # A head line, then "BASE(hex) SIZE(decimal)K ..." for each block.
+    for line in read("nvmap/iram/all_allocations").splitlines()[1:]:
+        fields = line.split()
+        blocks.append((int(fields[0], 16), int(fields[1].rstrip("K")) * 1024))
+    for base, size in sorted(blocks):
+        largest = max(largest, base - free)
+        free = max(free, base + size)
+        used += size
+    largest = max(largest, end - free)
+    return [used // 1024, (end - start) // 1024, largest // 1024]
+
+
+def sample():
+    values = {}
+    for name in CLOCKS:
+        try:
+            values[name] = [int(read("clk/%s/%s" % (name, item)))
+                            for item in ("clk_rate", "clk_enable_count")]
+        except (OSError, ValueError):
+            pass
+    try:
+        values["iram"] = iram()
+    except (OSError, ValueError, IndexError):
+        pass
+    return values
+
+
+def main():
+    try:
+        while os.read(0, 1):
+            os.write(1, json.dumps(sample()).encode() + b"\n")
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+
+if __name__ == "__main__":
+    main()

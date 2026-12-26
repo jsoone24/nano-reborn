@@ -1,0 +1,36 @@
+--- a/drivers/watchdog/tegra_wdt.c
++++ b/drivers/watchdog/tegra_wdt.c
+@@ -9,6 +9,7 @@
+ #include <linux/io.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/suspend.h>
+ #include <linux/watchdog.h>
+ 
+ /* minimum and maximum watchdog trigger timeout, in seconds */
+@@ -230,10 +231,25 @@
+ 	return 0;
+ }
+ 
++/*
++ * Test aid for suspend bring-up (default off): keep an armed watchdog
++ * counting through suspend-to-idle, where the timer block stays powered, so
++ * a hang in s2idle resume still ends in the PMC2CAR SoC reset. Suspend
++ * durations must stay well below the timeout. Deep sleep (SC7) powers the
++ * timer block off and is unaffected.
++ */
++static bool s2idle_keepalive;
++module_param(s2idle_keepalive, bool, 0644);
++MODULE_PARM_DESC(s2idle_keepalive,
++		 "keep an active watchdog running during suspend-to-idle (test aid)");
++
+ static int tegra_wdt_suspend(struct device *dev)
+ {
+ 	struct tegra_wdt *wdt = dev_get_drvdata(dev);
+ 
++	if (s2idle_keepalive && pm_suspend_target_state == PM_SUSPEND_TO_IDLE)
++		return 0;
++
+ 	if (watchdog_active(&wdt->wdd))
+ 		tegra_wdt_stop(&wdt->wdd);
+ 

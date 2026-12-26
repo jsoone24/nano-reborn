@@ -1,0 +1,145 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2019 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Nano Reborn contributors (changes, 2026)
+# SPDX-License-Identifier: GPL-2.0-only
+# The debconf settings around the text setup are those of NVIDIA's nv-oem-config-debconf@.service (nvidia-l4t-oem-config
+# 32.7.6); the rest is written for Nano Reborn. Origin and licence text: /usr/share/doc/nano-reborn/oem-config/NOTICE.
+# Nano Reborn first-boot setup: the console program of getty@.service and serial-getty@.service.
+#   usage (getty drop-ins 40-jnr-oem-config.conf): jnr-oem-config-console TTY AGETTY-COMMAND...
+# Without the pending marker it is the unit's normal agetty (exec, nothing else). While the first-boot setup is pending
+# (no administrator account yet) no bare login: is ever offered (an earlier test image: getty@tty1
+# showed login: on HDMI with no account to log in with):
+#  * the HDMI console tty1 runs the text setup unless the dispatcher chose a serial console for it (whatever started its
+#    getty: the dispatcher's text route, the GUI watchdog, or GDM's getty fallback after GDM stopped); it takes the route
+#    (text:tty1) and the /run flag that holds GDM;
+#  * a serial console runs it when the dispatcher chose that port (route text:TTY), after Enter: until an empty line is
+#    read it prints a "press Enter to start" banner every 5 s (an earlier test image: the setup screen went out once at
+#    about 15 s on ttyGS0, before the host terminal was open, and its first dialog ignores Enter, so nothing was ever
+#    seen); other lines (a modem probe's "AT") are ignored; the wait runs before the lock is taken, so the completion is
+#    never refused while nobody has pressed Enter;
+#  * any other console says where the setup runs (again after Enter) and waits; then it is the normal agetty.
+# One text setup at a time (flock); the setup of a console that loses the lock waits instead. Never exits early (the
+# units restart their program at once and would hit the start limit), except after a hangup of its serial terminal
+# (stdin no longer a terminal): then it exits (after 5 s while waiting, after 1 s at the end) and the unit reopens the port.
+# The text setup is oem-config's debconf frontend (jnr-oem-config-firstboot), as stock nv-oem-config-debconf@.service ran
+# it on the serial port; the framebuffer selection is set off for it and back on afterwards (stock ExecStartPre/-StopPost;
+# after a completed setup jnr-oem-config-firstboot has already set it back, before the completion).
+set -u
+PORT=$1
+shift
+D=/usr/lib/nano-reborn/oem-config
+PENDING=/var/lib/nano-reborn/oem-config.pending
+R=/run/nano-reborn
+[ -e "$PENDING" ] || exec "$@"
+# the completion was cut off (power) after it removed the default.target override: end it now
+[ "$(readlink /etc/systemd/system/default.target)" = /etc/systemd/system/jnr-oem-config.target ] || "$D/jnr-oem-config-complete" || true
+[ -e "$PENDING" ] || exec "$@"
+# a console that started on a terminal (as every getty unit does) remembers it: see the end
+tty0=
+[ -t 0 ] && tty0=1
+
+kmsg() { echo "<1>JNR_OEM_CONFIG $*" >> /dev/kmsg 2>/dev/null || true; }
+route() { cat "$R/oem-config.route" 2>/dev/null || true; }
+mine() {
+	case "$(route)" in
+		"text:$PORT") return 0 ;;
+		text:*) return 1 ;;   # the dispatcher chose another console (a serial port): this one says where and waits
+	esac
+	[ "$PORT" = tty1 ]        # GUI route, no route yet or GDM gone: the HDMI console takes the setup
+}
+case $PORT in
+	tty[0-9]*) ;;
+	*) [ -n "${TERM:-}" ] && [ "$TERM" != dumb ] || export TERM=vt220 ;;
+esac
+mkdir -p "$R"
+said=
+entered=
+while [ -e "$PENDING" ]; do
+	if mine; then
+		if [ "$PORT" != tty1 ] && [ -z "$entered" ]; then
+			# serial: reset the line settings (a setup that ended abnormally can leave the tty raw: a CR would never end a
+			# line), then wait for Enter; a terminal opened late sees the banner within 5 s. read fails at once on EOF
+			# (no host on the port): then wait 5 s. A hung-up tty is no longer a terminal ([ -t 0 ] false: TCGETS EIO):
+			# exit after 5 s so that the unit opens the port again. No terminal on stdin at all: start at once.
+			stty sane 115200 cs8 -parenb -cstopb -crtscts 2>/dev/null || true
+			if [ -t 0 ]; then
+				kmsg "console=$PORT action=wait-for-enter"
+				while [ -e "$PENDING" ]; do
+					if [ ! -t 0 ]; then
+						kmsg "console=$PORT action=hangup-reopen"
+						sleep 5
+						exit 0
+					fi
+					printf '\nNano Reborn first-boot setup: press Enter to start\n'
+					if read -r -t 5 l; then
+						[ -z "${l%$'\r'}" ] && break
+					else
+						[ $? -gt 128 ] || sleep 5
+					fi
+				done
+				# drop keys typed ahead (a CR LF terminal sends a second line)
+				[ -t 0 ] && while read -r -t 0.3 _; do :; done
+			fi
+			[ -e "$PENDING" ] || break
+			entered=1
+			mine || { entered=; continue; }
+		fi
+		exec 9> "$R/oem-config.lock"
+		if flock -n 9; then
+			if [ "$(route)" != "text:$PORT" ]; then
+				kmsg "switch from=$(route) to=text:$PORT reason=console-started console=$PORT"
+				echo "text:$PORT" > "$R/oem-config.route"
+			fi
+			if [ "$PORT" = tty1 ]; then
+				: > "$R/oem-config.text"
+				chvt 1 2>/dev/null || true
+			fi
+			kmsg "console=$PORT action=run-text-setup"
+			echo "ubiquity debian-installer/framebuffer boolean false" | debconf-set-selections || true
+			rc=0
+			JNR_OEM_FRONTEND=debconf_ui "$D/jnr-oem-config-firstboot" || rc=$?
+			# a completed setup reset it before its completion (jnr-oem-config-firstboot): no debconf client here once
+			# graphical.target (ssl-cert.service's make-ssl-cert) may run
+			[ ! -e "$PENDING" ] || echo "ubiquity debian-installer/framebuffer boolean true" | debconf-set-selections || true
+			flock -u 9
+			exec 9>&-
+			[ -e "$PENDING" ] || break
+			kmsg "console=$PORT action=text-setup-ended rc=$rc pending=yes (starting again)"
+			said=
+			entered=
+			sleep 3
+			continue
+		fi
+		exec 9>&-
+		busy=" (busy)"
+	else
+		busy=
+	fi
+	if [ "$said" != "x$(route)$busy" ]; then
+		case "$(route)$busy" in
+			*" (busy)") where="another console" ;;
+			gui) where="the HDMI display (GNOME first-boot setup)" ;;
+			text:tty[0-9]*) where="the HDMI console (keyboard)" ;;
+			text:*) r="$(route)"; where="the serial console /dev/${r#text:}" ;;
+			*) where="another console" ;;
+		esac
+		printf '\nNano Reborn: the system has no user account yet.\nThe system configuration setup runs on %s.\nThis console offers a login when it has finished.\n' "$where"
+		said="x$(route)$busy"
+	fi
+	# Enter prints the notice again (a terminal opened late); EOF or a hangup: plain wait
+	if [ -t 0 ]; then
+		if read -r -t 2 _; then said=; else [ $? -gt 128 ] || sleep 2; fi
+	else
+		sleep 2
+	fi
+done
+# The end of the setup can leave this console's terminal hung up (an earlier test image: after the
+# completion's daemon-reload and graphical.target start no fd 0-2 was a terminal any more; agetty "could not get terminal
+# name: -22", then SIGSEGV). agetty on a dead terminal is never started: exit, and the unit opens the port again (its
+# restart gave the working login prompt at once).
+if [ -n "$tty0" ] && [ ! -t 0 ]; then
+	kmsg "console=$PORT action=hangup-reopen"
+	sleep 1
+	exit 0
+fi
+exec "$@"

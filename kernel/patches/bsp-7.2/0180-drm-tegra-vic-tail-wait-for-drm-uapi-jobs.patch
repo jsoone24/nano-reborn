@@ -1,0 +1,119 @@
+drm/tegra: nvhost, vic: end-of-job wait for DRM UAPI v2 VIC jobs (tegra_drm.nvhost_vic_tail_wait bit 2)
+
+BSP 0180.
+
+nvhost_vic_tail_wait=1 serializes only the R32 nvhost-vic jobs: a DRM job
+still lets the next job of either UAPI into VIC while it runs.
+
+tegra_drm.nvhost_vic_tail_wait keeps its modes in bits 1:0 (0 upstream, 1
+R32 end wait + work-done increment, 2 end wait only; nvhost-vic jobs). New
+bit 2 (value 4; accepted values 0, 1, 2, 4, 5, 6): DRM UAPI v2 VIC jobs
+also end with the host1x WAIT on their syncpoint's end value, as mode 2: no
+work-done increment, fence values as upstream. Set in vic.c
+job_timeout_hooks before the vic_single_channel return, so it applies with
+one or two VIC channels. host1x emits the wait before Tegra186 only; on
+another VIC the bit is refused with one line and the job is submitted
+without the wait. A DRM job that stalls with its words fetched is the
+BSP 0176 owed-completion shape.
+
+Default: bit clear (the previous behaviour).
+
+--- a/drivers/gpu/drm/tegra/nvhost_channel.c
++++ b/drivers/gpu/drm/tegra/nvhost_channel.c
+@@ -381,12 +381,32 @@ MODULE_PARM_DESC(nvhost_submit_ring,
+  * fence is the work-done value, as R32); 2: end wait only (fence values as
+  * upstream). Writable at runtime, read once per submit; a submit keeps the
+  * mode it was built with.
++ * BSP 0180: bit 2 (value 4, with any mode: 4, 5, 6): DRM UAPI v2 VIC jobs
++ * (vic.c job_timeout_hooks) also end with the wait, as mode 2 (end wait
++ * only; their fence values stay as upstream). Bits 1:0 are the nvhost mode.
+  */
++#define NVHOST_VIC_TAIL_WAIT_MODE	0x3
++#define NVHOST_VIC_TAIL_WAIT_DRM	0x4
++
+ static unsigned int nvhost_vic_tail_wait;
+ 
+ static int nvhost_vic_tail_wait_set(const char *val, const struct kernel_param *kp)
+ {
+-	return param_set_uint_minmax(val, kp, 0, 2);
++	unsigned int v;
++	int err = kstrtouint(val, 0, &v);
++
++	if (err)
++		return err;
++	if (v > (NVHOST_VIC_TAIL_WAIT_DRM | 2) || (v & NVHOST_VIC_TAIL_WAIT_MODE) == 3)
++		return -EINVAL;
++	WRITE_ONCE(*(unsigned int *)kp->arg, v);
++	return 0;
++}
++
++/* BSP 0180: whether a DRM UAPI v2 VIC job ends with the end-of-job wait */
++bool tegra_nvhost_vic_tail_wait_drm(void)
++{
++	return READ_ONCE(nvhost_vic_tail_wait) & NVHOST_VIC_TAIL_WAIT_DRM;
+ }
+ 
+ static const struct kernel_param_ops nvhost_vic_tail_wait_ops = {
+@@ -395,7 +415,7 @@ static const struct kernel_param_ops nvhost_vic_tail_wait_ops = {
+ };
+ module_param_cb(nvhost_vic_tail_wait, &nvhost_vic_tail_wait_ops, &nvhost_vic_tail_wait, 0644);
+ MODULE_PARM_DESC(nvhost_vic_tail_wait,
+-		 "nvhost-vic end-of-job serialization: 0 upstream (default), 1 R32 end wait + work-done increment, 2 end wait only (BSP 0169)");
++		 "nvhost-vic end-of-job serialization: 0 upstream (default), 1 R32 end wait + work-done increment, 2 end wait only (BSP 0169); +4 also DRM UAPI v2 VIC jobs, end wait only (BSP 0180)");
+ 
+ struct nvhost_submit_rec {
+ 	u64 t_ns;			/* CLOCK_BOOTTIME after host1x_job_submit() */
+@@ -1364,7 +1384,8 @@ static int nvhost_chan_submit(struct nvhost_chan_fd *cfd, struct nvhost_r32_subm
+ 	 * fences below, the timeout and the CPU recovery all include it.
+ 	 */
+ 	if (dev->engine_class == HOST1X_CLASS_VIC) {
+-		unsigned int tail = READ_ONCE(nvhost_vic_tail_wait);
++		/* BSP 0180: bit 2 is for DRM jobs */
++		unsigned int tail = READ_ONCE(nvhost_vic_tail_wait) & NVHOST_VIC_TAIL_WAIT_MODE;
+ 
+ 		job->tail_wait = tail != 0;
+ 		if (tail == 1) {
+--- a/drivers/gpu/drm/tegra/nvhost_channel.h
++++ b/drivers/gpu/drm/tegra/nvhost_channel.h
+@@ -68,6 +68,7 @@ void tegra_nvhost_channel_unregister(struct nvhost_chan_dev *dev);
+ bool tegra_nvhost_trace(void);
+ void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev);
+ void tegra_nvhost_channel_record_drm_submit(struct nvhost_chan_dev *dev, struct host1x_job *job);
++bool tegra_nvhost_vic_tail_wait_drm(void);
+ unsigned long tegra_nvhost_channel_emc_rate(struct nvhost_chan_dev *dev);
+ #else
+ static inline struct nvhost_chan_dev *
+@@ -86,6 +87,7 @@ static inline bool tegra_nvhost_trace(void) { return false; }
+ static inline void tegra_nvhost_channel_dump_recent(struct nvhost_chan_dev *dev) {}
+ static inline void tegra_nvhost_channel_record_drm_submit(struct nvhost_chan_dev *dev,
+ 							  struct host1x_job *job) {}
++static inline bool tegra_nvhost_vic_tail_wait_drm(void) { return false; }
+ static inline unsigned long tegra_nvhost_channel_emc_rate(struct nvhost_chan_dev *dev) { return 0; }
+ #endif
+ 
+--- a/drivers/gpu/drm/tegra/vic.c
++++ b/drivers/gpu/drm/tegra/vic.c
+@@ -944,6 +944,23 @@ static void vic_job_timeout_hooks(struct tegra_drm_client *client, struct host1x
+ {
+ 	struct vic *vic = to_vic(client);
+ 
++	/*
++	 * BSP 0180: tegra_drm.nvhost_vic_tail_wait bit 2: the R32 end-of-job
++	 * wait (BSP 0169 mode 2: host1x WAIT on the job syncpoint's end value,
++	 * no work-done increment) for DRM UAPI v2 jobs too, so that the next
++	 * job of either UAPI enters VIC only after this one completed. With
++	 * one or two VIC channels (before the vic_single_channel return
++	 * below). host1x emits the wait before Tegra186 only (channel_hw.c):
++	 * refused elsewhere, the job is submitted without it.
++	 */
++	if (tegra_nvhost_vic_tail_wait_drm()) {
++		if (vic->config->version == 0x21)
++			job->tail_wait = true;
++		else
++			dev_warn_once(vic->dev,
++				      "tegra_drm.nvhost_vic_tail_wait bit 2 refused: the end-of-job wait is for Tegra210 VIC only (BSP 0180)\n");
++	}
++
+ 	if (!vic->single_channel)
+ 		return;
+ 	job->engine_reset_ex = vic_channel_timeout_ex;

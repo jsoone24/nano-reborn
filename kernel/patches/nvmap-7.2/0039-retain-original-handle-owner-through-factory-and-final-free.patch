@@ -1,0 +1,164 @@
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -171,6 +171,8 @@
+ 	size_t size;		/* padded (as-allocated) size */
+ 	size_t orig_size;	/* original (as-requested) size */
+ 	size_t align;
++	/* Original device retained through complete terminal handle cleanup. */
++	struct nvmap_device *dev;
+ 	struct nvmap_client *owner;
+ 	struct dma_buf *dmabuf;
+ 	union {
+@@ -304,6 +306,7 @@
+ 	wait_queue_head_t clients_wait;
+ 	unsigned int clients_live;
+ 	unsigned int exporters_live;
++	unsigned int handles_live;
+ 	bool clients_closing;
+ 	struct list_head lru_handles;
+ 	spinlock_t	lru_lock;
+@@ -510,6 +513,9 @@
+ int nvmap_exporter_acquire(struct nvmap_device *dev);
+ void nvmap_exporter_returned(struct nvmap_device *dev);
+ void nvmap_users_close_and_drain(struct nvmap_device *dev);
++int nvmap_handle_owner_acquire(struct nvmap_device *dev);
++void nvmap_handle_owner_returned(struct nvmap_device *dev);
++void nvmap_handles_close_and_drain(struct nvmap_device *dev);
+ 
+ int nvmap_dmabuf_stash_init(void);
+ 
+--- a/nvmap_dev.c
++++ b/nvmap_dev.c
+@@ -268,6 +268,51 @@
+ 	mutex_unlock(&dev->clients_lock);
+ }
+ 
++/* Stable caller/client retains dev before the handle constructor enters. */
++int nvmap_handle_owner_acquire(struct nvmap_device *dev)
++{
++ int error = 0;
++ mutex_lock(&dev->clients_lock);
++ if (dev->clients_closing)
++  error = -ESHUTDOWN;
++ else if (dev->handles_live == UINT_MAX)
++  error = -EOVERFLOW;
++ else
++  dev->handles_live++;
++ mutex_unlock(&dev->clients_lock);
++ return error;
++}
++
++void nvmap_handle_owner_returned(struct nvmap_device *dev)
++{
++ mutex_lock(&dev->clients_lock);
++ if (WARN_ON(!dev->handles_live)) {
++  mutex_unlock(&dev->clients_lock);
++  return;
++ }
++ dev->handles_live--;
++ if (!dev->handles_live)
++  wake_up_all(&dev->clients_wait);
++ mutex_unlock(&dev->clients_lock);
++}
++
++/* Withdraw external publication first. Retained zero-ref protected handles
++ * remain live until their original backing owner can actually be returned.
++ * This does not retire maps/stash, heaps/providers or the platform itself.
++ */
++void nvmap_handles_close_and_drain(struct nvmap_device *dev)
++{
++ mutex_lock(&dev->clients_lock);
++ dev->clients_closing = true;
++ mutex_unlock(&dev->clients_lock);
++ wait_event(dev->clients_wait, !READ_ONCE(dev->clients_live) &&
++            !READ_ONCE(dev->exporters_live) &&
++            !READ_ONCE(dev->handles_live));
++ mutex_lock(&dev->clients_lock);
++ WARN_ON(dev->clients_live || dev->exporters_live || dev->handles_live);
++ mutex_unlock(&dev->clients_lock);
++}
++
+ struct nvmap_client *__nvmap_create_client(struct nvmap_device *dev,
+ 					   const char *name)
+ {
+--- a/nvmap_handle.c
++++ b/nvmap_handle.c
+@@ -204,6 +204,8 @@
+ 	void *err = ERR_PTR(-ENOMEM);
+ 	struct nvmap_handle *h;
+ 	struct nvmap_handle_ref *ref = NULL;
++	struct nvmap_device *dev;
++	int error;
+ 
+ 	if (!client)
+ 		return ERR_PTR(-EINVAL);
+@@ -211,9 +213,14 @@
+ 	if (!size)
+ 		return ERR_PTR(-EINVAL);
+ 
++	dev = client->dev;
++	error = nvmap_handle_owner_acquire(dev);
++	if (error)
++		return ERR_PTR(error);
+ 	h = kzalloc(sizeof(*h), GFP_KERNEL);
+ 	if (!h)
+-		return ERR_PTR(-ENOMEM);
++		goto owner_alloc_fail;
++	h->dev = dev;
+ 
+ 	ref = kzalloc(sizeof(*ref), GFP_KERNEL);
+ 	if (!ref)
+@@ -242,7 +249,7 @@
+ 		goto make_dmabuf_fail;
+ 	}
+ 
+-	nvmap_handle_add(nvmap_dev, h);
++	nvmap_handle_add(dev, h);
+ 
+ 	/*
+ 	 * Major assumption here: the dma_buf object that the handle contains
+@@ -258,6 +265,8 @@
+ 	kfree(ref);
+ ref_alloc_fail:
+ 	kfree(h);
++owner_alloc_fail:
++	nvmap_handle_owner_returned(dev);
+ 	return err;
+ }
+ 
+--- a/nvmap_alloc.c
++++ b/nvmap_alloc.c
+@@ -902,6 +902,7 @@
+ {
+ 	unsigned int i, nr_page, page_index = 0;
+ 	struct nvmap_handle_dmabuf_priv *curr, *next;
++	struct nvmap_device *dev = h->dev;
+ 
+  /* Protected-page admission must precede private callbacks, tree removal,
+   * statistics and any page mutation. This is a retained zero-ref owner,
+@@ -920,7 +921,7 @@
+ 		kfree_sensitive(curr);
+ 	}
+ 
+-	if (nvmap_handle_remove(nvmap_dev, h) != 0)
++	if (nvmap_handle_remove(dev, h) != 0)
+ 		return;
+ 
+ 	if (!h->alloc)
+@@ -966,7 +967,7 @@
+ 
+ #ifdef CONFIG_NVMAP_PAGE_POOLS
+ 	if (!h->from_va)
+-		page_index = nvmap_page_pool_fill_lots(&nvmap_dev->pool,
++		page_index = nvmap_page_pool_fill_lots(&dev->pool,
+ 					h->pgalloc.pages, nr_page);
+ #endif
+ 
+@@ -983,6 +984,7 @@
+ 	NVMAP_TAG_TRACE(trace_nvmap_destroy_handle,
+ 		NULL, get_current()->pid, 0, NVMAP_TP_ARGS_H(h));
+ 	kfree(h);
++	nvmap_handle_owner_returned(dev);
+ }
+ 
+ void nvmap_free_handle(struct nvmap_client *client,

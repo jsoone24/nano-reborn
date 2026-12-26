@@ -1,0 +1,60 @@
+--- a/drivers/gpu/nvgpu/os/linux/os_ops.c
++++ b/drivers/gpu/nvgpu/os/linux/os_ops.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "os_linux.h"
++#include "os_ops.h"
+ 
+ #include "os_ops_gm20b.h"
+ #include "os_ops_gp10b.h"
+--- a/drivers/gpu/nvgpu/os/linux/os_ops_gm20b.c
++++ b/drivers/gpu/nvgpu/os/linux/os_ops_gm20b.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "os_linux.h"
++#include "os_ops_gm20b.h"
+ 
+ #include "cde_gm20b.h"
+ #include "debug_clk_gm20b.h"
+--- a/drivers/gpu/nvgpu/os/linux/os_ops_gp10b.c
++++ b/drivers/gpu/nvgpu/os/linux/os_ops_gp10b.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "os_linux.h"
++#include "os_ops_gp10b.h"
+ 
+ #include "cde_gp10b.h"
+ #include "debug_fecs_trace.h"
+--- a/drivers/gpu/nvgpu/os/linux/os_ops_gp106.c
++++ b/drivers/gpu/nvgpu/os/linux/os_ops_gp106.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "os_linux.h"
++#include "os_ops_gp106.h"
+ 
+ #include "debug_clk_gp106.h"
+ #include "debug_therm_gp106.h"
+--- a/drivers/gpu/nvgpu/os/linux/os_ops_gv100.c
++++ b/drivers/gpu/nvgpu/os/linux/os_ops_gv100.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "os_linux.h"
++#include "os_ops_gv100.h"
+ 
+ #include "debug_clk_gv100.h"
+ #include "debug_therm_gp106.h"
+--- a/drivers/gpu/nvgpu/os/linux/os_ops_gv11b.c
++++ b/drivers/gpu/nvgpu/os/linux/os_ops_gv11b.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "os_linux.h"
++#include "os_ops_gv11b.h"
+ 
+ #include "debug_fecs_trace.h"
+ 

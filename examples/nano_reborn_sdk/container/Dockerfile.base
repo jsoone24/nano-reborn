@@ -1,0 +1,16 @@
+# Nano Reborn edition base image (the l4t-base equivalent).
+# Ubuntu 24.04 arm64 (digest pinned) + the run-time pieces the edition's torch needs that are not NVIDIA files.
+# libatomic1: the torch 2.14.1 of the editions needs libatomic.so.1.
+# CUDA, cuDNN, TensorRT (Full), the R36 driver/EGL and the edition's Python site (torch, numpy) come from the host
+# through the CDI spec /etc/cdi/nano-reborn.json (read-only mounts at the same paths, LD_LIBRARY_PATH set), as the
+# stock l4t-base image received them through nvidia-container-runtime's CSV mode.
+#   docker run --rm --runtime nvidia -e NVIDIA_VISIBLE_DEVICES=nvidia.com/gpu=all nano-reborn-<edition>-base python3 ...
+#   docker run --rm --device nvidia.com/gpu=all nano-reborn-<edition>-base ...
+ARG BASE=ubuntu:24.04@sha256:18b33ff3829707f31ada654a963b9ee35f2e6f0241b964bd17a22a9b330cb63d
+FROM ${BASE}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        python3 libopenblas0-pthread libgomp1 libstdc++6 libatomic1 && \
+    dpkg-query -W -f='${Package}=${Version}\n' > /etc/nano-reborn-base-packages.txt && \
+    rm -rf /var/lib/apt/lists/*
+LABEL org.opencontainers.image.title="nano-reborn edition base" \
+      org.opencontainers.image.description="Ubuntu 24.04 + host CUDA/cuDNN/torch through CDI (Nano Reborn)"

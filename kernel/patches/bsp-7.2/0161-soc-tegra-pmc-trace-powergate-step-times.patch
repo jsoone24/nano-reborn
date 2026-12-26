@@ -1,0 +1,150 @@
+soc: tegra: pmc: trace powergate power-up/down step times
+
+The boot log names a power domain only after its power-up. Each pd power-up
+logs its CLOCK_BOOTTIME start (the base of the BSP 0159 underflow_log t_ns)
+and the microsecond offset of each step; each power-down logs start and
+duration. That attributes a burst start to one step instead of a probe-level
+window. Runtime toggle pmc.pg_trace (default Y). No functional change.
+
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -50,6 +50,8 @@
+ #include <linux/spinlock.h>
+ #include <linux/string_choices.h>
+ #include <linux/syscore_ops.h>
++#include <linux/math64.h>
++#include <linux/timekeeping.h>
+ 
+ #include <soc/tegra/common.h>
+ #include <soc/tegra/fuse.h>
+@@ -828,21 +830,61 @@ out:
+ 	return err;
+ }
+ 
++/*
++ * BSP 0161: boot-time power-up/down trace for the genpd powergates. Each
++ * line carries the CLOCK_BOOTTIME start (the same base as the BSP 0159
++ * underflow_log t_ns) and the per-step offsets in microseconds, so a
++ * display underflow burst can be attributed to one step (MC/CAR reset,
++ * partition switch, clocks, clamp release, reset release, MBIST WAR).
++ * Runtime toggle: pmc.pg_trace (default Y).
++ */
++static bool tegra_pg_trace = true;
++module_param_named(pg_trace, tegra_pg_trace, bool, 0644);
++MODULE_PARM_DESC(pg_trace, "log powergate power up/down step times (BSP 0161)");
++
++enum { PG_T_START, PG_T_RESET, PG_T_SET, PG_T_CLK, PG_T_CLAMP, PG_T_DEASSERT,
++       PG_T_WAR, PG_T_NUM };
++
++static void tegra_pg_trace_up(struct tegra_powergate *pg, const u64 *t,
++			      int last, int err)
++{
++	static const char * const names[PG_T_NUM] = {
++		"start", "reset", "set", "clk", "clamp", "deassert", "war" };
++	char buf[160];
++	int i, n = 0;
++
++	if (!tegra_pg_trace)
++		return;
++
++	for (i = 1; i <= last && i < PG_T_NUM; i++)
++		n += scnprintf(buf + n, sizeof(buf) - n, " %s=+%llu",
++			       names[i], div_u64(t[i] - t[0], 1000));
++
++	pr_info("pg up %s t_ns=%llu%s us err=%d (BSP 0161)\n",
++		pg->genpd.name ? pg->genpd.name : "?", t[0], buf, err);
++}
++
+ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 				    bool disable_clocks)
+ {
++	u64 t[PG_T_NUM];
++	int last = PG_T_START;
+ 	int err;
+ 
++	t[PG_T_START] = ktime_get_boottime_ns();
++
+ 	err = reset_control_assert(pg->reset);
+ 	if (err)
+-		return err;
++		goto trace;
+ 
++	t[last = PG_T_RESET] = ktime_get_boottime_ns();
+ 	usleep_range(10, 20);
+ 
+ 	err = tegra_powergate_set(pg->pmc, pg->id, true);
+ 	if (err < 0)
+-		return err;
++		goto trace;
+ 
++	t[last = PG_T_SET] = ktime_get_boottime_ns();
+ 	usleep_range(10, 20);
+ 
+ 	err = tegra_powergate_prepare_clocks(pg);
+@@ -853,18 +895,21 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 	if (err)
+ 		goto unprepare_clks;
+ 
++	t[last = PG_T_CLK] = ktime_get_boottime_ns();
+ 	usleep_range(10, 20);
+ 
+ 	err = __tegra_powergate_remove_clamping(pg->pmc, pg->id);
+ 	if (err)
+ 		goto disable_clks;
+ 
++	t[last = PG_T_CLAMP] = ktime_get_boottime_ns();
+ 	usleep_range(10, 20);
+ 
+ 	err = reset_control_deassert(pg->reset);
+ 	if (err)
+ 		goto disable_clks;
+ 
++	t[last = PG_T_DEASSERT] = ktime_get_boottime_ns();
+ 	usleep_range(10, 20);
+ 
+ 	if (pg->pmc->soc->needs_mbist_war)
+@@ -872,14 +917,13 @@ static int tegra_powergate_power_up(struct tegra_powergate *pg,
+ 	if (err)
+ 		goto disable_clks;
+ 
++	t[last = PG_T_WAR] = ktime_get_boottime_ns();
++
+ 	if (disable_clocks)
+ 		tegra_powergate_disable_clocks(pg);
+ 
+ 	err = tegra_powergate_unprepare_clocks(pg);
+-	if (err)
+-		return err;
+-
+-	return 0;
++	goto trace;
+ 
+ disable_clks:
+ 	tegra_powergate_disable_clocks(pg);
+@@ -891,10 +935,26 @@ unprepare_clks:
+ powergate_off:
+ 	tegra_powergate_set(pg->pmc, pg->id, false);
+ 
++trace:
++	tegra_pg_trace_up(pg, t, last, err);
+ 	return err;
+ }
+ 
++static int __tegra_powergate_power_down(struct tegra_powergate *pg);
++
+ static int tegra_powergate_power_down(struct tegra_powergate *pg)
++{
++	u64 t0 = ktime_get_boottime_ns();
++	int err = __tegra_powergate_power_down(pg);
++
++	if (tegra_pg_trace)
++		pr_info("pg down %s t_ns=%llu end=+%llu us err=%d (BSP 0161)\n",
++			pg->genpd.name ? pg->genpd.name : "?", t0,
++			div_u64(ktime_get_boottime_ns() - t0, 1000), err);
++	return err;
++}
++
++static int __tegra_powergate_power_down(struct tegra_powergate *pg)
+ {
+ 	int err;
+ 

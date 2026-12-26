@@ -1,0 +1,33 @@
+--- a/gst-v4l2/gstv4l2h264enc.c
++++ b/gst-v4l2/gstv4l2h264enc.c
+@@ -629,7 +629,7 @@
+ static GType
+ gst_v4l2_videnc_profile_get_type (void)
+ {
+-  static volatile gsize profile = 0;
++  static gsize profile = 0;
+   static const GEnumValue profile_type[] = {
+     {V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE,
+           "GST_V4L2_H264_VIDENC_BASELINE_PROFILE",
+--- a/gst-v4l2/gstv4l2h265enc.c
++++ b/gst-v4l2/gstv4l2h265enc.c
+@@ -421,7 +421,7 @@
+ static GType
+ gst_v4l2_videnc_profile_get_type (void)
+ {
+-  static volatile gsize profile = 0;
++  static gsize profile = 0;
+   static const GEnumValue profile_type[] = {
+     {V4L2_MPEG_VIDEO_H265_PROFILE_MAIN,
+           "GST_V4L2_H265_VIDENC_MAIN_PROFILE", "Main"},
+--- a/gst-v4l2/gstv4l2videoenc.c
++++ b/gst-v4l2/gstv4l2videoenc.c
+@@ -2129,7 +2129,7 @@
+ static GType
+ gst_v4l2_videnc_ratecontrol_get_type (void)
+ {
+-  static volatile gsize ratecontrol = 0;
++  static gsize ratecontrol = 0;
+   static const GEnumValue rc_type[] = {
+     {V4L2_MPEG_VIDEO_BITRATE_MODE_VBR, "GST_V4L2_VIDENC_VARIABLE_BITRATE",
+         "variable_bitrate"},

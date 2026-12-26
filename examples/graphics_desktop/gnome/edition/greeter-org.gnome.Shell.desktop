@@ -1,0 +1,15 @@
+# GDM greeter and initial-setup sessions only: Exec runs /usr/libexec/jnr-gdm-shell, which adds --no-x11 (no Xwayland) for the login screen (GNOME_SHELL_SESSION_MODE=gdm) only. With Xwayland, init-xserver can restart ibus-daemon with -r --xim before the first daemon has published its address; then both daemons stay alive and greeter key events are lost. gnome-initial-setup keeps Xwayland (its session requires the X11-only gsd-xsettings). Otherwise the stock file of gnome-shell 46.0-0ubuntu6~24.04.15 (sha256 adf37e0a0bf1d7114e48b6c5211b8e04b916a6ea6195e5cb07d77b4431db6035).
+[Desktop Entry]
+Type=Application
+Name=GNOME Shell
+Comment=Window management and application launching
+Exec=/usr/libexec/jnr-gdm-shell
+Categories=GNOME;GTK;Core;
+OnlyShowIn=GNOME;
+NoDisplay=true
+X-GNOME-Autostart-Phase=DisplayServer
+X-GNOME-Provides=panel;windowmanager;
+X-GNOME-Autostart-Notify=true
+X-GNOME-AutoRestart=false
+X-GNOME-HiddenUnderSystemd=true
+X-Ubuntu-Gettext-Domain=gnome-shell

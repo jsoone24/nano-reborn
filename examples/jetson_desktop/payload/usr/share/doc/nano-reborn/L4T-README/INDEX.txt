@@ -1,0 +1,40 @@
+=======================================================================
+                               INDEX
+                       Nano Reborn
+                      Index of README files
+=======================================================================
+
+README-nano-reborn.txt
+  What this system is, and how the desktop tools of a stock Jetson Nano
+  work on it: power modes, tegrastats, Jetson-IO, the graphics demos and
+  the camera and video programs.
+
+README-usb-dev-mode.txt
+  Connect the micro-USB port of the Nano to a computer: network, login,
+  serial console and the README drive.
+
+README-wifi.txt
+  Connect to a Wi-Fi network in the settings or in a terminal.
+
+README-remote-desktop.txt
+  See and use the desktop of the Nano from another computer (RDP or VNC).
+
+README-documents.txt
+  Where to find more: manual pages, web pages, licence texts, and the
+  original texts from NVIDIA.
+
+README-40pin-header.txt
+  The 40-pin header: GPIO numbers, add-on boards, SPI, I2S, CAN, sound.
+
+README-camera.txt
+  What to do when a camera program stops, and how to make a report.
+
+Known limits of the image are in /usr/share/doc/nano-reborn/README.
+
+The texts are written by Nano Reborn. The original README files of Jetson
+Linux R32.7.6 are not in the image. This command gets them from NVIDIA:
+
+  sudo nano-reborn-sdk install --component jetson-linux-readme
+
+The command makes a new folder for them here. They describe Ubuntu 18.04,
+so some steps are different on this system.

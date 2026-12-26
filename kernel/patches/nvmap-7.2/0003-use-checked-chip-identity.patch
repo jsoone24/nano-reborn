@@ -1,0 +1,36 @@
+--- a/nvmap_handle.c
++++ b/nvmap_handle.c
+@@ -26,7 +26,6 @@
+ #include <linux/dma-buf.h>
+ #include <linux/moduleparam.h>
+ #include <linux/nvmap.h>
+-#include <soc/tegra/chip-id.h>
+ 
+ #include <asm/pgtable.h>
+ 
+--- a/nvmap_alloc.c
++++ b/nvmap_alloc.c
+@@ -19,7 +19,7 @@
+ 
+ #include <linux/moduleparam.h>
+ #include <linux/random.h>
+-#include <soc/tegra/chip-id.h>
++#include <soc/tegra/fuse.h>
+ #include <trace/events/nvmap.h>
+ 
+ #include "nvmap_priv.h"
+@@ -464,7 +464,13 @@
+ 
+ 	if (!chipid) {
+ #ifdef CONFIG_NVMAP_COLOR_PAGES
+-		chipid = tegra_hidrev_get_chipid(tegra_read_chipid());
++		u32 hidrev;
++		int error = tegra_read_chipid_checked(&hidrev);
++
++		/* Do not allocate using an invented SoC when the supplier is absent. */
++		if (error)
++			return error;
++		chipid = (hidrev >> 8) & 0xff;
+ 		if (chipid == TEGRA194)
+ 			s_nr_colors = 16;
+ #endif

@@ -1,0 +1,141 @@
+wifi: mac80211: no WARN when the driver reports the device gone on resume
+
+The USB core logically disconnects and re-enumerates the mt7601u behind the
+hub only after the system resume, so mac80211 first resumes the old wiphy and
+restarts the hardware. BSP 0150 makes mt7601u fail that start at once with
+-ENODEV, but ieee80211_reconfig() still WARNs ("Hardware became unavailable
+upon resume", util.c) and the interface shutdown that
+ieee80211_handle_reconfig_failure() asks for WARNs again in drv_stop()
+(driver-ops.c), two kernel WARNINGs per resume. The device itself comes back
+as a new phy.
+
+- mac80211.resume_hw_gone_quiet (bool 0644, default Y): when a resume
+  restart fails with -ENODEV, log one wiphy_info line instead of the WARN
+  and record local->resume_hw_gone; drv_stop() on a not-started device
+  then returns silently while reconfig_failure and resume_hw_gone are set.
+  Any other error, a restart outside resume, or N keep the upstream WARNs.
+  The interfaces are shut down exactly as before.
+- mt7601u: .reset_resume logs "BSP 0158: reset-resume done|failed (err)", so a
+  sleep record shows whether the USB core called the driver at all (the start
+  failure alone cannot tell "not called" from "failed").
+
+--- a/drivers/net/wireless/mediatek/mt7601u/usb.c
++++ b/drivers/net/wireless/mediatek/mt7601u/usb.c
+@@ -362,6 +362,20 @@ static int mt7601u_resume(struct usb_interface *usb_intf)
+ 	return 0;
+ }
+ 
++/*
++ * BSP 0158: one line per reset-resume, so a sleep record shows whether the USB
++ * core called the driver at all after the xHCI lost power (the start failure
++ * alone cannot tell "not called" from "failed").
++ */
++static int mt7601u_reset_resume(struct usb_interface *usb_intf)
++{
++	int ret = mt7601u_resume(usb_intf);
++
++	dev_info(&usb_intf->dev, "jnr0158: reset-resume %s (%d)\n",
++		 ret ? "failed" : "done", ret);
++	return ret;
++}
++
+ MODULE_DEVICE_TABLE(usb, mt7601u_device_table);
+ MODULE_FIRMWARE(MT7601U_FIRMWARE);
+ MODULE_DESCRIPTION("MediaTek MT7601U USB Wireless LAN driver");
+@@ -374,7 +388,7 @@ static struct usb_driver mt7601u_driver = {
+ 	.disconnect	= mt7601u_disconnect,
+ 	.suspend	= mt7601u_suspend,
+ 	.resume		= mt7601u_resume,
+-	.reset_resume	= mt7601u_resume,
++	.reset_resume	= mt7601u_reset_resume,
+ 	.soft_unbind	= 1,
+ 	.disable_hub_initiated_lpm = 1,
+ };
+--- a/net/mac80211/driver-ops.c
++++ b/net/mac80211/driver-ops.c
+@@ -38,8 +38,11 @@ void drv_stop(struct ieee80211_local *local, bool suspend)
+ 	might_sleep();
+ 	lockdep_assert_wiphy(local->hw.wiphy);
+ 
+-	if (WARN_ON(!local->started))
++	if (!local->started) {
++		/* BSP 0158: the stop after a quiet -ENODEV resume failure. */
++		WARN_ON(!(local->reconfig_failure && local->resume_hw_gone));
+ 		return;
++	}
+ 
+ 	trace_drv_stop(local, suspend);
+ 	local->ops->stop(&local->hw, suspend);
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -1540,6 +1540,9 @@ struct ieee80211_local {
+ 	/* reconfiguration failed ... suppress some warnings etc. */
+ 	bool reconfig_failure;
+ 
++	/* BSP 0158: the driver reported the device gone (-ENODEV) on resume */
++	bool resume_hw_gone;
++
+ 	/* wowlan is enabled -- don't reconfig on resume */
+ 	bool wowlan;
+ 
+@@ -2939,6 +2942,9 @@ u8 *ieee80211_get_bssid(struct ieee80211_hdr *hdr, size_t len,
+ 
+ extern const struct ethtool_ops ieee80211_ethtool_ops;
+ 
++/* BSP 0158 (util.c) */
++extern bool ieee80211_hw_gone_quiet;
++
+ u32 ieee80211_calc_expected_tx_airtime(struct ieee80211_hw *hw,
+ 				       struct ieee80211_vif *vif,
+ 				       struct ieee80211_sta *pubsta,
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -21,6 +21,7 @@
+ #include <linux/if_arp.h>
+ #include <linux/bitmap.h>
+ #include <linux/crc32.h>
++#include <linux/moduleparam.h>
+ #include <net/net_namespace.h>
+ #include <net/cfg80211.h>
+ #include <net/rtnetlink.h>
+@@ -1670,6 +1671,23 @@ static void ieee80211_flush_completed_scan(struct ieee80211_local *local,
+ 	}
+ }
+ 
++/*
++ * BSP 0158. A USB device whose host controller lost power in system sleep
++ * (Nano s2idle: "firmware reloaded, resetting xHCI") is logically
++ * disconnected and re-enumerated by the USB core only after the system
++ * resume, so mac80211 still resumes its wiphy and restarts the hardware
++ * first. When the driver then reports the device gone (-ENODEV, e.g.
++ * mt7601u BSP 0150), the restart failure and the drv_stop() of the shutdown
++ * that follows are an expected outcome, not a software bug: log them once
++ * without a WARN. The interfaces are still shut down exactly as before and
++ * the re-enumerated device registers a new wiphy. Any other error, or N,
++ * keeps the upstream WARNs.
++ */
++bool ieee80211_hw_gone_quiet = true;
++module_param_named(resume_hw_gone_quiet, ieee80211_hw_gone_quiet, bool, 0644);
++MODULE_PARM_DESC(resume_hw_gone_quiet,
++		 "No WARN when the driver reports the device gone (-ENODEV) on resume (BSP 0158, default Y)");
++
+ static void ieee80211_handle_reconfig_failure(struct ieee80211_local *local)
+ {
+ 	struct ieee80211_sub_if_data *sdata;
+@@ -1951,9 +1969,15 @@ int ieee80211_reconfig(struct ieee80211_local *local)
+ 	 * the device may at times not work immediately. Propagate
+ 	 * the error.
+ 	 */
++	local->resume_hw_gone = false;
+ 	res = drv_start(local);
+ 	if (res) {
+-		if (suspended)
++		local->resume_hw_gone = suspended && res == -ENODEV &&
++					READ_ONCE(ieee80211_hw_gone_quiet);
++		if (local->resume_hw_gone)
++			wiphy_info(local->hw.wiphy,
++				   "hardware gone upon resume (-ENODEV), interfaces shut down (BSP 0158)\n");
++		else if (suspended)
+ 			WARN(1, "Hardware became unavailable upon resume. This could be a software issue prior to suspend or a hardware issue.\n");
+ 		else
+ 			WARN(1, "Hardware became unavailable during restart.\n");

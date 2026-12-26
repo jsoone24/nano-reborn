@@ -1,0 +1,85 @@
+soc/tegra: pmc: tegra210: read-only SC7 UTMIP sleepwalk register dump
+
+A USB key press may fail to end SC7 for a reason outside this driver: the USB
+core creates every non-root device with wakeup disabled (hub.c
+usb_new_device), so a hub with power/wakeup=disabled is suspended without
+DEVICE_REMOTE_WAKEUP (driver.c choose_wakeup, hub.c usb_port_suspend), and a
+suspended USB 2.0 hub without remote wakeup enabled does not relay downstream
+resume signalling upstream. Stock L4T R32 ships
+/etc/udev/rules.d/99-nv-l4t-usb-host-config.rules (nvidia-l4t-init) which
+enables power/wakeup on 1-2 0bda:5411; the Noble images do not carry it.
+
+This patch does not change behaviour. It adds read-only prints of the PMC
+UTMIP sleepwalk registers at the T210 SC7 syscore suspend (after
+tegra_xusb_enter_elpg() programmed sleepwalk, just before BL31) and at
+syscore resume (before any device resume disables sleepwalk), so one
+physical run shows whether usb2 port 1 was armed (expected for an HS hub:
+SLEEP_CFG byte 1 = 0xff, SLEEPWALK_CFG bit 15, LINE_WAKEUP bit 1, USB_AO
+bits 4/5 clear, SAVED_STATE bits 9:8 = 0) and how its walk/alarm state
+changed after the key press. Offset 0x214 is printed raw; its layout is
+not decoded. pmc.t210_sc7_usb_dbg (default Y, 0644) turns the prints off.
+
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -3455,6 +3455,45 @@ module_param(t210_sc7_params, bool, 0644);
+ MODULE_PARM_DESC(t210_sc7_params,
+ 		 "T210: program L4T SC7 PMC power timers and PWRREQ_OE at system suspend");
+ 
++/*
++ * Read-only SC7 USB wake diagnostics (BSP 0139). Dumps the PMC UTMIP sleepwalk
++ * registers that xhci-tegra/xusb-tegra210 programmed in
++ * tegra_xusb_enter_elpg(), right before BL31 takes SC7, and again at syscore
++ * resume before any driver touches them. Offsets follow
++ * drivers/phy/tegra/xusb-tegra210.c; 0x214 sits between SLEEPWALK_P0 (0x210)
++ * and UHSIC_FAKE (0x218), is inside the "usb_sleepwalk" regmap range and is
++ * printed raw, without a decode. No register is written. Writing 0 to
++ * /sys/module/pmc/parameters/t210_sc7_usb_dbg stops the prints.
++ */
++static bool t210_sc7_usb_dbg = true;
++module_param(t210_sc7_usb_dbg, bool, 0644);
++MODULE_PARM_DESC(t210_sc7_usb_dbg,
++		 "T210: print PMC UTMIP sleepwalk registers at SC7 entry and exit");
++
++static void tegra210_pmc_sc7_usb_dump(struct tegra_pmc *pmc, const char *when)
++{
++	if (!t210_sc7_usb_dbg)
++		return;
++
++	pr_info("tegra-pmc: SC7 %s utmip sleep_cfg %#010x walk_cfg %#010x line_wakeup %#010x usb_ao %#010x master %#010x\n",
++		when,
++		tegra_pmc_readl(pmc, 0x1fc),	/* UTMIP_UHSIC_SLEEP_CFG, p0-p2 */
++		tegra_pmc_readl(pmc, 0x200),	/* UTMIP_UHSIC_SLEEPWALK_CFG */
++		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_LINE_WAKEUP),
++		tegra_pmc_readl(pmc, PMC_USB_AO),
++		tegra_pmc_readl(pmc, PMC_UTMIP_MASTER_CONFIG));
++	pr_info("tegra-pmc: SC7 %s utmip saved %#010x triggers %#010x p0 %#010x p1 %#010x p2 %#010x r214 %#010x fake %#010x cfg1 %#010x\n",
++		when,
++		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_SAVED_STATE),
++		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_TRIGGERS),
++		tegra_pmc_readl(pmc, 0x204),	/* UTMIP_SLEEPWALK_P0 */
++		tegra_pmc_readl(pmc, 0x208),	/* UTMIP_SLEEPWALK_P1 */
++		tegra_pmc_readl(pmc, 0x20c),	/* UTMIP_SLEEPWALK_P2 */
++		tegra_pmc_readl(pmc, 0x214),
++		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_FAKE),
++		tegra_pmc_readl(pmc, PMC_UTMIP_UHSIC_SLEEP_CFG1));
++}
++
+ static int tegra210_pmc_sc7_syscore_suspend(void *data)
+ {
+ 	struct tegra_pmc *pmc = data;
+@@ -3466,6 +3505,7 @@ static int tegra210_pmc_sc7_syscore_suspend(void *data)
+ 		tegra_pmc_readl(pmc, PMC_WAKE2_MASK),
+ 		tegra_pmc_readl(pmc, PMC_WAKE_LEVEL),
+ 		tegra_pmc_readl(pmc, PMC_WAKE2_LEVEL));
++	tegra210_pmc_sc7_usb_dump(pmc, "entry");
+ 
+ 	if (!t210_sc7_params)
+ 		return 0;
+@@ -3511,6 +3551,7 @@ static void tegra210_pmc_sc7_syscore_resume(void *data)
+ 		tegra_pmc_readl(pmc, PMC_WAKE2_STATUS),
+ 		tegra_pmc_readl(pmc, PMC_SW_WAKE_STATUS),
+ 		tegra_pmc_readl(pmc, PMC_SW_WAKE2_STATUS));
++	tegra210_pmc_sc7_usb_dump(pmc, "exit");
+ }
+ 
+ static const struct syscore_ops tegra210_pmc_sc7_syscore_ops = {

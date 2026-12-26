@@ -1,0 +1,11 @@
+--- a/drivers/gpu/nvgpu/os/linux/thread.c
++++ b/drivers/gpu/nvgpu/os/linux/thread.c
+@@ -19,7 +19,7 @@
+ #include <nvgpu/thread.h>
+ #include <nvgpu/timers.h>
+ 
+-int nvgpu_thread_proxy(void *threaddata)
++static int nvgpu_thread_proxy(void *threaddata)
+ {
+ 	struct nvgpu_thread *thread = threaddata;
+ 	int ret = thread->fn(thread->data);

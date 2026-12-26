@@ -1,0 +1,144 @@
+#!/bin/sh
+# jnr-r32-gfx CMD [ARGS...]: run CMD with the L4T R32.7.6 graphics/multimedia userspace of this bundle.
+#
+# One NVIDIA driver generation per process: R32 (libcuda 10.2, libnvrm*, libEGL_nvidia 32.7.6) and the
+# R36.4.4 bundle have many library file names in common (libcuda.so.1, libnvos.so, libEGL_nvidia.so.0, ...) but
+# belong to different driver generations. The wrapper refuses (exit 65), before anything runs, when
+#   - CMD as typed, as found on PATH, any hop of its symlink chain, or its final target lies under an R36
+#     prefix (/opt/nvidia-full-*, /opt/nvidia-modern*, or a path component nvidia-full-<12 hex> /
+#     nvidia-modern-<12 hex> anywhere, e.g. /opt/nvidia-full-0123456789ab/...);
+#   - the directory of any of those paths, or its parent, holds a pyvenv.cfg that lives under or names an R36
+#     prefix (an R36 venv interpreter is a symlink chain to /usr/bin/python3.12, so the final target alone
+#     says nothing);
+#   - CMD is a script whose #! interpreter (or the program after #!/usr/bin/env) meets the rules above;
+#   - any other argument that is a path meets the rules above, or names an R36 prefix;
+#   - LD_LIBRARY_PATH, LD_PRELOAD, LD_AUDIT, PYTHONPATH, PYTHONHOME or VIRTUAL_ENV name an R36 prefix.
+# R36 entries are removed from PATH for the child. A child can still exec anything later; /proc/<pid>/maps shows
+# which libraries a process has loaded.
+#
+# Then it drops the caller's loader/Python/EGL/GStreamer variables, puts only this bundle's lib/ on
+# LD_LIBRARY_PATH (no ld.so.conf.d entry, no LD_PRELOAD), and selects this bundle's EGL vendor file, GStreamer
+# plugin dir and a private registry. lib/libnvv4l2.so of this bundle (built from NVIDIA's LGPL source) loads the
+# plugins of /opt/nvidia-gfx-r32/current/v4lnv, so the wrapper only runs the bundle that is `current` in its prefix.
+# JNR_GFX_GENERATION / JNR_GFX_BUNDLE / JNR_GFX_GST_DIR are exported, so that a program can name its bundle.
+set -eu
+B=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+ID=$(sed -n 's/.*"id": *"\(gfx-r32-[0-9a-f]\{12\}\)".*/\1/p' "$B/BUNDLE.json" | head -n1)
+[ -n "$ID" ] || { echo "jnr-r32-gfx: cannot read the bundle id in $B" >&2; exit 65; }
+[ $# -ge 1 ] || { echo "usage: jnr-r32-gfx CMD [ARGS...]" >&2; exit 64; }
+
+refuse() { echo "jnr-r32-gfx: refusing: $1 (R36 driver generation; one generation per process)" >&2; exit 65; }
+
+# R36 prefixes: anything under /opt/nvidia-full-* or /opt/nvidia-modern*, and any path component
+# nvidia-full-<12 hex> / nvidia-modern-<12 hex> elsewhere
+R36_RE='(^|[^A-Za-z0-9_.-])/?opt/nvidia-(full-|modern)|nvidia-(full|modern)-[0-9a-f]{12}([^0-9a-f]|$)'
+is_r36_str() {
+    printf '%s\n' "$1" | grep -qE "$R36_RE"
+}
+
+venv_r36() {  # $1 = directory: it or its parent holds an R36 pyvenv.cfg
+    for vd in "$1" "$(dirname -- "$1")"; do
+        if [ -f "$vd/pyvenv.cfg" ]; then
+            is_r36_str "$(readlink -f -- "$vd" 2>/dev/null || echo "$vd")/" && return 0
+            grep -qE "$R36_RE" "$vd/pyvenv.cfg" && return 0
+        fi
+    done
+    return 1
+}
+
+path_r36() {  # $1 = path; checks the path as given, every symlink hop, and the final target
+    cp=$1
+    case "$cp" in /*) ;; *) cp="$PWD/$cp" ;; esac
+    hops=0
+    while :; do
+        is_r36_str "$cp" && return 0
+        venv_r36 "$(dirname -- "$cp")" && return 0
+        [ -L "$cp" ] || break
+        hops=$((hops + 1))
+        [ "$hops" -le 40 ] || break
+        nt=$(readlink -- "$cp")
+        case "$nt" in /*) cp=$nt ;; *) cp="$(dirname -- "$cp")/$nt" ;; esac
+    done
+    rp=$(readlink -f -- "$cp" 2>/dev/null || true)
+    if [ -n "$rp" ]; then
+        is_r36_str "$rp" && return 0
+        venv_r36 "$(dirname -- "$rp")" && return 0
+    fi
+    return 1
+}
+
+script_r36() {  # $1 = resolved file; its #! interpreter (one level, #!/usr/bin/env PROG followed)
+    [ -f "$1" ] || return 1
+    [ "$(head -c 2 -- "$1" 2>/dev/null || true)" = '#!' ] || return 1
+    line=$(head -n 1 -- "$1" | cut -c 3-)
+    set -f
+    # shellcheck disable=SC2086
+    set -- $line
+    set +f
+    [ $# -ge 1 ] || return 1
+    interp=$1
+    if [ "$(basename -- "$interp")" = env ]; then
+        shift
+        while [ $# -ge 1 ]; do case "$1" in -*) shift ;; *=*) shift ;; *) break ;; esac; done
+        [ $# -ge 1 ] || return 1
+        interp=$(command -v -- "$1" 2>/dev/null || echo "$1")
+    fi
+    path_r36 "$interp"
+}
+
+# 1. environment
+for v in LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT PYTHONPATH PYTHONHOME VIRTUAL_ENV; do
+    eval "val=\${$v:-}"
+    [ -n "$val" ] || continue
+    is_r36_str "$val" && refuse "$v=$val"
+done
+# 2. the command: as typed, as found on PATH, its chain, its target, its interpreter
+is_r36_str "$1" && refuse "$1"
+case "$1" in */*) path_r36 "$1" && refuse "$1" ;; esac
+cmd=$(command -v -- "$1" 2>/dev/null || true)
+[ -n "$cmd" ] || { echo "jnr-r32-gfx: $1: not found" >&2; exit 127; }
+case "$cmd" in
+    /*|./*|../*|*/*) path_r36 "$cmd" && refuse "$cmd"
+                     script_r36 "$(readlink -f -- "$cmd")" && refuse "$cmd (interpreter)" ;;
+esac
+# 3. every other argument that names an R36 prefix or is an R36 path
+for a in "$@"; do
+    is_r36_str "$a" && refuse "argument $a"
+    case "$a" in
+        */*) if [ -e "$a" ] || [ -L "$a" ]; then
+                 path_r36 "$a" && refuse "argument $a"
+                 script_r36 "$(readlink -f -- "$a")" && refuse "argument $a (interpreter)"
+             fi ;;
+    esac
+done
+# 4. only the current bundle of the prefix may run (libnvv4l2 loads the plugins of <prefix>/current/v4lnv)
+P=$(dirname -- "$B")
+[ "$(readlink -f -- "$P/current" 2>/dev/null || true)" = "$B" ] || {
+    echo "jnr-r32-gfx: $ID is not $P/current; switch with tools/rollback.sh --to $ID" >&2; exit 66; }
+
+newpath=
+oldifs=$IFS
+IFS=:
+for d in ${PATH:-/usr/bin:/bin}; do
+    [ -n "$d" ] && is_r36_str "$d" && continue
+    [ -n "$d" ] && venv_r36 "$d" && continue
+    newpath=${newpath:+$newpath:}$d
+done
+IFS=$oldifs
+for v in LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT PYTHONHOME PYTHONPATH VIRTUAL_ENV \
+         __EGL_VENDOR_LIBRARY_DIRS __EGL_VENDOR_LIBRARY_FILENAMES \
+         GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0 \
+         GST_REGISTRY GST_REGISTRY_1_0 JNR_CUDA_LIBPATH JNR_CUDA_NODRI; do
+    unset "$v"
+done
+reg=${JNR_GFX_REGISTRY_DIR:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/jnr-r32-gfx}
+mkdir -p "$reg"
+export PATH="${newpath:-/usr/bin:/bin}"
+export LD_LIBRARY_PATH="$B/lib"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$B/share/glvnd/egl_vendor.d/10_nvidia.json"
+export GST_PLUGIN_PATH_1_0="$B/gst"
+export GST_REGISTRY_1_0="$reg/registry-$ID.bin"
+export JNR_GFX_GENERATION=r32.7.6
+export JNR_GFX_BUNDLE="$ID"
+export JNR_GFX_GST_DIR="$B/gst"
+exec "$@"

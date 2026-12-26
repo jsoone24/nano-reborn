@@ -1,0 +1,120 @@
+--- a/drivers/soc/tegra/fuse/Makefile
++++ b/drivers/soc/tegra/fuse/Makefile
+@@ -2,6 +2,7 @@
+ obj-y					+= fuse-tegra.o
+ obj-y					+= fuse-tegra30.o
+ obj-y					+= tegra-apbmisc.o
++obj-y					+= l4t-chipid-params.o
+ obj-$(CONFIG_ARCH_TEGRA_2x_SOC)		+= fuse-tegra20.o
+ obj-$(CONFIG_ARCH_TEGRA_2x_SOC)		+= speedo-tegra20.o
+ obj-$(CONFIG_ARCH_TEGRA_3x_SOC)		+= speedo-tegra30.o
+--- a/drivers/soc/tegra/fuse/l4t-chipid-params.c
++++ b/drivers/soc/tegra/fuse/l4t-chipid-params.c
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T R32 tegra-chipid.c parameters under /sys/module/tegra_fuse/parameters.
++ * The nodes are those of the L4T file: tegra_chip_id, tegra_chip_rev and
++ * tegra_platform. Values use the L4T encodings: tegra_chip_rev is the L4T
++ * enum tegra_revision (which differs from the upstream enum), computed with
++ * the L4T tegra_init_revision() table for Tegra210.
++ */
++#include <linux/errno.h>
++#include <linux/moduleparam.h>
++#include <soc/tegra/fuse.h>
++
++#undef MODULE_PARAM_PREFIX
++#define MODULE_PARAM_PREFIX "tegra_fuse."
++
++/* L4T include/soc/tegra/chip-id.h enum tegra_revision values. */
++#define L4T_REVISION_UNKNOWN	0
++#define L4T_REVISION_A01	1
++#define L4T_REVISION_A01q	2
++#define L4T_REVISION_A02	3
++#define L4T_REVISION_QT		29
++#define L4T_REVISION_SIM	30
++
++/* L4T FUSE_OPT_SUBREVISION, relative to the fuse array like tegra_fuse_readl. */
++#define L4T_FUSE_OPT_SUBREVISION	0x148
++#define L4T_FUSE_OPT_SUBREVISION_MASK	0xf
++
++#define L4T_TEGRA210	0x21
++
++static unsigned int l4t_chip_id;
++static unsigned int l4t_chip_rev;
++static const char *l4t_platform;
++
++static int l4t_get_chip_id(char *val, const struct kernel_param *kp)
++{
++	l4t_chip_id = (tegra_read_chipid() >> 8) & 0xff;
++	return param_get_uint(val, kp);
++}
++
++static int l4t_get_chip_rev(char *val, const struct kernel_param *kp)
++{
++	u32 id = tegra_read_chipid();
++	u32 chipid = (id >> 8) & 0xff, major = (id >> 4) & 0xf;
++	u32 minor = (id >> 16) & 0xf, subrev;
++	int err;
++
++	l4t_chip_rev = L4T_REVISION_UNKNOWN;
++	if (major == 0) {
++		if (minor == 1)
++			l4t_chip_rev = L4T_REVISION_A01;
++		else if (minor == 2)
++			l4t_chip_rev = L4T_REVISION_QT;
++		else if (minor == 3)
++			l4t_chip_rev = L4T_REVISION_SIM;
++	} else if (chipid == L4T_TEGRA210) {
++		err = tegra_fuse_readl(L4T_FUSE_OPT_SUBREVISION, &subrev);
++		if (err)
++			return err;
++		subrev &= L4T_FUSE_OPT_SUBREVISION_MASK;
++		/* Rows of the L4T tegra_chip_revisions[] table for Tegra210. */
++		if (major == 1 && minor == 1)
++			l4t_chip_rev = subrev == 2 ? L4T_REVISION_A01q : L4T_REVISION_A01;
++		else if (major == 1 && minor == 2)
++			l4t_chip_rev = L4T_REVISION_A02;
++		else if (major == 2 && minor == 1)
++			l4t_chip_rev = L4T_REVISION_A01;	/* Tegra210B01 */
++	} else {
++		return -ENODEV;
++	}
++	return param_get_uint(val, kp);
++}
++
++static int l4t_get_platform(char *val, const struct kernel_param *kp)
++{
++	switch (tegra_get_platform()) {
++	case TEGRA_PLATFORM_SILICON:
++		l4t_platform = "silicon";
++		break;
++	case TEGRA_PLATFORM_QT:
++		l4t_platform = "quickturn";
++		break;
++	case TEGRA_PLATFORM_UNIT_FPGA:
++		l4t_platform = "unit fpga";
++		break;
++	case TEGRA_PLATFORM_VDK:
++		l4t_platform = "vdk";
++		break;
++	default:
++		/* No exact L4T name for this upstream platform value. */
++		return -ENODEV;
++	}
++	return param_get_charp(val, kp);
++}
++
++/* Read-only hardware identity; a boot-time assignment must not reach a NULL setter. */
++static int l4t_param_reject(const char *val, const struct kernel_param *kp)
++{
++	return -EPERM;
++}
++
++static const struct kernel_param_ops l4t_chip_id_ops = { .set = l4t_param_reject, .get = l4t_get_chip_id };
++static const struct kernel_param_ops l4t_chip_rev_ops = { .set = l4t_param_reject, .get = l4t_get_chip_rev };
++static const struct kernel_param_ops l4t_platform_ops = { .set = l4t_param_reject, .get = l4t_get_platform };
++
++module_param_cb(tegra_chip_id, &l4t_chip_id_ops, &l4t_chip_id, 0444);
++module_param_cb(tegra_chip_rev, &l4t_chip_rev_ops, &l4t_chip_rev, 0444);
++module_param_cb(tegra_platform, &l4t_platform_ops, &l4t_platform, 0444);

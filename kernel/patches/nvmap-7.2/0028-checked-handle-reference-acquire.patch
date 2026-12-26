@@ -1,0 +1,44 @@
+--- a/nvmap_priv.h
++++ b/nvmap_priv.h
+@@ -51,6 +51,7 @@
+ #include <asm/outercache.h>
+ #endif
+ #include "nvmap_heap.h"
++#include "nvmap-handle-ref.h"
+ #include "nvmap_stats.h"
+ 
+ #define NVMAP_TAG_LABEL_MAXLEN	(63 - sizeof(struct nvmap_tag_entry))
+@@ -333,10 +334,9 @@
+ 		return NULL;
+ 	}
+ 
+-	if (unlikely(atomic_inc_return(&h->ref) <= 1)) {
++	if (unlikely(!nvmap_handle_ref_acquire(&h->ref))) {
+ 		pr_err("%s: %s attempt to get a freed handle\n",
+ 			__func__, current->group_leader->comm);
+-		atomic_dec(&h->ref);
+ 		return NULL;
+ 	}
+ 	return h;
+--- /dev/null
++++ b/nvmap-handle-ref.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVMAP_HANDLE_REF_H
++#define NVMAP_HANDLE_REF_H
++#include <linux/atomic.h>
++#include <linux/limits.h>
++/* Memory ownership must already protect the handle itself. Fully ordered CAS
++ * matches the successful legacy atomic_inc_return ordering, without publishing
++ * a temporary zero resurrection or allowing an exhausted signed counter. */
++static inline bool nvmap_handle_ref_acquire(atomic_t *refs)
++{
++    int old = atomic_read(refs);
++    for (;;) {
++        if (old <= 0 || old == INT_MAX)
++            return false;
++        if (atomic_try_cmpxchg(refs, &old, old + 1))
++            return true;
++    }
++}
++#endif

@@ -1,0 +1,316 @@
+--- a/drivers/gpu/nvgpu/Makefile
++++ b/drivers/gpu/nvgpu/Makefile
+@@ -157,6 +157,7 @@
+ ccflags-y += -DCONFIG_NVGPU_T210_DVFS_PROVIDER -DCONFIG_NVGPU_T210_EMC_FLOOR
+ nvgpu-$(CONFIG_TEGRA_GK20A) += os/linux/t210/dvfs_t210_gpu.o \
+ 	os/linux/t210/platform_t210.o
++nvgpu-$(CONFIG_TEGRA_GK20A_NVHOST) += os/linux/t210/nvhost_host1x.o
+ endif
+ 
+ nvgpu-$(CONFIG_SYNC) += \
+--- a/drivers/gpu/nvgpu/os/linux/nvhost.c
++++ b/drivers/gpu/nvgpu/os/linux/nvhost.c
+@@ -44,6 +44,19 @@
+ 			nvgpu_warn(g, "host1x device not available");
+ 			return -EPROBE_DEFER;
+ 		}
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++		/* Upstream host1x sets drvdata before its probe completes:
++		 * use it only once bound, and order nvgpu after it. */
++		if (!device_is_bound(&host1x_pdev->dev)) {
++			put_device(&host1x_pdev->dev);
++			return -EPROBE_DEFER;
++		}
++		if (!device_link_add(dev_from_gk20a(g), &host1x_pdev->dev,
++				     DL_FLAG_AUTOREMOVE_CONSUMER)) {
++			put_device(&host1x_pdev->dev);
++			return -EINVAL;
++		}
++#endif
+ 
+ 	} else {
+ 		if (nvgpu_has_syncpoints(g)) {
+@@ -64,6 +77,10 @@
+ 
+ void nvgpu_free_nvhost_dev(struct gk20a *g)
+ {
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	if (g->nvhost_dev)
++		put_device(&g->nvhost_dev->host1x_pdev->dev);
++#endif
+ 	nvgpu_kfree(g, g->nvhost_dev);
+ }
+ 
+--- a/drivers/gpu/nvgpu/os/linux/t210/nvhost_host1x.c
++++ b/drivers/gpu/nvgpu/os/linux/t210/nvhost_host1x.c
+@@ -0,0 +1,270 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * L4T nvhost syncpoint, notifier and power API used by nvgpu, implemented on
++ * the upstream host1x driver for Tegra210. The semantics follow R32
++ * drivers/video/tegra/host (nvhost_syncpt.c, nvhost_intr.c).
++ *
++ * - Syncpoints come from host1x_syncpt_alloc(); nvgpu addresses them by id,
++ *   so an id -> syncpoint table records ownership and the managed mode.
++ * - nvhost_syncpt_is_expired_ext keeps the L4T host-/client-managed
++ *   comparison on cached min/max values.
++ * - Notifier callbacks run from a workqueue as in L4T; host1x fence
++ *   callbacks arrive in hard-IRQ context and are bounced.
++ * - Waits keep L4T jiffies timeouts (NVHOST_NO_TIMEOUT = forever) but may
++ *   end early on a signal (host1x waits are interruptible).
++ */
++#include <linux/device.h>
++#include <linux/dma-fence.h>
++#include <linux/err.h>
++#include <linux/host1x.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/workqueue.h>
++#include <linux/nvhost.h>
++#include <uapi/linux/nvhost_ioctl.h>
++
++/* Tegra210 host1x syncpoints (NVHOST_IOCTL_CTRL_GET_CHARACTERISTICS). */
++#define NVHOST_T210_SYNCPTS 192
++
++struct nvhost_t210_syncpt {
++	struct host1x_syncpt *sp;
++	bool client_managed;
++	char name[32];
++};
++
++static DEFINE_MUTEX(nvhost_t210_lock);
++static struct nvhost_t210_syncpt nvhost_t210_pts[NVHOST_T210_SYNCPTS];
++
++static struct host1x_syncpt *nvhost_t210_sp(u32 id)
++{
++	struct host1x_syncpt *sp = NULL;
++
++	if (!id || id >= NVHOST_T210_SYNCPTS)
++		return NULL;
++	mutex_lock(&nvhost_t210_lock);
++	sp = nvhost_t210_pts[id].sp;
++	mutex_unlock(&nvhost_t210_lock);
++	return sp;
++}
++
++static u32 nvhost_t210_alloc(struct platform_device *pdev, unsigned long flags,
++			     const char *name)
++{
++	struct host1x *host = pdev ? platform_get_drvdata(pdev) : NULL;
++	struct host1x_syncpt *sp;
++	u32 id;
++
++	if (!host)
++		return 0;
++	sp = host1x_syncpt_alloc(host, flags, name);
++	if (!sp)
++		return 0;
++	id = host1x_syncpt_id(sp);
++	if (!id || id >= NVHOST_T210_SYNCPTS) {
++		host1x_syncpt_put(sp);
++		return 0;
++	}
++	mutex_lock(&nvhost_t210_lock);
++	nvhost_t210_pts[id].sp = sp;
++	nvhost_t210_pts[id].client_managed = flags & HOST1X_SYNCPT_CLIENT_MANAGED;
++	strscpy(nvhost_t210_pts[id].name, name ? name : "", sizeof(nvhost_t210_pts[id].name));
++	mutex_unlock(&nvhost_t210_lock);
++	return id;
++}
++
++u32 nvhost_get_syncpt_host_managed(struct platform_device *pdev, u32 param,
++				   const char *syncpt_name)
++{
++	return nvhost_t210_alloc(pdev, 0, syncpt_name);
++}
++
++u32 nvhost_get_syncpt_client_managed(struct platform_device *pdev,
++				     const char *syncpt_name)
++{
++	return nvhost_t210_alloc(pdev, HOST1X_SYNCPT_CLIENT_MANAGED, syncpt_name);
++}
++
++void nvhost_syncpt_put_ref_ext(struct platform_device *pdev, u32 id)
++{
++	struct host1x_syncpt *sp = NULL;
++
++	if (!id || id >= NVHOST_T210_SYNCPTS)
++		return;
++	mutex_lock(&nvhost_t210_lock);
++	sp = nvhost_t210_pts[id].sp;
++	memset(&nvhost_t210_pts[id], 0, sizeof(nvhost_t210_pts[id]));
++	mutex_unlock(&nvhost_t210_lock);
++	if (sp)
++		host1x_syncpt_put(sp);
++}
++
++const char *nvhost_syncpt_get_name(struct platform_device *pdev, int id)
++{
++	if (id <= 0 || id >= NVHOST_T210_SYNCPTS || !nvhost_t210_sp(id))
++		return NULL;
++	return nvhost_t210_pts[id].name;
++}
++
++bool nvhost_syncpt_is_valid_pt_ext(struct platform_device *pdev, u32 id)
++{
++	return nvhost_t210_sp(id) != NULL;
++}
++
++u32 nvhost_syncpt_incr_max_ext(struct platform_device *pdev, u32 id, u32 incrs)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++
++	return sp ? host1x_syncpt_incr_max(sp, incrs) : 0;
++}
++
++int nvhost_syncpt_read_ext_check(struct platform_device *pdev, u32 id, u32 *val)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++
++	if (!sp || !val)
++		return -EINVAL;
++	*val = host1x_syncpt_read(sp);
++	return 0;
++}
++
++u32 nvhost_syncpt_read_minval(struct platform_device *pdev, u32 id)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++
++	return sp ? host1x_syncpt_read_min(sp) : 0;
++}
++
++u32 nvhost_syncpt_read_maxval(struct platform_device *pdev, u32 id)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++
++	return sp ? host1x_syncpt_read_max(sp) : 0;
++}
++
++void nvhost_syncpt_set_minval(struct platform_device *pdev, u32 id, u32 val)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++
++	if (!WARN_ON(!sp))
++		host1x_syncpt_set_min(sp, val);
++}
++
++void nvhost_syncpt_set_maxval(struct platform_device *pdev, u32 id, u32 val)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++
++	if (!WARN_ON(!sp))
++		host1x_syncpt_set_max(sp, val);
++}
++
++void nvhost_syncpt_set_min_eq_max_ext(struct platform_device *pdev, u32 id)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++
++	if (!WARN_ON(!sp))
++		host1x_syncpt_set_min_eq_max(sp);
++}
++
++/* L4T nvhost_syncpt_is_expired() on cached values (see its case table). */
++int nvhost_syncpt_is_expired_ext(struct platform_device *pdev, u32 id, u32 thresh)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++	u32 current_val, future_val;
++
++	if (!sp)
++		return 0;
++	current_val = host1x_syncpt_read_min(sp);
++	if (nvhost_t210_pts[id].client_managed)
++		return (s32)(current_val - thresh) >= 0;
++	future_val = host1x_syncpt_read_max(sp);
++	return future_val - thresh >= current_val - thresh;
++}
++
++int nvhost_syncpt_wait_timeout_ext(struct platform_device *pdev, u32 id, u32 thresh,
++				   u32 timeout, u32 *value, struct timespec *ts)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++	long jiffies_timeout;
++
++	if (!sp)
++		return -EINVAL;
++	/* nvgpu passes no timestamp; struct timespec is gone in 7.x. */
++	WARN_ON_ONCE(ts);
++	jiffies_timeout = timeout == (u32)NVHOST_NO_TIMEOUT ?
++			  MAX_SCHEDULE_TIMEOUT : (long)timeout;
++	return host1x_syncpt_wait(sp, thresh, jiffies_timeout, value);
++}
++
++int nvhost_module_busy_ext(struct platform_device *pdev)
++{
++	return pdev ? pm_runtime_resume_and_get(&pdev->dev) : -ENODEV;
++}
++
++void nvhost_module_idle_ext(struct platform_device *pdev)
++{
++	if (pdev)
++		pm_runtime_put(&pdev->dev);
++}
++
++struct nvhost_t210_notifier {
++	struct dma_fence_cb cb;
++	struct work_struct work;
++	struct dma_fence *fence;
++	void (*callback)(void *data, int nr_completed);
++	void *data;
++};
++
++static void nvhost_t210_notify_work(struct work_struct *work)
++{
++	struct nvhost_t210_notifier *n = container_of(work, struct nvhost_t210_notifier, work);
++
++	n->callback(n->data, 1);
++	dma_fence_put(n->fence);
++	kfree(n);
++}
++
++static void nvhost_t210_notify_cb(struct dma_fence *fence, struct dma_fence_cb *cb)
++{
++	struct nvhost_t210_notifier *n = container_of(cb, struct nvhost_t210_notifier, cb);
++
++	queue_work(system_wq, &n->work);
++}
++
++int nvhost_intr_register_notifier(struct platform_device *pdev, u32 id, u32 thresh,
++				  void (*callback)(void *, int), void *private_data)
++{
++	struct host1x_syncpt *sp = nvhost_t210_sp(id);
++	struct nvhost_t210_notifier *n;
++	int err;
++
++	if (!sp || !callback)
++		return -EINVAL;
++	n = kzalloc(sizeof(*n), GFP_KERNEL);
++	if (!n)
++		return -ENOMEM;
++	n->callback = callback;
++	n->data = private_data;
++	INIT_WORK(&n->work, nvhost_t210_notify_work);
++	/* L4T notifiers have no timeout. */
++	n->fence = host1x_fence_create(sp, thresh, false);
++	if (IS_ERR(n->fence)) {
++		err = PTR_ERR(n->fence);
++		kfree(n);
++		return err;
++	}
++	err = dma_fence_add_callback(n->fence, &n->cb, nvhost_t210_notify_cb);
++	if (err == -ENOENT) {
++		/* Already reached: L4T also completes immediately. */
++		queue_work(system_wq, &n->work);
++		return 0;
++	}
++	if (err) {
++		dma_fence_put(n->fence);
++		kfree(n);
++	}
++	return err;
++}

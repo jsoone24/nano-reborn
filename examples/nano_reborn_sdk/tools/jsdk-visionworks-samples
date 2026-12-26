@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Nano Reborn SDK kit: copy the VisionWorks 1.6 samples and demos into a folder of yours and build them.
+#
+#   jsdk-visionworks-samples [--copy-only] [DIR]        DIR: an existing folder (default: the home folder)
+#
+# The result is DIR/VisionWorks-1.6-Samples, the folder name of NVIDIA's install-samples.sh; the programs are in
+# bin/aarch64/linux/release. In the copy, the make files are adapted to this image:
+#   - the driver libraries are linked by name instead of by their JetPack 4.6 path;
+#   - the video sources use the GStreamer decoders of the image. The OpenMAX and nvcamerasrc paths are switched off,
+#     because those GStreamer elements do not exist here;
+#   - the windows use Ubuntu's GLFW. The copy of GLFW 3.0.4 in the samples stops with a memory error on this desktop.
+# NVIDIA's files in /opt/nano-reborn/sdk-kit/visionworks-r32 stay as they are.
+set -eu
+KIT=/opt/nano-reborn/sdk-kit
+VW=${JSDK_VISIONWORKS_ROOT:-$KIT/visionworks-r32}
+DRV=/opt/nvidia-gfx-r36/current/lib
+say() { echo "jsdk-visionworks-samples: $*" >&2; }
+build=1
+case "${1:-}" in
+--copy-only) build=0; shift ;;
+-h|--help) sed -n '4,16s/^# \{0,1\}//p' "$0"; exit 0 ;;
+esac
+[ $# -le 1 ] || { say "too many arguments"; exit 64; }
+dir=${1:-$HOME}
+[ -d "$dir" ] && [ -w "$dir" ] || { say "$dir is not a folder you can write to"; exit 73; }
+[ -d "$VW/share/visionworks/sources" ] || { say "VisionWorks is not installed; run: sudo nano-reborn-sdk install"; exit 69; }
+out=$dir/VisionWorks-1.6-Samples
+[ ! -e "$out" ] || { say "$out exists already"; exit 73; }
+mkdir "$out"
+cp -R "$VW/share/visionworks/sources/." "$out/"
+rm -f "$out/install-samples.sh"
+chmod -R u+w "$out"
+find "$out" -name Makefile -exec sed -i \
+	-e 's|/usr/lib/aarch64-linux-gnu/tegra-egl/libGLESv2_nvidia\.so\.2|-lGLESv2|g' \
+	-e "s|/usr/lib/aarch64-linux-gnu/tegra/libcuda\\.so|-L$DRV -l:libcuda.so.1|g" \
+	-e 's|\.\./\.\./3rdparty/glfw3/libs/libglfw3\.a|-lglfw|g' -e 's| -I[./]*3rdparty/glfw3/include||g' \
+	-e 's/-DUSE_GSTREAMER_OMX=1//g' -e 's/-DUSE_NVGSTCAMERA=1//g' {} +
+# without the nvcamerasrc path, this sample has no source to show
+rm -rf "$out/samples/nvgstcamera_capture"
+echo "copied to $out"
+[ $build = 1 ] || exit 0
+PKG_CONFIG_PATH=$VW/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
+export PKG_CONFIG_PATH
+miss=
+for p in glfw3 xrandr xi xxf86vm x11 egl glesv2 gstreamer-app-1.0 gstreamer-pbutils-1.0; do
+	pkg-config --exists "$p" || miss="$miss $p"
+done
+if [ -n "$miss" ]; then
+	say "pkg-config does not find:$miss"
+	say "install them with: sudo apt install libglfw3-dev libxrandr-dev libxi-dev libxxf86vm-dev libx11-dev libegl-dev libgles-dev libgstreamer-plugins-base1.0-dev"
+	exit 69
+fi
+# -Wl,--disable-new-dtags: DT_RPATH also counts for the libraries that libvisionworks needs
+make -C "$out" -j"$(nproc)" LDFLAGS="-Wl,--allow-shlib-undefined -Wl,--disable-new-dtags -pthread -Wl,-rpath=$VW/lib:$KIT/cudagdb10-r32/cuda-10.2/targets/aarch64-linux/lib"
+echo "built: $out/bin/aarch64/linux/release"
+echo "run one with: jsdk-visionworks-run --driver r36 $out/bin/aarch64/linux/release/nvx_demo_feature_tracker"

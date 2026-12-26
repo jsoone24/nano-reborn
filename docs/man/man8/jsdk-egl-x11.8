@@ -1,0 +1,63 @@
+.\" SPDX-License-Identifier: MIT
+.\" Copyright (c) 2026 Nano Reborn contributors
+.TH JSDK\-EGL\-X11 8 "2026\-12\-23" "Nano Reborn" "Administration"
+.SH NAME
+jsdk\-egl\-x11 \- turn EGL for X11 windows on or off for all programs
+.SH SYNOPSIS
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-egl\-x11
+.RB [ status ]
+.br
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-egl\-x11 enable
+.RB [ xcb | xlib | both ]
+.br
+.B /opt/nano\-reborn/sdk\-kit/bin/jsdk\-egl\-x11 disable
+.SH DESCRIPTION
+The NVIDIA driver on this system draws into Wayland windows, but not into X11 windows. Nano Reborn has an addition that makes EGL work in X11 windows on the GNOME desktop. The image has it on for programs that have EGL_PLATFORM=x11 in their environment, and off for all others. This program turns it on for more programs.
+.TP
+.B status
+Show what this program turned on. This is the default. The part that is always on is not in the list.
+.TP
+.B enable
+Turn it on. The default is
+.BR xcb .
+With
+.BR xlib ,
+a program must also have EGL_PLATFORM=x11 in its environment.
+.TP
+.B disable
+Turn off what
+.B enable
+turned on. The part of the image stays on.
+.PP
+.B enable
+and
+.B disable
+need root.
+.SH ENVIRONMENT
+To use the addition for one program, you need not turn on anything. Start the program like this:
+.PP
+.nf
+EGL_PLATFORM=x11 ./program
+.fi
+.SH FILES
+.TP
+.I /usr/share/egl/egl_external_platform.d/20_jnr_xlib.json
+The part that is always on.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+You are not root.
+.TP
+.B 64
+Wrong option.
+.TP
+.B 65
+A file of another program is in the way.
+.TP
+.B 69
+Files are missing.
+.SH SEE ALSO
+.BR nano\-reborn (7)

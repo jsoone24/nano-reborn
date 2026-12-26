@@ -1,0 +1,96 @@
+tegra-smmu: per-swgroup opt-in to a translated DMA default domain
+
+Upstream tegra-smmu puts every device in the identity domain ("FIXME: For now
+we want to run all translation in IDENTITY mode"). Stock L4T ran the T210 GPU
+behind the SMMU, and nvgpu's big-page, compression and contiguity logic is
+written for that (nvgpu_iommuable()). Without translation nvgpu 0048 must
+disable GMMU big pages, which also drops GM20B compression.
+
+tegra_smmu.translate=<swgroup>[,<swgroup>...] (boot parameter, read-only at
+runtime) gives a device whose swgroups are all listed an IOMMU_DOMAIN_DMA
+default domain; every other device keeps the identity domain, so the default
+(empty list) is byte-for-byte the current behaviour. Intended first use:
+tegra_smmu.translate=gpu (swgroup "gpu", ASID register 0xaac, stock
+TEGRA_SWGROUP_GPUB). The T210 GPU selects SMMU translation per access with
+address bit 34 (nvgpu gk20a_mm_get_iommu_bit, nouveau gm20b iommu_bit), so
+physical (bit 34 clear) GPU accesses such as VPR keep bypassing the SMMU.
+
+Do not list "dc"/"dcb" (display group, bootloader scanout handover) or
+host1x clients: neither is set up for it here.
+
+--- a/drivers/iommu/tegra-smmu.c
++++ b/drivers/iommu/tegra-smmu.c
+@@ -8,6 +8,7 @@
+ #include <linux/err.h>
+ #include <linux/iommu.h>
+ #include <linux/kernel.h>
++#include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/pci.h>
+@@ -989,14 +990,64 @@ static int tegra_smmu_of_xlate(struct device *dev,
+ 	return iommu_fwspec_add_ids(dev, &id, 1);
+ }
+ 
++/*
++ * Per-swgroup opt-in to a translated (DMA-API) default domain. Boot time
++ * only (tegra_smmu.translate=gpu): the default domain is chosen when the
++ * device is probed into its IOMMU group, so a later change would not apply.
++ * Stock L4T ran the T210 GPU behind the SMMU; upstream keeps every device in
++ * the identity domain (FIXME below). Drivers that attach their own unmanaged
++ * domain (tegra-drm, host1x) keep doing so; tegra-drm leaves a client that is
++ * already in a DMA domain on the DMA API (host1x_client_iommu_attach()).
++ */
++static char *tegra_smmu_translate = "";
++module_param_named(translate, tegra_smmu_translate, charp, 0444);
++MODULE_PARM_DESC(translate,
++		 "Comma-separated swgroup names (e.g. gpu) whose devices get a translated DMA default domain instead of identity");
++
++static bool tegra_smmu_translate_listed(const char *name)
++{
++	const char *p = tegra_smmu_translate;
++	size_t len = strlen(name);
++
++	while (p && *p) {
++		const char *end = strchrnul(p, ',');
++
++		if (end - p == len && !strncmp(p, name, len))
++			return true;
++		p = *end ? end + 1 : end;
++	}
++
++	return false;
++}
++
+ static int tegra_smmu_def_domain_type(struct device *dev)
+ {
++	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
++	struct tegra_smmu *smmu = dev_iommu_priv_get(dev);
++	const struct tegra_smmu_swgroup *group = NULL;
++	unsigned int i;
++
+ 	/*
+ 	 * FIXME: For now we want to run all translation in IDENTITY mode, due
+ 	 * to some device quirks. Better would be to just quirk the troubled
+ 	 * devices.
++	 *
++	 * Only a device whose every swgroup is listed in tegra_smmu.translate
++	 * is translated; everything else keeps the identity domain.
+ 	 */
+-	return IOMMU_DOMAIN_IDENTITY;
++	if (!fwspec || !smmu || !fwspec->num_ids)
++		return IOMMU_DOMAIN_IDENTITY;
++
++	for (i = 0; i < fwspec->num_ids; i++) {
++		group = tegra_smmu_find_swgroup(smmu, fwspec->ids[i]);
++		if (!group || !tegra_smmu_translate_listed(group->name))
++			return IOMMU_DOMAIN_IDENTITY;
++	}
++
++	dev_info(dev, "translated DMA default domain (swgroup %s, tegra_smmu.translate)\n",
++		 group->name);
++
++	return IOMMU_DOMAIN_DMA;
+ }
+ 
+ static const struct iommu_ops tegra_smmu_ops = {

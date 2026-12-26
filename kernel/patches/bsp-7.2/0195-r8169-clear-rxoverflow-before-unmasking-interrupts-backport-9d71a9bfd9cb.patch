@@ -1,0 +1,30 @@
+Upstream applies to the multi-queue rtl8169_poll() (rtl_rx() on
+&tp->rx_ring[0]); 7.2.8 has the single-ring rtl8169_poll(), so the hunk
+is adapted to `rtl_rx(dev, tp, budget)`. The added lines are upstream's,
+unchanged. rtl_ack_events() writes IntrStatus (16 bit) on RTL8168h.
+
+The RxOverflow latch fixed here is one candidate mechanism (not proven on
+8168h). Where RxOverflow is not set, the write has no effect.
+
+--- a/drivers/net/ethernet/realtek/r8169_main.c
++++ b/drivers/net/ethernet/realtek/r8169_main.c
+@@ -4922,8 +4922,17 @@
+ 
+ 	work_done = rtl_rx(dev, tp, budget);
+ 
+-	if (work_done < budget && napi_complete_done(napi, work_done))
+-		rtl_irq_enable(tp);
++	if (work_done < budget) {
++		/* At least the RTL8125B stops receiving after running out of
++		 * RX descriptors until RxOverflow is cleared. All descriptors
++		 * are back with the chip now, so clear it, also when busy
++		 * polling keeps NAPI from completing.
++		 */
++		rtl_ack_events(tp, RxOverflow);
++
++		if (napi_complete_done(napi, work_done))
++			rtl_irq_enable(tp);
++	}
+ 
+ 	return work_done;
+ }

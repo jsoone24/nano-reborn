@@ -1,0 +1,98 @@
+PCI: tegra: T210 MSELECT from per-SoC data, with the stock WRAP_TO_INCR bit
+
+BSP 0051 cleared MSELECT_CONFIG ERR_RESP_EN_SLAVE1 through a hard-coded
+ioremap(0x50060000), selected by the unrelated force_pca_enable flag. Stock
+L4T (tegra_pcie_enable_wrap) does the same ioremap but also sets
+WRAP_TO_INCR_SLAVE1, so that wrapping CPU bursts to normal non-cacheable and
+GRE mappings of PCIe space are converted to incrementing ones.
+
+The MSELECT block has no device-tree node in L4T or upstream, so make its
+address per-SoC data (tegra210_pcie.mselect_config) instead of keying it off
+force_pca_enable, set WRAP_TO_INCR_SLAVE1 as stock does
+(pci_tegra.mselect_wrap_to_incr, default true) and log the old and new
+register value once.
+
+The endpoint config-access filter of 0051 (cfg_linkdown_failsafe) is kept:
+stock L4T refuses endpoint config access the same way when the root port's
+endpoint is not up (tegra_pcie_read_conf/write_conf, port->ep_status).
+
+--- a/drivers/pci/controller/pci-tegra.c
++++ b/drivers/pci/controller/pci-tegra.c
+@@ -307,6 +307,8 @@ struct tegra_pcie_soc {
+ 	bool program_deskew_time;
+ 	bool update_fc_timer;
+ 	bool has_cache_bars;
++	/* MSELECT CONFIG register to program at controller enable (0: none) */
++	phys_addr_t mselect_config;
+ 	struct {
+ 		struct {
+ 			u32 rp_ectl_2_r1;
+@@ -1151,12 +1153,19 @@ MODULE_PARM_DESC(t210_rp0_war,
+ 		 "Tegra210: keep link-down root ports for the RP0 MBIST workaround (default true)");
+ 
+ /*
+- * Tegra210 MSELECT: like L4T R32 (tegra_pcie_enable_wrap), stop MSELECT from
+- * turning a timed-out or aborted PCIe (slave 1) transaction into an error
+- * response, which the CPU takes as an asynchronous SError. Applied at every
+- * controller enable (probe and resume) while the parameter is set.
++ * Tegra210 MSELECT, programmed as L4T R32 does (tegra_pcie_enable_wrap):
++ * - clear ERR_RESP_EN_SLAVE1, so a timed-out or aborted PCIe (slave 1)
++ *   transaction does not become an error response, which the CPU takes as an
++ *   asynchronous SError.
++ * - set WRAP_TO_INCR_SLAVE1, so MSELECT converts the CPU's wrapping bursts
++ *   to normal non-cacheable and GRE mappings of PCIe space into incrementing
++ *   ones.
++ * Applied at every controller enable (probe and resume). The MSELECT block
++ * has no device-tree node (neither L4T nor upstream describes it), so its
++ * address is per-SoC data like the other register layouts here.
+  */
+ #define TEGRA210_MSELECT_CONFIG			0x50060000
++#define  MSELECT_CONFIG_WRAP_TO_INCR_SLAVE1	BIT(28)
+ #define  MSELECT_CONFIG_ERR_RESP_EN_SLAVE1	BIT(24)
+ 
+ static bool mselect_no_err_resp = true;
+@@ -1164,23 +1173,32 @@ module_param(mselect_no_err_resp, bool, 0644);
+ MODULE_PARM_DESC(mselect_no_err_resp,
+ 		 "Tegra210: clear MSELECT ERR_RESP_EN_SLAVE1 as L4T does (default true)");
+ 
++static bool mselect_wrap_to_incr = true;
++module_param(mselect_wrap_to_incr, bool, 0644);
++MODULE_PARM_DESC(mselect_wrap_to_incr,
++		 "Tegra210: set MSELECT WRAP_TO_INCR_SLAVE1 as L4T does (default true)");
++
+ static void tegra_pcie_mselect_no_err_resp(struct tegra_pcie *pcie)
+ {
+ 	void __iomem *msel;
+ 	u32 old, val;
+ 
+-	if (!READ_ONCE(mselect_no_err_resp) || !pcie->soc->force_pca_enable)
++	if (!pcie->soc->mselect_config)
+ 		return;
+ 
+-	msel = ioremap(TEGRA210_MSELECT_CONFIG, 4);
++	msel = ioremap(pcie->soc->mselect_config, 4);
+ 	if (!msel)
+ 		return;
+ 	old = readl(msel);
+-	val = old & ~MSELECT_CONFIG_ERR_RESP_EN_SLAVE1;
++	val = old;
++	if (READ_ONCE(mselect_no_err_resp))
++		val &= ~MSELECT_CONFIG_ERR_RESP_EN_SLAVE1;
++	if (READ_ONCE(mselect_wrap_to_incr))
++		val |= MSELECT_CONFIG_WRAP_TO_INCR_SLAVE1;
+ 	if (val != old)
+ 		writel(val, msel);
+ 	iounmap(msel);
+-	dev_dbg(pcie->dev, "MSELECT_CONFIG %#x -> %#x\n", old, val);
++	dev_info_once(pcie->dev, "MSELECT_CONFIG %#x -> %#x\n", old, val);
+ }
+ 
+ static void tegra_pcie_enable_controller(struct tegra_pcie *pcie)
+@@ -2553,6 +2571,7 @@ static const struct tegra_pcie_soc tegra210_pcie = {
+ 	.program_deskew_time = true,
+ 	.update_fc_timer = true,
+ 	.has_cache_bars = false,
++	.mselect_config = TEGRA210_MSELECT_CONFIG,
+ 	.ectl = {
+ 		.regs = {
+ 			.rp_ectl_2_r1 = 0x0000000f,

@@ -1,0 +1,128 @@
+mfd: max77620: power the Nano off through the PMIC, ahead of PSCI
+
+Cause (source):
+- The 7.2.8 p3450 DT pmic@3c has no system-power-controller, so
+  max77620_probe() never registers its sys-off handler. The only
+  power-off method is the legacy pm_power_off = psci_sys_poweroff set by
+  psci_0_2_set_functions(), which do_kernel_power_off() wraps at
+  SYS_OFF_PRIO_DEFAULT and which issues PSCI SYSTEM_OFF.
+- T210 TF-A implements SYSTEM_OFF as tegra_soc_prepare_system_off():
+  ERROR("Tegra System Off: operation not handled.") then panic()
+  (plat/nvidia/tegra/soc/t210/plat_psci_handlers.c).
+- Stock L4T R32.7.6 never reaches PSCI: the porg PMIC node carries
+  maxim,system-pmic-power-off, max77620-poweroff.c registers
+  system_pmic_power_off as pm_power_off, and the PMIC (directly, or via
+  the PMC bootrom power-off commands GPIO5=0x01, ONOFFCNFG2=0x5B,
+  ONOFFCNFG1=0xF8) clears SFT_RST_WK and sets SFT_RST.
+
+Fix:
+- DT: system-power-controller on the p3450 pmic@3c (all four DTBs
+  include tegra210-p3450-0000.dts).
+- max77620: register the handler at SYS_OFF_PRIO_HIGH, so it runs before
+  the DEFAULT legacy PSCI wrapper whatever the registration order. Like
+  R32, read ONOFFIRQ/IRQTOP, clear ONOFFCNFG2.SFT_RST_WK (MAX77620 only;
+  set, it turns SFT_RST into a restart) and set ONOFFCNFG1.SFT_RST with
+  forced writes. Wait 1 s, then log and fall through to PSCI, so a PMIC
+  that ignores the command is visible on the console.
+- max77620.pmic_power_off (bool, 0644, default Y): N skips the handler
+  (pre-0147 PSCI behaviour), at runtime or on the command line.
+
+Restart is untouched: only SYS_OFF_MODE_POWER_OFF is registered; reboot
+stays on the PSCI SYSTEM_RESET notifier and the PMC restart handler.
+
+--- a/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-p3450-0000.dts
+@@ -194,6 +194,9 @@
+ 			pinctrl-names = "default";
+ 			pinctrl-0 = <&max77620_default>;
+ 
++			/* BSP 0147: PMIC powers the board off (T210 TF-A lacks SYSTEM_OFF) */
++			system-power-controller;
++
+ 			fps {
+ 				fps0 {
+ 					maxim,fps-event-source = <MAX77620_FPS_EVENT_SRC_EN0>;
+--- a/drivers/mfd/max77620.c
++++ b/drivers/mfd/max77620.c
+@@ -24,6 +24,7 @@
+  * any of these FPS or no FPS.
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
+ #include <linux/mfd/core.h>
+@@ -483,13 +484,43 @@ static int max77620_read_es_version(struct max77620_chip *chip)
+ 	return ret;
+ }
+ 
++/*
++ * BSP 0147: the T210 TF-A has no PSCI SYSTEM_OFF (it prints "Tegra System Off:
++ * operation not handled" and panics in EL3), so the PMIC must power the board
++ * off before the legacy pm_power_off (psci_sys_poweroff) runs. N skips this
++ * handler and falls through to PSCI (pre-0147 behaviour).
++ */
++static bool pmic_power_off = true;
++module_param(pmic_power_off, bool, 0644);
++MODULE_PARM_DESC(pmic_power_off,
++		 "jnr0147: power off through the PMIC (SFT_RST with SFT_RST_WK cleared) ahead of PSCI SYSTEM_OFF (default Y)");
++
+ static int max77620_pm_power_off(struct sys_off_data *data)
+ {
+ 	struct max77620_chip *chip = data->cb_data;
++	unsigned int val;
++
++	if (!pmic_power_off)
++		return NOTIFY_DONE;
+ 
+-	regmap_update_bits(chip->rmap, MAX77620_REG_ONOFFCNFG1,
+-			   MAX77620_ONOFFCNFG1_SFT_RST,
+-			   MAX77620_ONOFFCNFG1_SFT_RST);
++	dev_emerg(chip->dev, "jnr0147: PMIC power-off\n");
++
++	/* As L4T R32 max77620-poweroff.c: read (clear) pending ON/OFF and top IRQs. */
++	regmap_read(chip->rmap, MAX77620_REG_ONOFFIRQ, &val);
++	regmap_read(chip->rmap, MAX77620_REG_IRQTOP, &val);
++
++	/* SFT_RST_WK set would make SFT_RST a restart instead of power-off. */
++	if (chip->chip_id == MAX77620)
++		regmap_write_bits(chip->rmap, MAX77620_REG_ONOFFCNFG2,
++				  MAX77620_ONOFFCNFG2_SFT_RST_WK, 0);
++
++	regmap_write_bits(chip->rmap, MAX77620_REG_ONOFFCNFG1,
++			  MAX77620_ONOFFCNFG1_SFT_RST,
++			  MAX77620_ONOFFCNFG1_SFT_RST);
++
++	/* Give the PMIC power-down sequence time before PSCI is tried. */
++	mdelay(1000);
++	dev_emerg(chip->dev, "jnr0147: PMIC did not power off, falling through\n");
+ 
+ 	return NOTIFY_DONE;
+ }
+@@ -574,13 +605,25 @@ static int max77620_probe(struct i2c_client *client)
+ 	}
+ 
+ 	if (of_device_is_system_power_controller(client->dev.of_node)) {
++		unsigned int cnfg1 = 0, cnfg2 = 0;
++
++		/*
++		 * BSP 0147: HIGH, not DEFAULT, so the PMIC always runs before
++		 * the legacy pm_power_off wrapper that do_kernel_power_off()
++		 * adds at DEFAULT at power-off time.
++		 */
+ 		ret = devm_register_sys_off_handler(&client->dev,
+ 						    SYS_OFF_MODE_POWER_OFF,
+-						    SYS_OFF_PRIO_DEFAULT,
++						    SYS_OFF_PRIO_HIGH,
+ 						    max77620_pm_power_off, chip);
+ 		if (ret)
+ 			return dev_err_probe(&client->dev, ret,
+ 					"failed to register power-off handler\n");
++		regmap_read(chip->rmap, MAX77620_REG_ONOFFCNFG1, &cnfg1);
++		regmap_read(chip->rmap, MAX77620_REG_ONOFFCNFG2, &cnfg2);
++		dev_info(&client->dev,
++			 "jnr0147: system power controller, ONOFFCNFG1=0x%02x ONOFFCNFG2=0x%02x\n",
++			 cnfg1, cnfg2);
+ 	}
+ 
+ 	return 0;

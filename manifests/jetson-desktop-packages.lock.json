@@ -1,0 +1,2823 @@
+{
+ "about": "Packages the Jetson desktop kit adds to the GNOME desktop (gnome-desktop-packages.lock.json). \"ubuntu\": exact versions, taken from the signed Ubuntu index of 2026-10-12. \"thirdparty_published\": the versions in the published images; the publishers delete old versions, so a new build takes the current ones from their signed indexes.",
+ "schema": "nano-reborn-jetson-desktop-packages-v1",
+ "thirdparty_published": [
+  {
+   "component": "main",
+   "filename": "pool/main/c/chromium/chromium_154.0.8037.92-1xtradeb1.2404.1_arm64.deb",
+   "installed_size_kib": 300134,
+   "package": "chromium",
+   "repository": "https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu",
+   "sha256": "1ad9c3b9a7a599e804e309911fb9c28dca0a83a0a54c5047bf62b06545675447",
+   "size": 89676974,
+   "suite": "xtradeb",
+   "version": "154.0.8037.92-1xtradeb1.2404.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/c/chromium/chromium-common_154.0.8037.92-1xtradeb1.2404.1_arm64.deb",
+   "installed_size_kib": 85346,
+   "package": "chromium-common",
+   "repository": "https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu",
+   "sha256": "ecc0770844ea66f02555d228ef7ceead43ff5ba2caa0a6cf8990f2444c7a9044",
+   "size": 37794176,
+   "suite": "xtradeb",
+   "version": "154.0.8037.92-1xtradeb1.2404.1"
+  },
+  {
+   "archive_url": "https://archive.mozilla.org/pub/firefox/releases/157.0.1/linux-aarch64/en-US/firefox-157.0.1.deb",
+   "component": "main",
+   "filename": "pool/mozilla/firefox_157.0.1~build1_arm64_b60f3ca510708be59e370fca2851a4f5.deb",
+   "installed_size_kib": 294631,
+   "package": "firefox",
+   "repository": "https://packages.mozilla.org/apt",
+   "sha256": "04072d2f8d4a61840c07b6b5f1da41a420ad075dbe5eca76dbf6acafb7f10894",
+   "size": 79230256,
+   "suite": "mozilla",
+   "version": "157.0.1~build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/thunderbird/thunderbird_140.16.0+build1-0ubuntu0.24.04.1~mt1_arm64.deb",
+   "installed_size_kib": 263262,
+   "package": "thunderbird",
+   "repository": "https://ppa.launchpadcontent.net/mozillateam/ppa/ubuntu",
+   "sha256": "f6b446dbac48f4c8fe736b1fae44647bc890eade5f9da7b6fbbf01c28d7d4932",
+   "size": 74408428,
+   "suite": "mozillateam",
+   "version": "1:140.16.0+build1-0ubuntu0.24.04.1~mt1"
+  }
+ ],
+ "ubuntu": [
+  {
+   "component": "universe",
+   "filename": "pool/universe/a/aisleriot/aisleriot_3.22.31-1build2_arm64.deb",
+   "installed_size_kib": 19203,
+   "package": "aisleriot",
+   "sha256": "ff0bef9e29f578eeb94396e02851094c3fd7570243d4f8c9021011e7e07fe2bb",
+   "size": 2143148,
+   "suite": "noble",
+   "version": "1:3.22.31-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cheese/cheese_44.1-1build4_arm64.deb",
+   "installed_size_kib": 501,
+   "package": "cheese",
+   "sha256": "99b4544e7a45dfdf745d9137a5880864a9b7453da6a2ba5cf96a21adec299b04",
+   "size": 145392,
+   "suite": "noble",
+   "version": "44.1-1build4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cheese/cheese-common_44.1-1build4_all.deb",
+   "installed_size_kib": 2963,
+   "package": "cheese-common",
+   "sha256": "dc92215a0bb67f3d9fd883382d1417b42d8ee353cc3b558ab28c2903d4d99671",
+   "size": 683984,
+   "suite": "noble",
+   "version": "44.1-1build4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/d/deja-dup/deja-dup_45.2-1build2_arm64.deb",
+   "installed_size_kib": 1952,
+   "package": "deja-dup",
+   "sha256": "a33cea0aaa50e31cf58ddfdd2eed905bfe7ce2453f87260d7df1a61382733afb",
+   "size": 331608,
+   "suite": "noble",
+   "version": "45.2-1build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/d/device-tree-compiler/device-tree-compiler_1.7.0-2build1_arm64.deb",
+   "installed_size_kib": 646,
+   "package": "device-tree-compiler",
+   "sha256": "6932ba555cc6016b32229fd972430e4916e18e9b9a6cbfdaf08a9e09151322fb",
+   "size": 227424,
+   "suite": "noble",
+   "version": "1.7.0-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/d/duplicity/duplicity_2.1.4-3ubuntu2_arm64.deb",
+   "installed_size_kib": 1416,
+   "package": "duplicity",
+   "sha256": "8459ea859330ef1b8628274ab5ead4894fac0a36a386a0fe759f7385a59344d1",
+   "size": 239540,
+   "suite": "noble",
+   "version": "2.1.4-3ubuntu2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/e/endeavour/endeavour_43.0-1build3_arm64.deb",
+   "installed_size_kib": 613,
+   "package": "endeavour",
+   "sha256": "aca920ae62e84c7290b48be336b495a7552962770c3393e042ff5676d135067d",
+   "size": 171630,
+   "suite": "noble",
+   "version": "43.0-1build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/e/endeavour/endeavour-common_43.0-1build3_all.deb",
+   "installed_size_kib": 388,
+   "package": "endeavour-common",
+   "sha256": "e1bb5d3f663776e5105ba40be92622f951c6c658e9d4f5b032c1f243d4a01559",
+   "size": 14284,
+   "suite": "noble",
+   "version": "43.0-1build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/f/file-roller/file-roller_44.3-0ubuntu2_arm64.deb",
+   "installed_size_kib": 1900,
+   "package": "file-roller",
+   "sha256": "101a7e8bb1bfee3cd94b9b0f790518b7af4ed40a95a890824090c6dcefd7b170",
+   "size": 252608,
+   "suite": "noble-updates",
+   "version": "44.3-0ubuntu2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/fonts-opensymbol_102.12+LibO24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 285,
+   "package": "fonts-opensymbol",
+   "sha256": "0588e4f3021ad0fc3e56e586a2a6bf45bca1914b411925f4787e6eaaa85d8513",
+   "size": 138816,
+   "suite": "noble-updates",
+   "version": "4:102.12+LibO24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gedit/gedit_46.2-2_arm64.deb",
+   "installed_size_kib": 1783,
+   "package": "gedit",
+   "sha256": "73b479637b5b1cb1fdaf4122dbb533fe65306ad789c4bde25a3e4ef496989600",
+   "size": 353412,
+   "suite": "noble",
+   "version": "46.2-2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gedit/gedit-common_46.2-2_all.deb",
+   "installed_size_kib": 11557,
+   "package": "gedit-common",
+   "sha256": "31c3fa92dc64dc1ba61120034cd9d2a6972fe009b5a8d653e05c10adcd5e60ef",
+   "size": 1480312,
+   "suite": "noble",
+   "version": "46.2-2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgedit-amtk/gir1.2-amtk-5_5.8.0-4build2_arm64.deb",
+   "installed_size_kib": 25,
+   "package": "gir1.2-amtk-5",
+   "sha256": "bc5f275cbbbf1d192da89f5da6edd65f1ce4ba5e8774ae5c26264b963475f87a",
+   "size": 5354,
+   "suite": "noble",
+   "version": "5.8.0-4build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/liba/libayatana-appindicator/gir1.2-ayatanaappindicator3-0.1_0.5.93-1build3_arm64.deb",
+   "installed_size_kib": 31,
+   "package": "gir1.2-ayatanaappindicator3-0.1",
+   "sha256": "af339cc4e6649129b8afaaa7224dff15345fd9d37fd0e7041f47a536c86fc1e8",
+   "size": 5832,
+   "suite": "noble",
+   "version": "0.5.93-1build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/g/gst-plugins-base1.0/gir1.2-gst-plugins-base-1.0_1.24.2-1ubuntu0.5_arm64.deb",
+   "installed_size_kib": 471,
+   "package": "gir1.2-gst-plugins-base-1.0",
+   "sha256": "ada79f2a08b22ec146aedb859ac08310830a534abd9d59917514b798809c490e",
+   "size": 114982,
+   "suite": "noble-updates",
+   "version": "1.24.2-1ubuntu0.5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgedit-gtksourceview/gir1.2-gtksource-300_299.0.4-3build1_arm64.deb",
+   "installed_size_kib": 82,
+   "package": "gir1.2-gtksource-300",
+   "sha256": "58106a2ac453c26a0b0654f3ac45ce36c20eca47a89e7980f356bbb8612c68ea",
+   "size": 19864,
+   "suite": "noble",
+   "version": "299.0.4-3build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/rhythmbox/gir1.2-rb-3.0_3.4.7-2ubuntu6_arm64.deb",
+   "installed_size_kib": 176,
+   "package": "gir1.2-rb-3.0",
+   "sha256": "36869cccb6c4ff40787339122905748858a73d27e02e82d6e22448d6d55ce1f2",
+   "size": 45140,
+   "suite": "noble",
+   "version": "3.4.7-2ubuntu6"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/t/tepl/gir1.2-tepl-6_6.8.0-2build4_arm64.deb",
+   "installed_size_kib": 55,
+   "package": "gir1.2-tepl-6",
+   "sha256": "13e8e67a0f343dc6d431824abc3d25a688c54d4184b59ee19176e4dc6150319e",
+   "size": 14140,
+   "suite": "noble",
+   "version": "6.8.0-2build4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/totem/gir1.2-totem-1.0_43.0-2ubuntu4_arm64.deb",
+   "installed_size_kib": 23,
+   "package": "gir1.2-totem-1.0",
+   "sha256": "51765bca37939d55aace652b80aaaaddbea30963c1a5a278fc20398c3e604214",
+   "size": 5000,
+   "suite": "noble",
+   "version": "43.0-2ubuntu4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/totem-pl-parser/gir1.2-totemplparser-1.0_3.26.6-1build5_arm64.deb",
+   "installed_size_kib": 23,
+   "package": "gir1.2-totemplparser-1.0",
+   "sha256": "80b9fa6a52048419b17fc56ffff73caa8992a11cd618e2449e9ffecd6fcaabc5",
+   "size": 5232,
+   "suite": "noble",
+   "version": "3.26.6-1build5"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/g/gnome-calendar/gnome-calendar_46.1-0ubuntu2_arm64.deb",
+   "installed_size_kib": 952,
+   "package": "gnome-calendar",
+   "sha256": "d87021d2dbc210fb582845fb1fc39565e3e4f1c5d9fd4cf57a348b375f6945b7",
+   "size": 264456,
+   "suite": "noble-updates",
+   "version": "46.1-0ubuntu2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gnome-mahjongg/gnome-mahjongg_3.40.1-1_arm64.deb",
+   "installed_size_kib": 4999,
+   "package": "gnome-mahjongg",
+   "sha256": "2a762720a6215a4ba127c8e54c89abc2f6292fe0d466359f4e6f32a45cd4e4e5",
+   "size": 3074424,
+   "suite": "noble",
+   "version": "1:3.40.1-1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gnome-mines/gnome-mines_40.1-1build2_arm64.deb",
+   "installed_size_kib": 1708,
+   "package": "gnome-mines",
+   "sha256": "1d16ce75a6853f9b900cb8bb703bd33809046d9df2ac4f70c435e275329a786f",
+   "size": 235206,
+   "suite": "noble",
+   "version": "1:40.1-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gnome-screenshot/gnome-screenshot_41.0-2build2_arm64.deb",
+   "installed_size_kib": 1137,
+   "package": "gnome-screenshot",
+   "sha256": "62da063770decb05585ab794dcb2c6e89c4daebb45de99b34503fa168b7c468a",
+   "size": 174116,
+   "suite": "noble",
+   "version": "41.0-2build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gnome-software/gnome-software_46.0-1ubuntu2_arm64.deb",
+   "installed_size_kib": 3611,
+   "package": "gnome-software",
+   "sha256": "116307159001e090fa41c8eba6200e6594cf0745b7a355e97e3f2cf0e0d94415",
+   "size": 690092,
+   "suite": "noble",
+   "version": "46.0-1ubuntu2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gnome-software/gnome-software-common_46.0-1ubuntu2_all.deb",
+   "installed_size_kib": 140,
+   "package": "gnome-software-common",
+   "sha256": "c81a594b8ced441f8fabb3dca8841cb4d9d208680b316103240cf24b352d5863",
+   "size": 14050,
+   "suite": "noble",
+   "version": "46.0-1ubuntu2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gnome-sudoku/gnome-sudoku_46.0-1build1_arm64.deb",
+   "installed_size_kib": 2002,
+   "package": "gnome-sudoku",
+   "sha256": "2f051f668da1eb10041ca9b670c36c136ac7e73301e68f7fa4de8d196a5d3f68",
+   "size": 345470,
+   "suite": "noble",
+   "version": "1:46.0-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gnome-video-effects/gnome-video-effects_0.6.0-1ubuntu1_all.deb",
+   "installed_size_kib": 132,
+   "package": "gnome-video-effects",
+   "sha256": "adc6d6e0e759cfcf4a769d524bdb22b54e78b68b7f38a2518c38d1d9c115b0cf",
+   "size": 42578,
+   "suite": "noble",
+   "version": "0.6.0-1ubuntu1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/g/grilo-plugins/grilo-plugins-0.3-base_0.3.16-1.1ubuntu6.1~24.04.1_arm64.deb",
+   "installed_size_kib": 1724,
+   "package": "grilo-plugins-0.3-base",
+   "sha256": "0310219cd36dcd20b263c836e012808f1f4ebc4446b646ebca17c19a6f58f4a5",
+   "size": 707156,
+   "suite": "noble-updates",
+   "version": "0.3.16-1.1ubuntu6.1~24.04.1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/clutter-gst-3.0/gstreamer1.0-clutter-3.0_3.0.27-4build1_arm64.deb",
+   "installed_size_kib": 79,
+   "package": "gstreamer1.0-clutter-3.0",
+   "sha256": "fb83fa17c49dee4e6d87c2464553ea2a7e739e975030843f9403cadf8ec9d9f5",
+   "size": 6406,
+   "suite": "noble",
+   "version": "3.0.27-4build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/g/gst-plugins-good1.0/gstreamer1.0-gtk3_1.24.2-1ubuntu1.8_arm64.deb",
+   "installed_size_kib": 136,
+   "package": "gstreamer1.0-gtk3",
+   "sha256": "21a7a326dbd176432c5d60f61bf0d052b1eb60e07cb8fa96e2aa705b91b79b87",
+   "size": 36150,
+   "suite": "noble-updates",
+   "version": "1.24.2-1ubuntu1.8"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gst-libav1.0/gstreamer1.0-libav_1.24.1-1build1_arm64.deb",
+   "installed_size_kib": 272,
+   "package": "gstreamer1.0-libav",
+   "sha256": "4f33f3087d95d5088cd4bbe02585dcec399bd83430b8cfdfdde9973eff4f6f2b",
+   "size": 100110,
+   "suite": "noble",
+   "version": "1.24.1-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gst-plugins-bad1.0/gstreamer1.0-plugins-bad_1.24.2-1ubuntu4_arm64.deb",
+   "installed_size_kib": 14667,
+   "package": "gstreamer1.0-plugins-bad",
+   "sha256": "4948ce79d4e173ec50605188784082f2161e7fd374a584e28db38d44e8cf46ff",
+   "size": 2821832,
+   "suite": "noble",
+   "version": "1.24.2-1ubuntu4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gst-plugins-ugly1.0/gstreamer1.0-plugins-ugly_1.24.1-1build1_arm64.deb",
+   "installed_size_kib": 1002,
+   "package": "gstreamer1.0-plugins-ugly",
+   "sha256": "b86c6c6e2d74f566eca3c1e4e9b5488ec44316ba17eab09c8b25c42f8a6cf8dd",
+   "size": 180444,
+   "suite": "noble",
+   "version": "1.24.1-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gst-plugins-good1.0/gstreamer1.0-pulseaudio_1.24.2-1ubuntu1.8_arm64.deb",
+   "installed_size_kib": 67,
+   "package": "gstreamer1.0-pulseaudio",
+   "sha256": "ec3e94674d0f6392dd666a4e32d363030c70ebb9ec726ba7e6f5221d29c51c88",
+   "size": 9746,
+   "suite": "noble-updates",
+   "version": "1.24.2-1ubuntu1.8"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gucharmap/gucharmap_15.1.3-1build1_arm64.deb",
+   "installed_size_kib": 3713,
+   "package": "gucharmap",
+   "sha256": "59ca835fcabf687944b7345134cc416e31a577575006c49727802cacbb4ff161",
+   "size": 634872,
+   "suite": "noble",
+   "version": "1:15.1.3-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/guile-3.0/guile-3.0-libs_3.0.9-1build2_arm64.deb",
+   "installed_size_kib": 53471,
+   "package": "guile-3.0-libs",
+   "sha256": "7975e5c05f93ee5f2e4a720ef39380406da08b603988be8d11877b99ee723a7b",
+   "size": 7630006,
+   "suite": "noble",
+   "version": "3.0.9-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/a/a52dec/liba52-0.7.4_0.7.4-20build1_arm64.deb",
+   "installed_size_kib": 88,
+   "package": "liba52-0.7.4",
+   "sha256": "31c9a589571ebe13269e0bb52987dc69196e4eeec61a4cce9166191d5c48de0f",
+   "size": 31476,
+   "suite": "noble",
+   "version": "0.7.4-20build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/liba/libabw/libabw-0.1-1_0.1.3-1build4_arm64.deb",
+   "installed_size_kib": 314,
+   "package": "libabw-0.1-1",
+   "sha256": "3c8fd0625639613ff66991664a160c2f91553d9df9cf14ba1e8db97e41836589",
+   "size": 97164,
+   "suite": "noble",
+   "version": "0.1.3-1build4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/liba/libass/libass9_0.17.1-2build1_arm64.deb",
+   "installed_size_kib": 213,
+   "package": "libass9",
+   "sha256": "72d820bb9cdfa49d22a6d16a496cfd22cb2434bf02e125ac8eb94098994e3bce",
+   "size": 91696,
+   "suite": "noble",
+   "version": "1:0.17.1-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/a/avahi/libavahi-ui-gtk3-0_0.8-13ubuntu6.2_arm64.deb",
+   "installed_size_kib": 110,
+   "package": "libavahi-ui-gtk3-0",
+   "sha256": "4acacf3644ab632d8c1272ea6b2542e51f2c555ed3155eaeae824d78968d5cac",
+   "size": 18490,
+   "suite": "noble-updates",
+   "version": "0.8-13ubuntu6.2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/ffmpeg/libavcodec60_6.1.1-3ubuntu5_arm64.deb",
+   "installed_size_kib": 14096,
+   "package": "libavcodec60",
+   "sha256": "c2eb6e847b8134076e170e4c2aa5851cbe8e4cf367399ff9ffb7b05f602795ff",
+   "size": 5768814,
+   "suite": "noble",
+   "version": "7:6.1.1-3ubuntu5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/ffmpeg/libavfilter9_6.1.1-3ubuntu5_arm64.deb",
+   "installed_size_kib": 12428,
+   "package": "libavfilter9",
+   "sha256": "70bbce97e0d9d39d38d3b865778ff840f480e8a9d144ee79964daaa6c0501ed1",
+   "size": 4089168,
+   "suite": "noble",
+   "version": "7:6.1.1-3ubuntu5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/ffmpeg/libavformat60_6.1.1-3ubuntu5_arm64.deb",
+   "installed_size_kib": 2952,
+   "package": "libavformat60",
+   "sha256": "5842b1c1816144839e78c07d41062955a202c5a2ccde059ef106e1a17ced9407",
+   "size": 1187774,
+   "suite": "noble",
+   "version": "7:6.1.1-3ubuntu5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/liba/libavtp/libavtp0_0.2.0-1build1_arm64.deb",
+   "installed_size_kib": 80,
+   "package": "libavtp0",
+   "sha256": "a44b6266bba41936a051fd2bad088b45f5064de81e4f340894a255142df8109c",
+   "size": 6544,
+   "suite": "noble",
+   "version": "0.2.0-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/ffmpeg/libavutil58_6.1.1-3ubuntu5_arm64.deb",
+   "installed_size_kib": 1051,
+   "package": "libavutil58",
+   "sha256": "446d732c91b6ca9d890e5ba054839a2e5faf9f110e8d84c2c94f75fa2497fab7",
+   "size": 388002,
+   "suite": "noble",
+   "version": "7:6.1.1-3ubuntu5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libb/libbluray/libbluray2_1.3.4-1build1_arm64.deb",
+   "installed_size_kib": 427,
+   "package": "libbluray2",
+   "sha256": "e090bf75675572f8f10e0ac6b7101a1ce5d606a62fdc5c4ea96502073337f0b5",
+   "size": 148774,
+   "suite": "noble",
+   "version": "1:1.3.4-1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/b/boost1.83/libboost-iostreams1.83.0_1.83.0-2.1ubuntu3.2_arm64.deb",
+   "installed_size_kib": 2274,
+   "package": "libboost-iostreams1.83.0",
+   "sha256": "4c49e19c02010d51a79480c939a10621c00c3ce726a239f27b725c8b0c9c7e0a",
+   "size": 258334,
+   "suite": "noble-updates",
+   "version": "1.83.0-2.1ubuntu3.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/b/boost1.83/libboost-locale1.83.0_1.83.0-2.1ubuntu3.2_arm64.deb",
+   "installed_size_kib": 2787,
+   "package": "libboost-locale1.83.0",
+   "sha256": "4830eda8a68db4c80d0768d84172de33b05bff33952a38af898b9a350c56e083",
+   "size": 403164,
+   "suite": "noble-updates",
+   "version": "1.83.0-2.1ubuntu3.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/b/boost1.83/libboost-thread1.83.0_1.83.0-2.1ubuntu3.2_arm64.deb",
+   "installed_size_kib": 2275,
+   "package": "libboost-thread1.83.0",
+   "sha256": "6bea94ae8e15280e976e39ca686de2007faa605540932f7b7af3f63e050ac0ad",
+   "size": 275174,
+   "suite": "noble-updates",
+   "version": "1.83.0-2.1ubuntu3.2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libb/libbs2b/libbs2b0_3.1.0+dfsg-7build1_arm64.deb",
+   "installed_size_kib": 83,
+   "package": "libbs2b0",
+   "sha256": "ca1887388d9f3b7d4f6b69b48d2b6f40dc0f6239283dd6419aec3ef46e4f6893",
+   "size": 9976,
+   "suite": "noble",
+   "version": "3.1.0+dfsg-7build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libc/libcdr/libcdr-0.1-1_0.1.7-1build2_arm64.deb",
+   "installed_size_kib": 673,
+   "package": "libcdr-0.1-1",
+   "sha256": "335bc01e17c1ea1610dc48c9c8548c7b5512b83672c3dd2b64d0283bdb38933e",
+   "size": 380270,
+   "suite": "noble",
+   "version": "0.1.7-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cheese/libcheese-gtk25_44.1-1build4_arm64.deb",
+   "installed_size_kib": 105,
+   "package": "libcheese-gtk25",
+   "sha256": "e31bceb77ba2e6ae8f23feaacc4366e0cb5d95e62eec62d292012c719e49a5c9",
+   "size": 26438,
+   "suite": "noble",
+   "version": "44.1-1build4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cheese/libcheese8_44.1-1build4_arm64.deb",
+   "installed_size_kib": 171,
+   "package": "libcheese8",
+   "sha256": "9577ba1fd2e8f7b6f3c8b9236aa9c0936218d4c82bfe4d90a8cbc5ac4ed88fb2",
+   "size": 36398,
+   "suite": "noble",
+   "version": "44.1-1build4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/chromaprint/libchromaprint1_1.5.1-5_arm64.deb",
+   "installed_size_kib": 88,
+   "package": "libchromaprint1",
+   "sha256": "6c2fcee51449d1ea41384c889dedcebab102b39e34f05588280f2a6a3a8ef618",
+   "size": 29294,
+   "suite": "noble",
+   "version": "1.5.1-5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cjson/libcjson1_1.7.17-1_arm64.deb",
+   "installed_size_kib": 152,
+   "package": "libcjson1",
+   "sha256": "abfd20e8ff027fc6620e4c2398bafd75c66ed90094a1091b1d5b187b023103db",
+   "size": 25102,
+   "suite": "noble",
+   "version": "1.7.17-1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/c/clucene-core/libclucene-contribs1t64_2.3.3.4+dfsg-1.2ubuntu2_arm64.deb",
+   "installed_size_kib": 458,
+   "package": "libclucene-contribs1t64",
+   "sha256": "b270a491c16b07af78a2b9cbc0915e13ae9008dd5dc14e1a512089a3e07b5de3",
+   "size": 92822,
+   "suite": "noble",
+   "version": "2.3.3.4+dfsg-1.2ubuntu2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/c/clucene-core/libclucene-core1t64_2.3.3.4+dfsg-1.2ubuntu2_arm64.deb",
+   "installed_size_kib": 2017,
+   "package": "libclucene-core1t64",
+   "sha256": "714578236f0ceb383d7f28c100644d8e65246afee1208367c4388b8d19ef6733",
+   "size": 540750,
+   "suite": "noble",
+   "version": "2.3.3.4+dfsg-1.2ubuntu2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/clutter-1.0/libclutter-1.0-0_1.26.4+git2779b932+dfsg-7build3_arm64.deb",
+   "installed_size_kib": 1698,
+   "package": "libclutter-1.0-0",
+   "sha256": "a4bbdaaccde2d25d381415e068f3ba6c825eccc340c10516201ab23a060b18f4",
+   "size": 558384,
+   "suite": "noble",
+   "version": "1.26.4+git2779b932+dfsg-7build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/clutter-gst-3.0/libclutter-gst-3.0-0_3.0.27-4build1_arm64.deb",
+   "installed_size_kib": 225,
+   "package": "libclutter-gst-3.0-0",
+   "sha256": "d417bfa7cc79ef2284c0649bdee976d4219d9baaef64e700642743607eefa73a",
+   "size": 59230,
+   "suite": "noble",
+   "version": "3.0.27-4build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/clutter-gtk/libclutter-gtk-1.0-0_1.8.4-4build5_arm64.deb",
+   "installed_size_kib": 89,
+   "package": "libclutter-gtk-1.0-0",
+   "sha256": "0fe53f1e425635430b9b6211e255afa5c57a335594bf712394c966da516e7a4a",
+   "size": 25826,
+   "suite": "noble",
+   "version": "1.8.4-4build5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/codec2/libcodec2-1.2_1.2.0-2build1_arm64.deb",
+   "installed_size_kib": 16458,
+   "package": "libcodec2-1.2",
+   "sha256": "2661af66edfe60bb6c628d4b8481fefe97cca6a13d3df32b088e5cf916d4af85",
+   "size": 8995538,
+   "suite": "noble",
+   "version": "1.2.0-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cogl/libcogl-pango20_1.22.8-4ubuntu4_arm64.deb",
+   "installed_size_kib": 90,
+   "package": "libcogl-pango20",
+   "sha256": "3568d59b7217757d0fe854bfbab43c22cfef22bb2ae4f4c69ca10dd45b252346",
+   "size": 15790,
+   "suite": "noble",
+   "version": "1.22.8-4ubuntu4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cogl/libcogl-path20_1.22.8-4ubuntu4_arm64.deb",
+   "installed_size_kib": 155,
+   "package": "libcogl-path20",
+   "sha256": "71c714919c35e6b0be8d646ae2f1cbbb5b7a08f6d9a77ce35280ff85095adc60",
+   "size": 31860,
+   "suite": "noble",
+   "version": "1.22.8-4ubuntu4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/c/cogl/libcogl20_1.22.8-4ubuntu4_arm64.deb",
+   "installed_size_kib": 916,
+   "package": "libcogl20",
+   "sha256": "eca481724ab799d875f397b5114183aa94397eaea7066fc5014bd8d6f88a1090",
+   "size": 319224,
+   "suite": "noble",
+   "version": "1.22.8-4ubuntu4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/s/suitesparse/libcolamd3_7.6.1+dfsg-1build1_arm64.deb",
+   "installed_size_kib": 100,
+   "package": "libcolamd3",
+   "sha256": "e32deb12318af7a9817acd993b937a4a9f45375a9fac74a547d2b4768c0acd5f",
+   "size": 18094,
+   "suite": "noble",
+   "version": "1:7.6.1+dfsg-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/d/dav1d/libdav1d7_1.4.1-1build1_arm64.deb",
+   "installed_size_kib": 730,
+   "package": "libdav1d7",
+   "sha256": "cfccd3c4a516ea80b7a470c2a120c26925d496cdc13b8d7f15c4e19525597eaf",
+   "size": 298218,
+   "suite": "noble",
+   "version": "1.4.1-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libd/libdc1394/libdc1394-25_2.2.6-4build1_arm64.deb",
+   "installed_size_kib": 286,
+   "package": "libdc1394-25",
+   "sha256": "5fa5406d04487684ec1a8bbb6603723903a46ee721d5af1bd5757b8ac27ed376",
+   "size": 90300,
+   "suite": "noble",
+   "version": "2.2.6-4build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libd/libdca/libdca0_0.0.7-2build1_arm64.deb",
+   "installed_size_kib": 211,
+   "package": "libdca0",
+   "sha256": "abfc3ee227b3e05213d9a6df9b57390cdd2f10febe6546729ddce8e8000135a9",
+   "size": 91282,
+   "suite": "noble",
+   "version": "0.0.7-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libd/libde265/libde265-0_1.0.15-1ubuntu0.2_arm64.deb",
+   "installed_size_kib": 348,
+   "package": "libde265-0",
+   "sha256": "c3bbb199cbad5996a0cc98f67c2c737019fb6bce7011869d80f0054fabc69ed5",
+   "size": 144210,
+   "suite": "noble-updates",
+   "version": "1.0.15-1ubuntu0.2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/d/directfb/libdirectfb-1.7-7t64_1.7.7-11.1ubuntu2_arm64.deb",
+   "installed_size_kib": 5221,
+   "package": "libdirectfb-1.7-7t64",
+   "sha256": "730178b3fb4121de18ed1727548fa8623f8700fced069190e87883b82fccc545",
+   "size": 1006338,
+   "suite": "noble",
+   "version": "1.7.7-11.1ubuntu2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libd/libdmapsharing/libdmapsharing-4.0-3t64_3.9.13-2build1_arm64.deb",
+   "installed_size_kib": 646,
+   "package": "libdmapsharing-4.0-3t64",
+   "sha256": "9e67de1ec0f2716f967c63e3fdcefa5911f169754e6e26692123a4cae1e59fbe",
+   "size": 156370,
+   "suite": "noble",
+   "version": "3.9.13-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/d/double-conversion/libdouble-conversion3_3.3.0-1build1_arm64.deb",
+   "installed_size_kib": 152,
+   "package": "libdouble-conversion3",
+   "sha256": "de2513f24de7a48c807bc3ac36f9db6dbc18a3ae229bf0f2e62114a7d2c0dc7c",
+   "size": 37992,
+   "suite": "noble",
+   "version": "3.3.0-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libd/libdvdnav/libdvdnav4_6.1.1-3build1_arm64.deb",
+   "installed_size_kib": 159,
+   "package": "libdvdnav4",
+   "sha256": "91c3a156bc6481026af4d5f6aada30c1d44e3c3cfb02638a7b7e2e2a74a3a56e",
+   "size": 37796,
+   "suite": "noble",
+   "version": "6.1.1-3build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libd/libdvdread/libdvdread8t64_6.1.3-1.1build1_arm64.deb",
+   "installed_size_kib": 158,
+   "package": "libdvdread8t64",
+   "sha256": "888fd7e967bce314d4ec046b67041f07559f61fee2465459c0ed2f7455e830ca",
+   "size": 52792,
+   "suite": "noble",
+   "version": "6.1.3-1.1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libe/libe-book/libe-book-0.1-1_0.1.3-2build6_arm64.deb",
+   "installed_size_kib": 481,
+   "package": "libe-book-0.1-1",
+   "sha256": "1958ba0fb4376a7a29e99eb278850012a03cb5c898300a55da1ee8d5d3ef46ee",
+   "size": 139668,
+   "suite": "noble",
+   "version": "0.1.3-2build6"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/e/evolution-data-server/libedataserverui4-1.0-0t64_3.52.3-0ubuntu1.2_arm64.deb",
+   "installed_size_kib": 291,
+   "package": "libedataserverui4-1.0-0t64",
+   "sha256": "eb5ca2d466875b32ce34bbc1de8465d5a46a534a781c8d3af0951aa6b954a06e",
+   "size": 75548,
+   "suite": "noble-updates",
+   "version": "3.52.3-0ubuntu1.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libe/libeot/libeot0_0.01-5build3_arm64.deb",
+   "installed_size_kib": 102,
+   "package": "libeot0",
+   "sha256": "fd787ec0b672440d0c35cdf08a8321991154330a94dfec1735794f68743c548e",
+   "size": 28396,
+   "suite": "noble",
+   "version": "0.01-5build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libe/libepubgen/libepubgen-0.1-1_0.1.1-1ubuntu6_arm64.deb",
+   "installed_size_kib": 424,
+   "package": "libepubgen-0.1-1",
+   "sha256": "73a214e328718ef3776394b6579a7aafa2b52656cf3de9d63cfc648afa0f33b6",
+   "size": 115144,
+   "suite": "noble",
+   "version": "0.1.1-1ubuntu6"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libe/libetonyek/libetonyek-0.1-1_0.1.10-5build1_arm64.deb",
+   "installed_size_kib": 7971,
+   "package": "libetonyek-0.1-1",
+   "sha256": "ebb966f8f00a7652826cc2f22915d3c82025649a6d6c2ab8f60602ce7a29bd85",
+   "size": 1141820,
+   "suite": "noble",
+   "version": "0.1.10-5build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libe/libevent/libevent-2.1-7t64_2.1.12-stable-9ubuntu2.2_arm64.deb",
+   "installed_size_kib": 444,
+   "package": "libevent-2.1-7t64",
+   "sha256": "fa673bc6df96f47db3aad32fa0158fccd0d15af9065fa4a4e11d90007abe4c9f",
+   "size": 140880,
+   "suite": "noble-updates",
+   "version": "2.1.12-stable-9ubuntu2.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libe/libexttextcat/libexttextcat-2.0-0_3.4.7-1build1_arm64.deb",
+   "installed_size_kib": 92,
+   "package": "libexttextcat-2.0-0",
+   "sha256": "2615bcbf80688dfcf50f703aa78688f4601c19734b8dba8d562ac94e5da38c3d",
+   "size": 13254,
+   "suite": "noble",
+   "version": "3.4.7-1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libe/libexttextcat/libexttextcat-data_3.4.7-1build1_all.deb",
+   "installed_size_kib": 538,
+   "package": "libexttextcat-data",
+   "sha256": "f38630c6c497f33fc29b9b87dcc5d50460127083f903308fbf152afb5d507bc6",
+   "size": 192594,
+   "suite": "noble",
+   "version": "3.4.7-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/faad2/libfaad2_2.11.1-1build1_arm64.deb",
+   "installed_size_kib": 550,
+   "package": "libfaad2",
+   "sha256": "8709e1ed476b8738ef995b39535679814f16167e211fd88c2077b6c969b485ea",
+   "size": 206730,
+   "suite": "noble",
+   "version": "2.11.1-1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/d/device-tree-compiler/libfdt1_1.7.0-2build1_arm64.deb",
+   "installed_size_kib": 85,
+   "package": "libfdt1",
+   "sha256": "78298b0eb4db45435ef5122b66583d0fe0c9fc5b4ee9dd5b32cd04510019bd6c",
+   "size": 21090,
+   "suite": "noble",
+   "version": "1.7.0-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/f/fftw3/libfftw3-double3_3.3.10-1ubuntu3_arm64.deb",
+   "installed_size_kib": 935,
+   "package": "libfftw3-double3",
+   "sha256": "242274e1c51242396e7d8d49671cd5ebc416aa96eac181bba5ec67aed96f9ca9",
+   "size": 383620,
+   "suite": "noble",
+   "version": "3.3.10-1ubuntu3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/flite/libflite1_2.2-6build3_arm64.deb",
+   "installed_size_kib": 27268,
+   "package": "libflite1",
+   "sha256": "d792b1148cb4fa09946dfb32c502df80bdaa7c77662a3a8f57e1f999a5bd16d3",
+   "size": 13576178,
+   "suite": "noble",
+   "version": "2.2-6build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/fluidsynth/libfluidsynth3_2.3.4-1build3_arm64.deb",
+   "installed_size_kib": 633,
+   "package": "libfluidsynth3",
+   "sha256": "2a4ac17e85096577b127c078ee1ebab8e213152c59f3105d3553f6eac05e9cd3",
+   "size": 241450,
+   "suite": "noble",
+   "version": "2.3.4-1build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libf/libfreehand/libfreehand-0.1-1_0.1.2-3build3_arm64.deb",
+   "installed_size_kib": 506,
+   "package": "libfreehand-0.1-1",
+   "sha256": "9c709829d1586526d4d894b74d32b48e798d479d30a274f4acff089316562232",
+   "size": 263844,
+   "suite": "noble",
+   "version": "0.1.2-3build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/f/freerdp3/libfreerdp-client3-3_3.32.1+dfsg-0ubuntu0.24.04.1_arm64.deb",
+   "installed_size_kib": 850,
+   "package": "libfreerdp-client3-3",
+   "sha256": "5421e7ea424832a78d71fd1f3fb84eedbcb1ad13bc2f2998f82b92ee121ba6ec",
+   "size": 281934,
+   "suite": "noble-updates",
+   "version": "3.32.1+dfsg-0ubuntu0.24.04.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/f/fwupd/libfwupd2_1.9.34-0ubuntu1~24.04.1_arm64.deb",
+   "installed_size_kib": 518,
+   "package": "libfwupd2",
+   "sha256": "e0063ac2c6e038f8c5e611db77a218b6099edd8decc6256aaf98e95e7262ab23",
+   "size": 131782,
+   "suite": "noble-updates",
+   "version": "1.9.34-0ubuntu1~24.04.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libg/libgc/libgc1_8.2.6-1build1_arm64.deb",
+   "installed_size_kib": 513,
+   "package": "libgc1",
+   "sha256": "487546cfdc5c09a86461d245b8a9c7d337e6b24c278d47854a36ca4a60f891a8",
+   "size": 89052,
+   "suite": "noble",
+   "version": "1:8.2.6-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgedit-amtk/libgedit-amtk-5-0_5.8.0-4build2_arm64.deb",
+   "installed_size_kib": 87,
+   "package": "libgedit-amtk-5-0",
+   "sha256": "3ea4f661a5c09f7c0c6beda992d324996adcfbdfb411ef4ba8ed1b40d804508a",
+   "size": 24840,
+   "suite": "noble",
+   "version": "5.8.0-4build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgedit-amtk/libgedit-amtk-5-common_5.8.0-4build2_all.deb",
+   "installed_size_kib": 162,
+   "package": "libgedit-amtk-5-common",
+   "sha256": "c591c1290d8f2ee5b136918491dc7fad388d055d5f7d12e7ba1936e43e765ba8",
+   "size": 23870,
+   "suite": "noble",
+   "version": "5.8.0-4build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgedit-gtksourceview/libgedit-gtksourceview-300-0_299.0.4-3build1_arm64.deb",
+   "installed_size_kib": 694,
+   "package": "libgedit-gtksourceview-300-0",
+   "sha256": "9e61c9da6991848849a0277e2602295af4f7106907f95f266be7287ed1867c2c",
+   "size": 215954,
+   "suite": "noble",
+   "version": "299.0.4-3build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgedit-gtksourceview/libgedit-gtksourceview-300-common_299.0.4-3build1_all.deb",
+   "installed_size_kib": 2311,
+   "package": "libgedit-gtksourceview-300-common",
+   "sha256": "7a7f52d633be8ad940909ff4eadbc5d0b8d03795a4afc71cfa98a89964b9b4d5",
+   "size": 282240,
+   "suite": "noble",
+   "version": "299.0.4-3build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/game-music-emu/libgme0_0.6.3-7build1_arm64.deb",
+   "installed_size_kib": 340,
+   "package": "libgme0",
+   "sha256": "cca6bb8277b4d7c064cfd5f54735d5ce43c5dcb21e93e222b6c897c2feeaef39",
+   "size": 129440,
+   "suite": "noble",
+   "version": "0.6.3-7build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgnome-games-support1/libgnome-games-support-1-3_1.8.2-5build3_arm64.deb",
+   "installed_size_kib": 152,
+   "package": "libgnome-games-support-1-3",
+   "sha256": "ce0eab3b8f633e10141cd8f21530883dd1abb207576223f2c1baa1b468fcda48",
+   "size": 30994,
+   "suite": "noble",
+   "version": "1.8.2-5build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgnome-games-support1/libgnome-games-support-common_1.8.2-5build3_all.deb",
+   "installed_size_kib": 224,
+   "package": "libgnome-games-support-common",
+   "sha256": "af6edf386b75061619cf855fce554b604c53359deb9b034b153faae69aa846d8",
+   "size": 21884,
+   "suite": "noble",
+   "version": "1.8.2-5build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libg/libgom/libgom-1.0-0t64_0.5.0-1_arm64.deb",
+   "installed_size_kib": 218,
+   "package": "libgom-1.0-0t64",
+   "sha256": "9492759f4e95b153c765dbb8801a28177ac7df2304bcc39010f12c12091be848",
+   "size": 46154,
+   "suite": "noble",
+   "version": "0.5.0-1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/g/gpgme1.0/libgpgmepp6t64_1.18.0-4.1ubuntu4_arm64.deb",
+   "installed_size_kib": 412,
+   "package": "libgpgmepp6t64",
+   "sha256": "67a3f038746ce14c474685d3aed9eebdcadc6e4010924175c97e17f709de6835",
+   "size": 114964,
+   "suite": "noble",
+   "version": "1.18.0-4.1ubuntu4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libg/libgpod/libgpod4t64_0.8.3-19.1ubuntu4_arm64.deb",
+   "installed_size_kib": 555,
+   "package": "libgpod4t64",
+   "sha256": "de9f54dcaf00266c079f195b6bb7fb04e266ba730cc4e02c69dea02cc3ed6690",
+   "size": 200810,
+   "suite": "noble",
+   "version": "0.8.3-19.1ubuntu4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/g/grilo/libgrilo-0.3-0_0.3.16-1build3_arm64.deb",
+   "installed_size_kib": 496,
+   "package": "libgrilo-0.3-0",
+   "sha256": "2712cb2ba4672880ab4d880792137bba98ee4b6d0c9aca8bc0813395820302eb",
+   "size": 110624,
+   "suite": "noble",
+   "version": "0.3.16-1build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libg/libgsm/libgsm1_1.0.22-1build1_arm64.deb",
+   "installed_size_kib": 89,
+   "package": "libgsm1",
+   "sha256": "ea4f65d804eead68de373fac06beceadf962a05748437ca576da113dc9489ccc",
+   "size": 26982,
+   "suite": "noble",
+   "version": "1.0.22-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gst-plugins-bad1.0/libgstreamer-plugins-bad1.0-0_1.24.2-1ubuntu4_arm64.deb",
+   "installed_size_kib": 3195,
+   "package": "libgstreamer-plugins-bad1.0-0",
+   "sha256": "917784636880a70102884e4842b4bf226feafb5b29417fdd71522dff4253c2ec",
+   "size": 770868,
+   "suite": "noble",
+   "version": "1.24.2-1ubuntu4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gucharmap/libgucharmap-2-90-7_15.1.3-1build1_arm64.deb",
+   "installed_size_kib": 5402,
+   "package": "libgucharmap-2-90-7",
+   "sha256": "3c24e98904108b1f05f470cfff96331e44cc42319098d7dbac8be60944bb0bd9",
+   "size": 1310380,
+   "suite": "noble",
+   "version": "1:15.1.3-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/g/gupnp-igd/libgupnp-igd-1.6-0_1.6.0-3build3_arm64.deb",
+   "installed_size_kib": 84,
+   "package": "libgupnp-igd-1.6-0",
+   "sha256": "9fb2de0d9383d3730a1f7ee82a3934d9484e57162b84d9c1751beb1163dce841",
+   "size": 16494,
+   "suite": "noble",
+   "version": "1.6.0-3build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/h/harfbuzz/libharfbuzz-subset0_8.3.0-2build2_arm64.deb",
+   "installed_size_kib": 945,
+   "package": "libharfbuzz-subset0",
+   "sha256": "2e84bb4da1aaabd74eca66f04847a2b8c89acac349bb37aef2a1d6ba7d2770e1",
+   "size": 412956,
+   "suite": "noble",
+   "version": "8.3.0-2build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/h/highway/libhwy1t64_1.0.7-8.1build1_arm64.deb",
+   "installed_size_kib": 2464,
+   "package": "libhwy1t64",
+   "sha256": "57e8fc1a01fb5b122bd47feec7eec9189c152cfc72e2288066c6ef19defe5195",
+   "size": 436666,
+   "suite": "noble",
+   "version": "1.0.7-8.1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/i/imath/libimath-3-1-29t64_3.1.9-3.1ubuntu2_arm64.deb",
+   "installed_size_kib": 340,
+   "package": "libimath-3-1-29t64",
+   "sha256": "952e44384af8bba0decc8cacbcaddaf1f48e6449955fa5abfd84ec143d2ae56b",
+   "size": 68152,
+   "suite": "noble",
+   "version": "3.1.9-3.1ubuntu2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libi/libinstpatch/libinstpatch-1.0-2_1.1.6-1build2_arm64.deb",
+   "installed_size_kib": 832,
+   "package": "libinstpatch-1.0-2",
+   "sha256": "af89f6cfdbc26fa5645f1bc81752054cca622d37a7412a0ba12233fd0c261135",
+   "size": 252388,
+   "suite": "noble",
+   "version": "1.1.6-1build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/j/jackd2/libjack-jackd2-0_1.9.21~dfsg-3ubuntu3_arm64.deb",
+   "installed_size_kib": 1263,
+   "package": "libjack-jackd2-0",
+   "sha256": "29cf290a4d920a8dc71530d9c2410e5b540e84301a9409bea47fb0673954b12a",
+   "size": 285078,
+   "suite": "noble",
+   "version": "1.9.21~dfsg-3ubuntu3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/j/jpeg-xl/libjxl0.7_0.7.0-10.2ubuntu6.1_arm64.deb",
+   "installed_size_kib": 1823,
+   "package": "libjxl0.7",
+   "sha256": "91ecf29b9d6a7c9884219d61842524f5d136ece52ca59a5ebf3976eba3fb1a45",
+   "size": 690038,
+   "suite": "noble-updates",
+   "version": "0.7.0-10.2ubuntu6.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libl/liblangtag/liblangtag-common_0.6.7-1build2_all.deb",
+   "installed_size_kib": 2177,
+   "package": "liblangtag-common",
+   "sha256": "789db6b96fe17df191b99cb12cf62453d32e75b29800a0ffb0cfa1777dec2632",
+   "size": 210130,
+   "suite": "noble",
+   "version": "0.6.7-1build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libl/liblangtag/liblangtag1_0.6.7-1build2_arm64.deb",
+   "installed_size_kib": 223,
+   "package": "liblangtag1",
+   "sha256": "3c7bf9d9bdc483980865505461859f045af75e698f303343de9a15081a29565b",
+   "size": 53350,
+   "suite": "noble",
+   "version": "0.6.7-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/l/lilv/liblilv-0-0_0.24.22-1build1_arm64.deb",
+   "installed_size_kib": 157,
+   "package": "liblilv-0-0",
+   "sha256": "c3c163490e351931bf205663921706163f5ea2b3bd71dd98ad0433e49ed4a469",
+   "size": 41092,
+   "suite": "noble",
+   "version": "0.24.22-1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/l/lirc/liblirc-client0t64_0.10.2-0.8build1_arm64.deb",
+   "installed_size_kib": 94,
+   "package": "liblirc-client0t64",
+   "sha256": "fd89c6a5f9f70690b70db158f2e3646a830a746ba4a8282f1043b575508e6707",
+   "size": 25076,
+   "suite": "noble",
+   "version": "0.10.2-0.8build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libl/liblrdf/liblrdf0_0.6.1-4build1_arm64.deb",
+   "installed_size_kib": 104,
+   "package": "liblrdf0",
+   "sha256": "3471086b03ae52832e5fe2b488b00079b5444c80add2238a384ffb43c7ba6c0b",
+   "size": 18602,
+   "suite": "noble",
+   "version": "0.6.1-4build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libl/libltc/libltc11_1.3.2-1build1_arm64.deb",
+   "installed_size_kib": 82,
+   "package": "libltc11",
+   "sha256": "bf7019b1344ff5eec7f315207a6e7429d5172f7e81181f3d6dbd606f55406354",
+   "size": 13462,
+   "suite": "noble",
+   "version": "1.3.2-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/m/mbedtls/libmbedcrypto7t64_2.28.8-1_arm64.deb",
+   "installed_size_kib": 563,
+   "package": "libmbedcrypto7t64",
+   "sha256": "02eb8701ac42a9230a20d2360206f8f193253dde4043e41b3563bc5f282ab527",
+   "size": 209074,
+   "suite": "noble",
+   "version": "2.28.8-1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/m/mhash/libmhash2_0.9.9.9-9build3_arm64.deb",
+   "installed_size_kib": 215,
+   "package": "libmhash2",
+   "sha256": "7f72f4cf43d39a4dc5e0e7b71729eb625f449c8dbd4c620c35d576d4007d6a16",
+   "size": 101230,
+   "suite": "noble",
+   "version": "0.9.9.9-9build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/m/miniupnpc/libminiupnpc17_2.2.6-1build2_arm64.deb",
+   "installed_size_kib": 82,
+   "package": "libminiupnpc17",
+   "sha256": "211534e76970fb5e0f70214a1070539d27989acfb3ccb37f575b0756fb41fca4",
+   "size": 28470,
+   "suite": "noble",
+   "version": "2.2.6-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zlib/libminizip1t64_1.3.dfsg-3.1ubuntu2.2_arm64.deb",
+   "installed_size_kib": 120,
+   "package": "libminizip1t64",
+   "sha256": "257c9142cea92b03680f109471ad7f9ab86f7768aa90da7622ee71a0aaa90824",
+   "size": 22724,
+   "suite": "noble-updates",
+   "version": "1:1.3.dfsg-3.1ubuntu2.2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/m/mjpegtools/libmjpegutils-2.1-0t64_2.1.0+debian-8.1build1_arm64.deb",
+   "installed_size_kib": 87,
+   "package": "libmjpegutils-2.1-0t64",
+   "sha256": "7bdef4bcebf36896d12ee24d9825cd5b66cfd3cb947c11d71bbfb45e9a149fb0",
+   "size": 25956,
+   "suite": "noble",
+   "version": "1:2.1.0+debian-8.1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libm/libmodplug/libmodplug1_0.8.9.0-3build1_arm64.deb",
+   "installed_size_kib": 351,
+   "package": "libmodplug1",
+   "sha256": "4d2eb766a768b8963e7b93c48e2d8edd9a1898c142e738628639d663641cda3c",
+   "size": 160880,
+   "suite": "noble",
+   "version": "1:0.8.9.0-3build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libm/libmpc/libmpcdec6_0.1~r495-2build1_arm64.deb",
+   "installed_size_kib": 90,
+   "package": "libmpcdec6",
+   "sha256": "9d67d5a9c6f53b39768a738bfeac20b7d1653f762e2f0708110ebf527f3d5d74",
+   "size": 32252,
+   "suite": "noble",
+   "version": "2:0.1~r495-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/m/mpeg2dec/libmpeg2-4_0.5.1-9build1_arm64.deb",
+   "installed_size_kib": 217,
+   "package": "libmpeg2-4",
+   "sha256": "13ea061dd00f3cb1ef6fda7bfbf3baca542d71721e1a11c406e8a6c10e9cf91a",
+   "size": 47544,
+   "suite": "noble",
+   "version": "0.5.1-9build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/m/mjpegtools/libmpeg2encpp-2.1-0t64_2.1.0+debian-8.1build1_arm64.deb",
+   "installed_size_kib": 215,
+   "package": "libmpeg2encpp-2.1-0t64",
+   "sha256": "5389486a1c0d5f68bf3d1635d4c34f81ae6b509bb3b7a90ee9a6d85648192330",
+   "size": 72852,
+   "suite": "noble",
+   "version": "1:2.1.0+debian-8.1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/m/mjpegtools/libmplex2-2.1-0t64_2.1.0+debian-8.1build1_arm64.deb",
+   "installed_size_kib": 151,
+   "package": "libmplex2-2.1-0t64",
+   "sha256": "24103d5a5e633eb1774a4e7bbfd406975befb66c9b9af2388bbd29bf9cf0e8da",
+   "size": 45626,
+   "suite": "noble",
+   "version": "1:2.1.0+debian-8.1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libm/libmspub/libmspub-0.1-1_0.1.4-3build7_arm64.deb",
+   "installed_size_kib": 416,
+   "package": "libmspub-0.1-1",
+   "sha256": "0eaee2fe3a5f084dfecb4fcd0e8420979ab5b3ff924101d3f6629ae383adf32e",
+   "size": 138600,
+   "suite": "noble",
+   "version": "0.1.4-3build7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libm/libmwaw/libmwaw-0.3-3_0.3.22-1build1_arm64.deb",
+   "installed_size_kib": 5863,
+   "package": "libmwaw-0.3-3",
+   "sha256": "397ad79e301f7907d8ca8d43fe8b28a1fe702b89d64b03db6986d19aa8e99176",
+   "size": 2331404,
+   "suite": "noble",
+   "version": "0.3.22-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libm/libmysofa/libmysofa1_1.3.2+dfsg-2ubuntu2_arm64.deb",
+   "installed_size_kib": 1271,
+   "package": "libmysofa1",
+   "sha256": "fbf045108ff5ceae2edcf9ccdb48a7fef504e6b4bbd40e1d76999646d564ef43",
+   "size": 1157018,
+   "suite": "noble",
+   "version": "1.3.2+dfsg-2ubuntu2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/m/mythes/libmythes-1.2-0_1.2.5-1build1_arm64.deb",
+   "installed_size_kib": 83,
+   "package": "libmythes-1.2-0",
+   "sha256": "c59086e54f28fc45763cf3446cbc55496ae123c43be1a25f78bb7b52eeaa6db3",
+   "size": 8518,
+   "suite": "noble",
+   "version": "2:1.2.5-1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libn/libnatpmp/libnatpmp1t64_20230423-1.2build1_arm64.deb",
+   "installed_size_kib": 83,
+   "package": "libnatpmp1t64",
+   "sha256": "e1fafc121819498e156b4de1c6a545374fe4c6defabaa64a24f2ed86846d53ae",
+   "size": 7956,
+   "suite": "noble",
+   "version": "20230423-1.2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/n/neon27/libneon27t64_0.33.0-1.1build3_arm64.deb",
+   "installed_size_kib": 246,
+   "package": "libneon27t64",
+   "sha256": "57f71847f6d47b27dbcc34fc1265f6c8eff579fea5a7ce9981c5c880fb9bb807",
+   "size": 101474,
+   "suite": "noble",
+   "version": "0.33.0-1.1build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libn/libnice/libnice10_0.1.21-2build3_arm64.deb",
+   "installed_size_kib": 444,
+   "package": "libnice10",
+   "sha256": "c697155b6294c444afe13f8983bdb8027d47ed85792b372abea47e5a149ded4c",
+   "size": 152934,
+   "suite": "noble",
+   "version": "0.1.21-2build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/n/norm/libnorm1t64_1.5.9+dfsg-3.1build1_arm64.deb",
+   "installed_size_kib": 415,
+   "package": "libnorm1t64",
+   "sha256": "b31886b4f3f142183083d0904ea0bbf2cf4949e258cec2db6d9c6c822303dd23",
+   "size": 149826,
+   "suite": "noble",
+   "version": "1.5.9+dfsg-3.1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/n/numactl/libnuma1_2.0.18-1ubuntu0.24.04.1_arm64.deb",
+   "installed_size_kib": 87,
+   "package": "libnuma1",
+   "sha256": "fb1de2dbe2a22cb59753c2ec622575a408d1ade28a9b090acc4c59d247462eb4",
+   "size": 23710,
+   "suite": "noble-updates",
+   "version": "2.0.18-1ubuntu0.24.04.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libo/libodfgen/libodfgen-0.1-1_0.1.8-2build3_arm64.deb",
+   "installed_size_kib": 755,
+   "package": "libodfgen-0.1-1",
+   "sha256": "542ff5b024a44aba84da449f1a38600703e6a4b531b92d53787bfacb6193638d",
+   "size": 228734,
+   "suite": "noble",
+   "version": "0.1.8-2build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/openal-soft/libopenal-data_1.23.1-4build1_all.deb",
+   "installed_size_kib": 256,
+   "package": "libopenal-data",
+   "sha256": "0de2f2b7a29fa337432fa044ce6c238bc511b83dac14d68a32673d9803cbab83",
+   "size": 160710,
+   "suite": "noble",
+   "version": "1:1.23.1-4build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/openal-soft/libopenal1_1.23.1-4build1_arm64.deb",
+   "installed_size_kib": 1151,
+   "package": "libopenal1",
+   "sha256": "d718a9242ee0f8bcfd45c06d1b98348009b200fa03e82a8a334f4096a358e2af",
+   "size": 509692,
+   "suite": "noble",
+   "version": "1:1.23.1-4build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/openexr/libopenexr-3-1-30_3.1.5-5.1build3_arm64.deb",
+   "installed_size_kib": 4459,
+   "package": "libopenexr-3-1-30",
+   "sha256": "9cd50f8c28282e4e0f7e946ce2f940ef9d12ce018f339866b2960a8d63567b9d",
+   "size": 939096,
+   "suite": "noble",
+   "version": "3.1.5-5.1build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/openh264/libopenh264-7_2.4.1+dfsg-1_arm64.deb",
+   "installed_size_kib": 984,
+   "package": "libopenh264-7",
+   "sha256": "f52fec7317fedf0ce08ec7622ca62ce9ffa01aa76ca2f804e811d0b76b6f3941",
+   "size": 376044,
+   "suite": "noble",
+   "version": "2.4.1+dfsg-1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libo/libopenmpt/libopenmpt0t64_0.7.3-1.1build3_arm64.deb",
+   "installed_size_kib": 1544,
+   "package": "libopenmpt0t64",
+   "sha256": "99a54f5b7971bc071f3a49a9d099cecd55499564e5d05f2b8faa2aad17c6fc15",
+   "size": 617950,
+   "suite": "noble",
+   "version": "0.7.3-1.1build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/openni2/libopenni2-0_2.2.0.33+dfsg-18_arm64.deb",
+   "installed_size_kib": 1288,
+   "package": "libopenni2-0",
+   "sha256": "e4d33694a43cd8339beabac917eb645f00098098c6c3d4ec224c3f929307c27c",
+   "size": 373730,
+   "suite": "noble",
+   "version": "2.2.0.33+dfsg-18"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libo/liborcus/liborcus-0.18-0_0.19.2-3build3_arm64.deb",
+   "installed_size_kib": 1370,
+   "package": "liborcus-0.18-0",
+   "sha256": "c305c99bd93e725f39b332275cd755d49a99baa63ed36b6f270e7dbb323258e9",
+   "size": 411544,
+   "suite": "noble",
+   "version": "0.19.2-3build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libo/liborcus/liborcus-parser-0.18-0_0.19.2-3build3_arm64.deb",
+   "installed_size_kib": 345,
+   "package": "liborcus-parser-0.18-0",
+   "sha256": "7fe46fd77f44b30fa1e22280bfe4d5e34725662579ca0868b3de5be161bd5313",
+   "size": 110066,
+   "suite": "noble",
+   "version": "0.19.2-3build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libp/libpagemaker/libpagemaker-0.0-0_0.0.4-1build4_arm64.deb",
+   "installed_size_kib": 160,
+   "package": "libpagemaker-0.0-0",
+   "sha256": "df487fb0d5404e1fb98b3cdc720874c1a8b010635e237b582ff182003cce5ad5",
+   "size": 54074,
+   "suite": "noble",
+   "version": "0.0.4-1build4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libp/libpgm/libpgm-5.3-0t64_5.3.128~dfsg-2.1build1_arm64.deb",
+   "installed_size_kib": 347,
+   "package": "libpgm-5.3-0t64",
+   "sha256": "7ee8d73f8a553bd2c38724fb9b832abc9c7df42af5d81598f57407bcebc0e721",
+   "size": 161792,
+   "suite": "noble",
+   "version": "5.3.128~dfsg-2.1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libp/libplacebo/libplacebo338_6.338.2-2build1_arm64.deb",
+   "installed_size_kib": 8191,
+   "package": "libplacebo338",
+   "sha256": "9367c6c1e178aa793d3fda419d6d2a1e91c78a12e135862e9f29811e0d8176c4",
+   "size": 2569952,
+   "suite": "noble",
+   "version": "6.338.2-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/p/pocketsphinx/libpocketsphinx3_0.8.0+real5prealpha+1-15ubuntu5_arm64.deb",
+   "installed_size_kib": 342,
+   "package": "libpocketsphinx3",
+   "sha256": "707f5b795a9ef77f9af76fc920ac2116cca9c228e75ad324e500f150c1ba2e34",
+   "size": 129248,
+   "suite": "noble",
+   "version": "0.8.0+real5prealpha+1-15ubuntu5"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libp/libportal/libportal-gtk3-1_0.7.1-5build5_arm64.deb",
+   "installed_size_kib": 88,
+   "package": "libportal-gtk3-1",
+   "sha256": "26648683f09a3d0a54afea88664378705eb48afcf305b1dd3d3068f692b7973a",
+   "size": 11132,
+   "suite": "noble",
+   "version": "0.7.1-5build5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/ffmpeg/libpostproc57_6.1.1-3ubuntu5_arm64.deb",
+   "installed_size_kib": 132,
+   "package": "libpostproc57",
+   "sha256": "d68cef7537990f8681919b5469faaf26d0e52c8962f3306bc7076ed563bfc0fc",
+   "size": 41214,
+   "suite": "noble",
+   "version": "7:6.1.1-3ubuntu5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/q/qqwing/libqqwing2v5_1.3.4-1.1ubuntu4_arm64.deb",
+   "installed_size_kib": 85,
+   "package": "libqqwing2v5",
+   "sha256": "976b5f196a046c76e361a0859c6f3b393d8ec8c5753302128b1d16310a533652",
+   "size": 17848,
+   "suite": "noble",
+   "version": "1.3.4-1.1ubuntu4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/q/qrencode/libqrencode4_4.1.1-1build2_arm64.deb",
+   "installed_size_kib": 85,
+   "package": "libqrencode4",
+   "sha256": "3058779db8d36d1e0850afa57127794580bb1a07231b1fbe2c4c06183ead006b",
+   "size": 25312,
+   "suite": "noble",
+   "version": "4.1.1-1build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/librabbitmq/librabbitmq4_0.11.0-1ubuntu0.2_arm64.deb",
+   "installed_size_kib": 150,
+   "package": "librabbitmq4",
+   "sha256": "09fcf24f5d06b5c33e774ee5f620c733f9a2a62eb4aab23ab3aa3492e6256bef",
+   "size": 38920,
+   "suite": "noble-updates",
+   "version": "0.11.0-1ubuntu0.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/raptor2/libraptor2-0_2.0.16-3ubuntu0.1_arm64.deb",
+   "installed_size_kib": 501,
+   "package": "libraptor2-0",
+   "sha256": "a1cbb62458956dfd88b6f9e847b1b7b26f0afc39ecbf7bed7f4e8b4c760f9e56",
+   "size": 164348,
+   "suite": "noble-updates",
+   "version": "2.0.16-3ubuntu0.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/rasqal/librasqal3t64_0.9.33-2.1build1_arm64.deb",
+   "installed_size_kib": 546,
+   "package": "librasqal3t64",
+   "sha256": "0cf91075629206b0f9a333ba8aca08439653db844ec53af6d6c08ab000f3005c",
+   "size": 187382,
+   "suite": "noble",
+   "version": "0.9.33-2.1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/r/rust-rav1e/librav1e0_0.7.1-2_arm64.deb",
+   "installed_size_kib": 2141,
+   "package": "librav1e0",
+   "sha256": "a37b89e7558d84d1b6dd9e24a142762758edd691505ef92c1b66d181ef56d080",
+   "size": 759866,
+   "suite": "noble",
+   "version": "0.7.1-2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libraw/libraw23t64_0.21.2-2.1ubuntu0.24.04.2_arm64.deb",
+   "installed_size_kib": 2322,
+   "package": "libraw23t64",
+   "sha256": "753c645d040ea295ff436d9292f4fe27029071b94e0eb0b45ae73c517d230f83",
+   "size": 382538,
+   "suite": "noble-updates",
+   "version": "0.21.2-2.1ubuntu0.24.04.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/redland/librdf0t64_1.0.17-3.1ubuntu3_arm64.deb",
+   "installed_size_kib": 309,
+   "package": "librdf0t64",
+   "sha256": "b301509cf510c93ba37047ad1dbbf86f4fc4c8ca5475f0c52501ca1e68e8c560",
+   "size": 100542,
+   "suite": "noble",
+   "version": "1.0.17-3.1ubuntu3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-base-core_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 3497,
+   "package": "libreoffice-base-core",
+   "sha256": "15e8e46ce9671327c5ae8b08f464ba056110f1d0e23daa6ad6ca1193779a1953",
+   "size": 928424,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-calc_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 28858,
+   "package": "libreoffice-calc",
+   "sha256": "bf8072730c71b864c0f08785bd9233c625dfe8f1ccb12884d6547fcb79c46fe3",
+   "size": 8287306,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-common_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 47288,
+   "package": "libreoffice-common",
+   "sha256": "374910adaeabb3415aa6c020388796f2761043c4cc0f53c0ace8bb3381a1da18",
+   "size": 20298210,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-core_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 148022,
+   "package": "libreoffice-core",
+   "sha256": "c8abd680a15b48cc025e7204ee07dfca6b917cd75af5a30dea8ac95263d090cb",
+   "size": 41098562,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-draw_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 12240,
+   "package": "libreoffice-draw",
+   "sha256": "25102b27766b4a07172bee1755a1e86b4cb54043bec483f6fe8a916a1b553ec1",
+   "size": 3381356,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-gnome_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 348,
+   "package": "libreoffice-gnome",
+   "sha256": "6bd9aa649a11d8e37090a693d010e3be806f1608ed98caa867a2b0c2887933f9",
+   "size": 71966,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-gtk3_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 2402,
+   "package": "libreoffice-gtk3",
+   "sha256": "97777093e87edf002792f4833ac85edd00c53184ac7cdd69746dcd52adba119f",
+   "size": 493268,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-impress_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 3365,
+   "package": "libreoffice-impress",
+   "sha256": "b065f408431e19cc9759d2e560b11aca90d5e806e1eaf3d4ae28a4f5475f5fde",
+   "size": 853168,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-math_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 2005,
+   "package": "libreoffice-math",
+   "sha256": "70fd842dfec2a14bddeb4dfc7e20139320989a859226c099c571043e25a6e701",
+   "size": 558614,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-style-colibre_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 11719,
+   "package": "libreoffice-style-colibre",
+   "sha256": "6ee17715ce327706979c603282e3c4638092a8bc548ad992d6ef6028b8678dc8",
+   "size": 7276784,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-uiconfig-calc_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 6029,
+   "package": "libreoffice-uiconfig-calc",
+   "sha256": "a4638a9ba5bcdef615196d899576991351d693911fb0186a8d49f058ca2e6e49",
+   "size": 193086,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-uiconfig-common_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 8320,
+   "package": "libreoffice-uiconfig-common",
+   "sha256": "bfd0ad0565b05a0537094eb2ddbb8f6f8e004c182c11f2a87a9d06f0874fcd13",
+   "size": 343420,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-uiconfig-draw_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 4050,
+   "package": "libreoffice-uiconfig-draw",
+   "sha256": "988fd83ee04d0cf01b7812918303d89ac02a037dff682ce6d110664245b63747",
+   "size": 112634,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-uiconfig-impress_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 5661,
+   "package": "libreoffice-uiconfig-impress",
+   "sha256": "da0233578ae769114d0be046731ed2b29bbf423c5e2c087180d2680066a0247c",
+   "size": 165842,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-uiconfig-math_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 403,
+   "package": "libreoffice-uiconfig-math",
+   "sha256": "f881321e61e67f727bfad3a6a089b52339b432b6ef9d4c753390cb22d2f38c23",
+   "size": 60738,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-uiconfig-writer_24.2.7-0ubuntu0.24.04.7_all.deb",
+   "installed_size_kib": 9068,
+   "package": "libreoffice-uiconfig-writer",
+   "sha256": "d06b558b47de0f919cd79880e05a79f6d12e62264dd5f29b33ddb5ca91ab5da3",
+   "size": 265294,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libreoffice-writer_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 34152,
+   "package": "libreoffice-writer",
+   "sha256": "60d866b381bf7d5c140d67172f62066ae7308abf66cca6e129da23c07fce28fb",
+   "size": 10342560,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/librevenge/librevenge-0.0-0_0.0.5-3build1_arm64.deb",
+   "installed_size_kib": 834,
+   "package": "librevenge-0.0-0",
+   "sha256": "fb880b0ea8e4c2ed3f7ae42a8d49d212dd1cf54449a420e92ad7849b3ba836c7",
+   "size": 201934,
+   "suite": "noble",
+   "version": "0.0.5-3build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/rhythmbox/librhythmbox-core10_3.4.7-2ubuntu6_arm64.deb",
+   "installed_size_kib": 1666,
+   "package": "librhythmbox-core10",
+   "sha256": "d8600bf14b8c9442a3bb30848e227445b1184dd52945b99091d7b5d0da0d8a9c",
+   "size": 473180,
+   "suite": "noble",
+   "version": "3.4.7-2ubuntu6"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libr/librist/librist4_0.2.10+dfsg-2_arm64.deb",
+   "installed_size_kib": 218,
+   "package": "librist4",
+   "sha256": "73d6d62718c93fd6fa3081e9d8d54567553e97e0bca2626515838535d78630f8",
+   "size": 76224,
+   "suite": "noble",
+   "version": "0.2.10+dfsg-2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/librsync/librsync2t64_2.3.4-1.1ubuntu2_arm64.deb",
+   "installed_size_kib": 108,
+   "package": "librsync2t64",
+   "sha256": "b2b59424aba653abf5d9a506464353d4bc45c9cb8ffc178e6c746d079fd1d335",
+   "size": 42310,
+   "suite": "noble",
+   "version": "2.3.4-1.1ubuntu2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/r/rubberband/librubberband2_3.3.0+dfsg-2build1_arm64.deb",
+   "installed_size_kib": 342,
+   "package": "librubberband2",
+   "sha256": "8c3b1d6c37be688c740db73b850f55438c0ce5fd5b25267c0598c5791b344597",
+   "size": 120110,
+   "suite": "noble",
+   "version": "3.3.0+dfsg-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libs/libsdl2/libsdl2-2.0-0_2.30.0+dfsg-1ubuntu3.1_arm64.deb",
+   "installed_size_kib": 2050,
+   "package": "libsdl2-2.0-0",
+   "sha256": "3406a7a3cf98a633c9a1289eb20a31e03a04477afb95c8558f2de7f70abdd0bb",
+   "size": 671180,
+   "suite": "noble-updates",
+   "version": "2.30.0+dfsg-1ubuntu3.1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/serd/libserd-0-0_0.32.2-1_arm64.deb",
+   "installed_size_kib": 155,
+   "package": "libserd-0-0",
+   "sha256": "ea7db067715a32abe6601855a764d2230088251330a5ceb1aff981ae1e48046d",
+   "size": 42876,
+   "suite": "noble",
+   "version": "0.32.2-1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/shine/libshine3_3.1.1-2build1_arm64.deb",
+   "installed_size_kib": 83,
+   "package": "libshine3",
+   "sha256": "edea9033dfe3a636eb1358a36401803cab5ef0a02410cc9c22cb5537205236b9",
+   "size": 25760,
+   "suite": "noble",
+   "version": "3.1.1-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libs/libsidplay/libsidplay1v5_1.36.60-1build1_arm64.deb",
+   "installed_size_kib": 273,
+   "package": "libsidplay1v5",
+   "sha256": "07ef2afcca98bc7ae21bc0f679cc9d5f6e301735bc3f35dd61e02647d68b939d",
+   "size": 62596,
+   "suite": "noble",
+   "version": "1.36.60-1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/s/snappy/libsnappy1v5_1.1.10-1build1_arm64.deb",
+   "installed_size_kib": 113,
+   "package": "libsnappy1v5",
+   "sha256": "5ec333edcfe04b83e11be0d08520b119b3a2e3809551af14fdb46b1521e776a4",
+   "size": 28622,
+   "suite": "noble",
+   "version": "1.1.10-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/sndio/libsndio7.0_1.9.0-0.3build3_arm64.deb",
+   "installed_size_kib": 88,
+   "package": "libsndio7.0",
+   "sha256": "33c1ae918bd758a4fb7fec64bfee98d4c7b880ade313980dd682fd6e6727f983",
+   "size": 29000,
+   "suite": "noble",
+   "version": "1.9.0-0.3build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libs/libsodium/libsodium23_1.0.18-1ubuntu0.24.04.1_arm64.deb",
+   "installed_size_kib": 313,
+   "package": "libsodium23",
+   "sha256": "78471032060f3edfd539a01cb69a9ce8560a15e1d9efcd93ac7854731e9d679c",
+   "size": 119490,
+   "suite": "noble-updates",
+   "version": "1.0.18-1ubuntu0.24.04.1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/sord/libsord-0-0_0.16.16-2build1_arm64.deb",
+   "installed_size_kib": 86,
+   "package": "libsord-0-0",
+   "sha256": "792d4aab748cbdc4f7b15d6b93fec9892024d59a962fcc282018dc7c0f3a7bf0",
+   "size": 15674,
+   "suite": "noble",
+   "version": "0.16.16-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/soundtouch/libsoundtouch1_2.3.2+ds1-1build1_arm64.deb",
+   "installed_size_kib": 213,
+   "package": "libsoundtouch1",
+   "sha256": "09b2f09d182436cfb08435c95be4eba6c48418b6c9a50625b3555f68c5157722",
+   "size": 53828,
+   "suite": "noble",
+   "version": "2.3.2+ds1-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libs/libsoxr/libsoxr0_0.1.3-4build3_arm64.deb",
+   "installed_size_kib": 148,
+   "package": "libsoxr0",
+   "sha256": "46efb96163ac0dd618f30242c78f4a2900b970a9ed0aac2b5bbd9970102b5aa4",
+   "size": 56436,
+   "suite": "noble",
+   "version": "0.1.3-4build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/spandsp/libspandsp2t64_0.0.6+dfsg-2.1build1_arm64.deb",
+   "installed_size_kib": 887,
+   "package": "libspandsp2t64",
+   "sha256": "e8b8622638bea4a3643498b9e3b29145a51b2f1b46326a3ec6a6b85c7b746438",
+   "size": 312618,
+   "suite": "noble",
+   "version": "0.0.6+dfsg-2.1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/sphinxbase/libsphinxbase3t64_0.8+5prealpha+1-17build2_arm64.deb",
+   "installed_size_kib": 437,
+   "package": "libsphinxbase3t64",
+   "sha256": "43e1b5bcdc0b71735665ade56ba68d2ce6824659e29e1db66004f45f471b3e73",
+   "size": 124498,
+   "suite": "noble",
+   "version": "0.8+5prealpha+1-17build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/sratom/libsratom-0-0_0.6.16-1build1_arm64.deb",
+   "installed_size_kib": 84,
+   "package": "libsratom-0-0",
+   "sha256": "d9d635a8df4bc75458f325f8919fa291eca35b85f62f6b64b336ceeb35be3846",
+   "size": 15766,
+   "suite": "noble",
+   "version": "0.6.16-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/srt/libsrt1.5-gnutls_1.5.3-1build2_arm64.deb",
+   "installed_size_kib": 812,
+   "package": "libsrt1.5-gnutls",
+   "sha256": "75b53688f1764f926e8754bddfd9025efcd6893fbc4301ec0f81ee93e2a79621",
+   "size": 306452,
+   "suite": "noble",
+   "version": "1.5.3-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libs/libsrtp2/libsrtp2-1_2.5.0-3build1_arm64.deb",
+   "installed_size_kib": 159,
+   "package": "libsrtp2-1",
+   "sha256": "118c6f8508b0441607e3bcbe69667ef5cae743596b4b89cf87274ddb70595e14",
+   "size": 42914,
+   "suite": "noble",
+   "version": "2.5.0-3build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libs/libssh/libssh-gcrypt-4_0.10.6-2ubuntu0.5_arm64.deb",
+   "installed_size_kib": 633,
+   "package": "libssh-gcrypt-4",
+   "sha256": "bcc6340756c1cf8f1d297422f4c9018435844e1ee9613cc21f7624d772b8173b",
+   "size": 226976,
+   "suite": "noble-updates",
+   "version": "0.10.6-2ubuntu0.5"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/s/suitesparse/libsuitesparseconfig7_7.6.1+dfsg-1build1_arm64.deb",
+   "installed_size_kib": 104,
+   "package": "libsuitesparseconfig7",
+   "sha256": "189d0a7972cd6f21ab390d58952c4f9c2a60c9180593301b579da15505c445ec",
+   "size": 12502,
+   "suite": "noble",
+   "version": "1:7.6.1+dfsg-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/svt-av1/libsvtav1enc1d1_1.7.0+dfsg-2build1_arm64.deb",
+   "installed_size_kib": 3252,
+   "package": "libsvtav1enc1d1",
+   "sha256": "68794ed6409e18560c1eebb340f112ba63f0897dab513ca7c7298870c4e91e75",
+   "size": 1276090,
+   "suite": "noble",
+   "version": "1.7.0+dfsg-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/ffmpeg/libswresample4_6.1.1-3ubuntu5_arm64.deb",
+   "installed_size_kib": 197,
+   "package": "libswresample4",
+   "sha256": "3d1ddc8dc72d487d4b5eb091dfc1e0af19ac24f5b6b6e7d7b728c3eedb3b459b",
+   "size": 57894,
+   "suite": "noble",
+   "version": "7:6.1.1-3ubuntu5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/f/ffmpeg/libswscale7_6.1.1-3ubuntu5_arm64.deb",
+   "installed_size_kib": 517,
+   "package": "libswscale7",
+   "sha256": "80d58ac7cc2fe9efd05907a201e78775932484f8b18af0fc82cbb41142057078",
+   "size": 172716,
+   "suite": "noble",
+   "version": "7:6.1.1-3ubuntu5"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/t/tepl/libtepl-6-4_6.8.0-2build4_arm64.deb",
+   "installed_size_kib": 355,
+   "package": "libtepl-6-4",
+   "sha256": "063db5d15a5ab462b62cb5a15c79414cbb671362008fded27886e64bc94a55f6",
+   "size": 94328,
+   "suite": "noble",
+   "version": "6.8.0-2build4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/t/tepl/libtepl-common_6.8.0-2build4_all.deb",
+   "installed_size_kib": 222,
+   "package": "libtepl-common",
+   "sha256": "98769db21f76fbf329b19061af64d8cc4964a09bea5468413d36e02617b73edc",
+   "size": 40644,
+   "suite": "noble",
+   "version": "6.8.0-2build4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/totem/libtotem0_43.0-2ubuntu4_arm64.deb",
+   "installed_size_kib": 536,
+   "package": "libtotem0",
+   "sha256": "965d8bdb6c5bfa7011902aa212e9087dd6fa080130892cb28295fd25a8d01e5f",
+   "size": 156110,
+   "suite": "noble",
+   "version": "43.0-2ubuntu4"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libu/libudfread/libudfread0_1.1.2-1build1_arm64.deb",
+   "installed_size_kib": 83,
+   "package": "libudfread0",
+   "sha256": "c3833623e029241e1aa93eace31ec149d1962284794b8f0bbf2da94dee6f962d",
+   "size": 17004,
+   "suite": "noble",
+   "version": "1.1.2-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libu/libunibreak/libunibreak5_5.1-2build1_arm64.deb",
+   "installed_size_kib": 149,
+   "package": "libunibreak5",
+   "sha256": "b6f95f1a5991ebcbe44829b4b9588e32bc6cbf4afc006990391ec8e4945b2063",
+   "size": 25336,
+   "suite": "noble",
+   "version": "5.1-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libuno-cppu3t64_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 283,
+   "package": "libuno-cppu3t64",
+   "sha256": "39deac1d1274436f8f31a63832fc07b166a011148ec108ecbe92f1e3f4cb36e6",
+   "size": 88004,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libuno-cppuhelpergcc3-3t64_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 1281,
+   "package": "libuno-cppuhelpergcc3-3t64",
+   "sha256": "4b652d32142d65d9df260c3d9a4ac73205721100d564241947e75aed3d779628",
+   "size": 341616,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libuno-purpenvhelpergcc3-3t64_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 149,
+   "package": "libuno-purpenvhelpergcc3-3t64",
+   "sha256": "cedab71b316029a848e5665f2ef9e1efd260a56702ae9c1c3982a85c0f2cd46f",
+   "size": 17716,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libuno-sal3t64_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 560,
+   "package": "libuno-sal3t64",
+   "sha256": "d2da9cc4ed61bef919b72ee59c053ef71ba5cb797b2b8ed54b5ef9c96975eb06",
+   "size": 229012,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/libuno-salhelpergcc3-3t64_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 153,
+   "package": "libuno-salhelpergcc3-3t64",
+   "sha256": "0c42d647980eac78878562d5c077ce27947491859ebcdd9e210add2bfcc8fc65",
+   "size": 19346,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libu/libutempter/libutempter0_1.2.1-3build1_arm64.deb",
+   "installed_size_kib": 153,
+   "package": "libutempter0",
+   "sha256": "ba9c2f6b051d47fe3b34dbeac8fe34ac87853dd34eae1492aa034e56de511186",
+   "size": 9590,
+   "suite": "noble",
+   "version": "1.2.1-3build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libv/libva/libva-drm2_2.20.0-2ubuntu0.2_arm64.deb",
+   "installed_size_kib": 97,
+   "package": "libva-drm2",
+   "sha256": "b823bf0d4455c844bec97f6404b1248d0a2278682f227649eee4b9df09d1b276",
+   "size": 7076,
+   "suite": "noble-updates",
+   "version": "2.20.0-2ubuntu0.2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libv/libva/libva-x11-2_2.20.0-2ubuntu0.2_arm64.deb",
+   "installed_size_kib": 97,
+   "package": "libva-x11-2",
+   "sha256": "5a6b7110c408cf00ab8080f0a69796927776d336e9ccddaee0b61c03ee6b8a51",
+   "size": 12092,
+   "suite": "noble-updates",
+   "version": "2.20.0-2ubuntu0.2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libv/libva/libva2_2.20.0-2ubuntu0.2_arm64.deb",
+   "installed_size_kib": 227,
+   "package": "libva2",
+   "sha256": "5b2d103a48eff750159de741c890ab6ebfe8eb59e8bc9ad5ee2331455ae7c76b",
+   "size": 66658,
+   "suite": "noble-updates",
+   "version": "2.20.0-2ubuntu0.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libv/libvdpau/libvdpau1_1.5-2build1_arm64.deb",
+   "installed_size_kib": 157,
+   "package": "libvdpau1",
+   "sha256": "cdf07628f0b9ad247e78bbbe65059d5148590548ab4808470dea9c8bdacc72de",
+   "size": 26378,
+   "suite": "noble",
+   "version": "1.5-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/libv/libvidstab/libvidstab1.1_1.1.0-2build1_arm64.deb",
+   "installed_size_kib": 144,
+   "package": "libvidstab1.1",
+   "sha256": "145557606e48490f6f477a4e249800ee8cb24cfa76809e240822feb8d26025d4",
+   "size": 38688,
+   "suite": "noble",
+   "version": "1.1.0-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libv/libvisio/libvisio-0.1-1_0.1.7-1build9_arm64.deb",
+   "installed_size_kib": 673,
+   "package": "libvisio-0.1-1",
+   "sha256": "f8df608674c10edfc9ac44bbec6be0f582a5b47516b51e940dd6fd5e4b24dcee",
+   "size": 229286,
+   "suite": "noble",
+   "version": "0.1.7-1build9"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libv/libvncserver/libvncclient1_0.9.14+dfsg-1ubuntu0.2_arm64.deb",
+   "installed_size_kib": 225,
+   "package": "libvncclient1",
+   "sha256": "93338d23947d93b80789b82ca286c76d5d49bc660fbdd5f5dc3b350ac8f02730",
+   "size": 74686,
+   "suite": "noble-updates",
+   "version": "0.9.14+dfsg-1ubuntu0.2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/v/vo-aacenc/libvo-aacenc0_0.1.3-2build1_arm64.deb",
+   "installed_size_kib": 149,
+   "package": "libvo-aacenc0",
+   "sha256": "b793225badbc378e16c372a443c7596ad45633f401f2e81824fb3068fac998fd",
+   "size": 70548,
+   "suite": "noble",
+   "version": "0.1.3-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/v/vo-amrwbenc/libvo-amrwbenc0_0.1.3-2build1_arm64.deb",
+   "installed_size_kib": 176,
+   "package": "libvo-amrwbenc0",
+   "sha256": "3d995af2cabe07c92aa8b24dd4057d4a19f6125b18b144fddd57881c3559d3fd",
+   "size": 73158,
+   "suite": "noble",
+   "version": "0.1.3-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/w/wildmidi/libwildmidi2_0.4.3-1build3_arm64.deb",
+   "installed_size_kib": 171,
+   "package": "libwildmidi2",
+   "sha256": "490eb2573817c123ae929ade450025ba57a4329170fd449512aafb73233f3a39",
+   "size": 68692,
+   "suite": "noble",
+   "version": "0.4.3-1build3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libw/libwpd/libwpd-0.10-10_0.10.3-2build2_arm64.deb",
+   "installed_size_kib": 826,
+   "package": "libwpd-0.10-10",
+   "sha256": "27dab199544fc288f9fa3eb551b9058376b513e12d986056b002a8f18bc48f23",
+   "size": 204510,
+   "suite": "noble",
+   "version": "0.10.3-2build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libw/libwpg/libwpg-0.3-3_0.3.4-3build1_arm64.deb",
+   "installed_size_kib": 192,
+   "package": "libwpg-0.3-3",
+   "sha256": "957eb3ce7e11c73498a2ffaf6a794e2b08b902012aa80821ab2952f10673e8b1",
+   "size": 50832,
+   "suite": "noble",
+   "version": "0.3.4-3build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libw/libwps/libwps-0.4-4_0.4.14-2build1_arm64.deb",
+   "installed_size_kib": 1828,
+   "package": "libwps-0.4-4",
+   "sha256": "5ce03c3437553a9310f7bcad2f7ea9777639c5b9b87483b5719109dda5d02870",
+   "size": 779456,
+   "suite": "noble",
+   "version": "0.4.14-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/x/x264/libx264-164_0.164.3108+git31e19f9-1_arm64.deb",
+   "installed_size_kib": 1367,
+   "package": "libx264-164",
+   "sha256": "3c39d6d99faab1bc07178f0ad64512e8c7301329d24458d7538a28890fd044a2",
+   "size": 541828,
+   "suite": "noble",
+   "version": "2:0.164.3108+git31e19f9-1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/x/x265/libx265-199_3.5-2build1_arm64.deb",
+   "installed_size_kib": 3056,
+   "package": "libx265-199",
+   "sha256": "23e9cf56c15408662daadcefaa4be3ab09e79c4f9c76b3e2e165be7470b227ff",
+   "size": 714434,
+   "suite": "noble",
+   "version": "3.5-2build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/x/xmlsec1/libxmlsec1t64_1.2.39-5build2_arm64.deb",
+   "installed_size_kib": 567,
+   "package": "libxmlsec1t64",
+   "sha256": "fae3711825d8c930628c4181fd2268280cdddf489abdcbbb584cc2fd6e72e75e",
+   "size": 142732,
+   "suite": "noble",
+   "version": "1.2.39-5build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/x/xmlsec1/libxmlsec1t64-nss_1.2.39-5build2_arm64.deb",
+   "installed_size_kib": 288,
+   "package": "libxmlsec1t64-nss",
+   "sha256": "9a144c3c065994df45417e8071dd4a93873333630f0df94951288847a724a2d2",
+   "size": 58440,
+   "suite": "noble",
+   "version": "1.2.39-5build2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/n/nvidia-settings/libxnvctrl0_510.47.03-0ubuntu4.24.04.1_arm64.deb",
+   "installed_size_kib": 93,
+   "package": "libxnvctrl0",
+   "sha256": "f16960c955ad6edea93f33310f3e3c5d1c29e0a503889a46a33e81185e7ddbe7",
+   "size": 12562,
+   "suite": "noble-updates",
+   "version": "510.47.03-0ubuntu4.24.04.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libx/libxss/libxss1_1.2.3-1build3_arm64.deb",
+   "installed_size_kib": 83,
+   "package": "libxss1",
+   "sha256": "8159cb3813e3706a3bac3bae1042da6caaa2b8e454e636738d00394160bd654d",
+   "size": 7244,
+   "suite": "noble",
+   "version": "1:1.2.3-1build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/x/xvidcore/libxvidcore4_1.3.7-1build1_arm64.deb",
+   "installed_size_kib": 469,
+   "package": "libxvidcore4",
+   "sha256": "2eeecbaf713c7a953e195926f53dd7daa668f2486535b2935327593b9deaed4d",
+   "size": 180298,
+   "suite": "noble",
+   "version": "2:1.3.7-1build1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/y/yajl/libyajl2_2.1.0-5build1_arm64.deb",
+   "installed_size_kib": 86,
+   "package": "libyajl2",
+   "sha256": "521e80ea03413dcd29277cd85e42305be3115fead2ce150570290a09d8e13b83",
+   "size": 19716,
+   "suite": "noble",
+   "version": "2.1.0-5build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zbar/libzbar0t64_0.23.93-4build3_arm64.deb",
+   "installed_size_kib": 284,
+   "package": "libzbar0t64",
+   "sha256": "624492a4d9a71aeb45c28d13754aa914d8103df991063074a49b2934f7e13639",
+   "size": 118922,
+   "suite": "noble",
+   "version": "0.23.93-4build3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zimg/libzimg2_3.0.5+ds1-1build1_arm64.deb",
+   "installed_size_kib": 339,
+   "package": "libzimg2",
+   "sha256": "6f9137417252afd5291872f6ee3067d7da63e2e953525eb0eaabefcab2ae4ce5",
+   "size": 118680,
+   "suite": "noble",
+   "version": "3.0.5+ds1-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zix/libzix-0-0_0.4.2-2build1_arm64.deb",
+   "installed_size_kib": 87,
+   "package": "libzix-0-0",
+   "sha256": "630fbd7b13a333c049a0bdf45fc90bc6e799fe94baaf97f845298f165633d433",
+   "size": 23980,
+   "suite": "noble",
+   "version": "0.4.2-2build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zeromq3/libzmq5_4.3.5-1build2_arm64.deb",
+   "installed_size_kib": 693,
+   "package": "libzmq5",
+   "sha256": "c2e63e26929404b1627f55323b8902a098ee9e6d3054f317a6490ed3adf17f4b",
+   "size": 246946,
+   "suite": "noble",
+   "version": "4.3.5-1build2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zvbi/libzvbi-common_0.2.42-2_all.deb",
+   "installed_size_kib": 161,
+   "package": "libzvbi-common",
+   "sha256": "c099fcdaaa1f0ccfb0551470faae76f43798150809e07ff8a08f4743fc1a8074",
+   "size": 42360,
+   "suite": "noble",
+   "version": "0.2.42-2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zvbi/libzvbi0t64_0.2.42-2_arm64.deb",
+   "installed_size_kib": 689,
+   "package": "libzvbi0t64",
+   "sha256": "4fee17c566ab50cbbae9ae7b1dc60d575c19c85a978bb23361b8750ffb28f256",
+   "size": 259460,
+   "suite": "noble",
+   "version": "0.2.42-2"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/z/zxing-cpp/libzxing3_2.2.1-3_arm64.deb",
+   "installed_size_kib": 1116,
+   "package": "libzxing3",
+   "sha256": "2868d46914a0b244ac6428afb24d5849f9730834bb919f419bce1cbe07b3f4ee",
+   "size": 551312,
+   "suite": "noble",
+   "version": "2.2.1-3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/l/lp-solve/lp-solve_5.5.2.5-2ubuntu0.1_arm64.deb",
+   "installed_size_kib": 755,
+   "package": "lp-solve",
+   "sha256": "91799cc3eb341854a2fd545bf6d0da804ce5aca901b94fcff944b13d465fc91a",
+   "size": 310734,
+   "suite": "noble-updates",
+   "version": "5.5.2.5-2ubuntu0.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/m/media-player-info/media-player-info_24-3_all.deb",
+   "installed_size_kib": 368,
+   "package": "media-player-info",
+   "sha256": "9a223ff86d133fb7b0fd2e77aef978ca415a98e4ce240a3c716d0e286c88d6dd",
+   "size": 30030,
+   "suite": "noble",
+   "version": "24-3"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/ocl-icd/ocl-icd-libopencl1_2.3.2-1build1_arm64.deb",
+   "installed_size_kib": 200,
+   "package": "ocl-icd-libopencl1",
+   "sha256": "a3433cbacf5e8fac7bc9108d7f050c028be04e9d6c234a0e71004821f8d06b6b",
+   "size": 37602,
+   "suite": "noble",
+   "version": "2.3.2-1build1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/onboard/onboard_1.4.1-5ubuntu6_arm64.deb",
+   "installed_size_kib": 2005,
+   "package": "onboard",
+   "sha256": "14b43431796031fc392083874c0d0822355e41f3707987af28daece506ad62f5",
+   "size": 367650,
+   "suite": "noble",
+   "version": "1.4.1-5ubuntu6"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/o/onboard/onboard-common_1.4.1-5ubuntu6_all.deb",
+   "installed_size_kib": 3321,
+   "package": "onboard-common",
+   "sha256": "6ddc19fb7e1adec80e59a455821f1009e5db056010f44862e10c5aa863c4eda6",
+   "size": 584208,
+   "suite": "noble",
+   "version": "1.4.1-5ubuntu6"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/p/python-fasteners/python3-fasteners_0.18-2_all.deb",
+   "installed_size_kib": 69,
+   "package": "python3-fasteners",
+   "sha256": "ca78894b513f23e987e83ae59f9aa1f4cde46e791e1dd977077bde468b8bdadc",
+   "size": 12482,
+   "suite": "noble",
+   "version": "0.18-2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/p/pygobject/python3-gi-cairo_3.48.2-1_arm64.deb",
+   "installed_size_kib": 84,
+   "package": "python3-gi-cairo",
+   "sha256": "0fb54c94a55df689865a1a8fb5240b46b6c0a2194720708e4340fe3e2dec5e28",
+   "size": 7754,
+   "suite": "noble",
+   "version": "3.48.2-1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/m/mako/python3-mako_1.3.2-1ubuntu0.1_all.deb",
+   "installed_size_kib": 336,
+   "package": "python3-mako",
+   "sha256": "5af35e59b20583fa49c5f3ce3fbc15ab52f61bc3b5884396f1f04818160c2cdb",
+   "size": 63416,
+   "suite": "noble-updates",
+   "version": "1.3.2-1ubuntu0.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/p/python-monotonic/python3-monotonic_1.6-2_all.deb",
+   "installed_size_kib": 26,
+   "package": "python3-monotonic",
+   "sha256": "1df41d992784b0e2c67af2589ea1d41d1448674466368ba916514dc56655346c",
+   "size": 5732,
+   "suite": "noble",
+   "version": "1.6-2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/remmina/remmina_1.4.43+dfsg-0ubuntu0.24.04.2_arm64.deb",
+   "installed_size_kib": 1038,
+   "package": "remmina",
+   "sha256": "9839faa339320f7457cd53dd69b0afc27be531a6741502a25cd39045eb465bc1",
+   "size": 240270,
+   "suite": "noble-updates",
+   "version": "1.4.43+dfsg-0ubuntu0.24.04.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/remmina/remmina-common_1.4.43+dfsg-0ubuntu0.24.04.2_all.deb",
+   "installed_size_kib": 1868,
+   "package": "remmina-common",
+   "sha256": "c88939f1dfd4f011427758e74963df57fce64f628bbc6f7535aa487f2471c54b",
+   "size": 154422,
+   "suite": "noble-updates",
+   "version": "1.4.43+dfsg-0ubuntu0.24.04.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/remmina/remmina-plugin-rdp_1.4.43+dfsg-0ubuntu0.24.04.2_arm64.deb",
+   "installed_size_kib": 217,
+   "package": "remmina-plugin-rdp",
+   "sha256": "2e7f97a9668cf108fd1006837f27cce1a5a5671555062fea0a76fc34238c6a10",
+   "size": 52672,
+   "suite": "noble-updates",
+   "version": "1.4.43+dfsg-0ubuntu0.24.04.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/remmina/remmina-plugin-secret_1.4.43+dfsg-0ubuntu0.24.04.2_arm64.deb",
+   "installed_size_kib": 86,
+   "package": "remmina-plugin-secret",
+   "sha256": "ec62a322e220fd6630abfe3adfc43c7a56a66b5a841d9b1e4d9b0a2c14187b87",
+   "size": 6446,
+   "suite": "noble-updates",
+   "version": "1.4.43+dfsg-0ubuntu0.24.04.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/remmina/remmina-plugin-vnc_1.4.43+dfsg-0ubuntu0.24.04.2_arm64.deb",
+   "installed_size_kib": 87,
+   "package": "remmina-plugin-vnc",
+   "sha256": "ccbc3c2ba83dccc824bd1a58068290ccd4402248705fa3f5be6b92cedfda87c4",
+   "size": 21348,
+   "suite": "noble-updates",
+   "version": "1.4.43+dfsg-0ubuntu0.24.04.2"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/rhythmbox/rhythmbox_3.4.7-2ubuntu6_arm64.deb",
+   "installed_size_kib": 394,
+   "package": "rhythmbox",
+   "sha256": "328707447ffce071045096dbc4d3cce6971f224ffd0c9eeb2010f816be0f546b",
+   "size": 121832,
+   "suite": "noble",
+   "version": "3.4.7-2ubuntu6"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/rhythmbox/rhythmbox-data_3.4.7-2ubuntu6_all.deb",
+   "installed_size_kib": 828,
+   "package": "rhythmbox-data",
+   "sha256": "a77e57b87ef400f0a664a2c7decf2a8769e0a4e67f389ca32d1a7355f7c00f50",
+   "size": 276192,
+   "suite": "noble",
+   "version": "3.4.7-2ubuntu6"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/rhythmbox-plugin-alternative-toolbar/rhythmbox-plugin-alternative-toolbar_0.20.4-1_all.deb",
+   "installed_size_kib": 432,
+   "package": "rhythmbox-plugin-alternative-toolbar",
+   "sha256": "2e86a3a4efd9dcac31ab589c3b974ac182e858c7b969ba9b8e06f68ca7d45111",
+   "size": 51172,
+   "suite": "noble",
+   "version": "0.20.4-1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/r/rhythmbox/rhythmbox-plugins_3.4.7-2ubuntu6_arm64.deb",
+   "installed_size_kib": 2000,
+   "package": "rhythmbox-plugins",
+   "sha256": "c70af18dc57fdace556f4145b8ddbf4977fee9339f9635dc6da9b189e40fe88c",
+   "size": 340922,
+   "suite": "noble",
+   "version": "3.4.7-2ubuntu6"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/s/shotwell/shotwell_0.32.6-1ubuntu3_arm64.deb",
+   "installed_size_kib": 7061,
+   "package": "shotwell",
+   "sha256": "0697d3891d3504a5418bb3fc73c0435dfcd1f634d7d0dfda48416f6c00bb9683",
+   "size": 1885238,
+   "suite": "noble-updates",
+   "version": "0.32.6-1ubuntu3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/s/shotwell/shotwell-common_0.32.6-1ubuntu3_all.deb",
+   "installed_size_kib": 776,
+   "package": "shotwell-common",
+   "sha256": "d6dc34c223f30fb2b576b17687749b6343f71fb1acd16c9ba5047c30f07bef5a",
+   "size": 158116,
+   "suite": "noble-updates",
+   "version": "0.32.6-1ubuntu3"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/s/simple-scan/simple-scan_46.0-0ubuntu2.1_arm64.deb",
+   "installed_size_kib": 1484,
+   "package": "simple-scan",
+   "sha256": "db3892196ce3dbbb596c83f6ddcb033d135edaf87c1311d52d729fe83731e749",
+   "size": 207338,
+   "suite": "noble-updates",
+   "version": "46.0-0ubuntu2.1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/s/system-config-printer/system-config-printer_1.5.18-1ubuntu9_all.deb",
+   "installed_size_kib": 937,
+   "package": "system-config-printer",
+   "sha256": "49bfa17aa52b3f245ffab1b885066461d430675cfe984321135e6ff8b98495d6",
+   "size": 80562,
+   "suite": "noble",
+   "version": "1.5.18-1ubuntu9"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/t/timgm6mb-soundfont/timgm6mb-soundfont_1.3-5_all.deb",
+   "installed_size_kib": 6073,
+   "package": "timgm6mb-soundfont",
+   "sha256": "b70bc29b8f27adef8f92a2d9c1e26cee977b84c68110f0dd4326d97730a7c3ed",
+   "size": 5426680,
+   "suite": "noble",
+   "version": "1.3-5"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/totem/totem_43.0-2ubuntu4_arm64.deb",
+   "installed_size_kib": 300,
+   "package": "totem",
+   "sha256": "c16492492c3bbecccb001b4a0bbf8ce7e048af04bc354a5efaf6237996d032b1",
+   "size": 76838,
+   "suite": "noble",
+   "version": "43.0-2ubuntu4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/totem/totem-common_43.0-2ubuntu4_all.deb",
+   "installed_size_kib": 1544,
+   "package": "totem-common",
+   "sha256": "0a629c08aa85a355ea62e37f636470529b7e918271749383d3c9250c8d2449e0",
+   "size": 111680,
+   "suite": "noble",
+   "version": "43.0-2ubuntu4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/totem/totem-plugins_43.0-2ubuntu4_arm64.deb",
+   "installed_size_kib": 1172,
+   "package": "totem-plugins",
+   "sha256": "c75ea1229e55af6eee7ab8d275b978abbd6a509ee30c95210658bd39c0882496",
+   "size": 132622,
+   "suite": "noble",
+   "version": "43.0-2ubuntu4"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/transmission/transmission-common_4.0.5-1ubuntu0.1_arm64.deb",
+   "installed_size_kib": 377,
+   "package": "transmission-common",
+   "sha256": "23ee687b475da7f77f3384dca93a8d0e99cfea62002f166b6dd9e37288e8c85f",
+   "size": 145340,
+   "suite": "noble-updates",
+   "version": "4.0.5-1ubuntu0.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/t/transmission/transmission-gtk_4.0.5-1ubuntu0.1_arm64.deb",
+   "installed_size_kib": 2780,
+   "package": "transmission-gtk",
+   "sha256": "296f1c5a4d85cbd6a569def50fcc8ec4e02a6fcac6a5f0bfce339a6edec0cdc2",
+   "size": 962634,
+   "suite": "noble-updates",
+   "version": "4.0.5-1ubuntu0.1"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/uno-libs-private_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 791,
+   "package": "uno-libs-private",
+   "sha256": "88973e6a877d91abbd49cd6635fdfac9c1a5b654cc463bfcc412119550412174",
+   "size": 214596,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/libr/libreoffice/ure_24.2.7-0ubuntu0.24.04.7_arm64.deb",
+   "installed_size_kib": 5226,
+   "package": "ure",
+   "sha256": "466a9ce2da15da138b7be5892f531fda68dd1489c5ae91994195ccfa843e737f",
+   "size": 1386534,
+   "suite": "noble-updates",
+   "version": "4:24.2.7-0ubuntu0.24.04.7"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/v/vim/vim_9.1.0016-1ubuntu7.20_arm64.deb",
+   "installed_size_kib": 4131,
+   "package": "vim",
+   "sha256": "64543450011b195e055179d67ef8520e58fd3064383c83b3cca0abaeafd3a584",
+   "size": 1815294,
+   "suite": "noble-updates",
+   "version": "2:9.1.0016-1ubuntu7.20"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/v/vim/vim-common_9.1.0016-1ubuntu7.20_all.deb",
+   "installed_size_kib": 1855,
+   "package": "vim-common",
+   "sha256": "c5d612fc90715eb91bf887601d2e3f96c936cec5cd6c1d17eec17bfc4fe57f37",
+   "size": 388550,
+   "suite": "noble-updates",
+   "version": "2:9.1.0016-1ubuntu7.20"
+  },
+  {
+   "component": "main",
+   "filename": "pool/main/v/vim/vim-runtime_9.1.0016-1ubuntu7.20_all.deb",
+   "installed_size_kib": 36541,
+   "package": "vim-runtime",
+   "sha256": "c6956fd0fcf9cfc7d27265454e224329a2aa05af9860844b22e1b7974b01a9dc",
+   "size": 7273294,
+   "suite": "noble-updates",
+   "version": "2:9.1.0016-1ubuntu7.20"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/v/vulkan-tools/vulkan-tools_1.3.275.0+dfsg1-1_arm64.deb",
+   "installed_size_kib": 1759,
+   "package": "vulkan-tools",
+   "sha256": "0f94baf8ce7d3eb401d9343e8119b8e59f16c4c0339647db2d6f4bd6a71e2df9",
+   "size": 288930,
+   "suite": "noble",
+   "version": "1.3.275.0+dfsg1-1"
+  },
+  {
+   "component": "universe",
+   "filename": "pool/universe/x/xterm/xterm_390-1ubuntu3_arm64.deb",
+   "installed_size_kib": 2504,
+   "package": "xterm",
+   "sha256": "e77d6a486d3d2785722c4ffa6febc38ba685213d9dcebf88f6f6a3e0587b9719",
+   "size": 886428,
+   "suite": "noble",
+   "version": "390-1ubuntu3"
+  }
+ ]
+}

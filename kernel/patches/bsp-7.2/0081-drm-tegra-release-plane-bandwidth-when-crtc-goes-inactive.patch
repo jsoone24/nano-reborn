@@ -1,0 +1,74 @@
+drm/tegra: dc: release plane ICC bandwidth when the CRTC goes inactive
+
+tegra_crtc_update_memory_bandwidth() releases the planes of an inactive CRTC
+by walking the *new* CRTC state's plane_mask. A full disable that also
+detaches the planes in the same commit (MODE_ID=0, plane CRTC_ID=0 and
+FB_ID=0, as mutter's atomic power save is understood to do) leaves that mask
+empty, and every plane's last ICC request survives. The detached planes'
+own atomic_check zeroes their new bandwidth state, but the inactive-CRTC
+branch returns before it is ever applied.
+
+Release every plane that was attached before or after the commit
+(old | new plane_mask). This still runs only from post_commit (atomic_begin
+is skipped for an inactive CRTC under DRM_PLANE_COMMIT_ACTIVE_ONLY), i.e.
+after tegra_crtc_atomic_disable() stopped the controller, so there is no
+fetch left to underflow.
+
+On enable, re-assert the plane bandwidth at the start of
+tegra_crtc_atomic_enable(), before the controller is programmed and
+tegra_dc_commit() starts scanout. Upstream already raises it in
+atomic_begin, which drm_atomic_helper_commit_tail_rpm() runs after
+modeset_enables; the window registers are reset while the controller is
+runtime suspended, so scanout of real planes only starts at the plane flush,
+but asserting the request first removes the ordering dependency. The call
+uses the raise-only transition (max of old and new), and atomic_begin
+repeats the same values, so it never lowers a request.
+
+Non-nvdisplay (Tegra20..Tegra210) only; nvdisplay returns early as before.
+
+--- a/drivers/gpu/drm/tegra/dc.c
++++ b/drivers/gpu/drm/tegra/dc.c
+@@ -2129,6 +2129,7 @@ tegra_crtc_update_memory_bandwidth(struct drm_crtc *crtc,
+ 	struct tegra_dc *dc = to_tegra_dc(crtc);
+ 	struct tegra_plane *tegra;
+ 	struct drm_plane *plane;
++	u32 plane_mask;
+ 
+ 	if (dc->soc->has_nvdisplay)
+ 		return;
+@@ -2143,8 +2144,19 @@ tegra_crtc_update_memory_bandwidth(struct drm_crtc *crtc,
+ 		 * When CRTC is disabled on DPMS, the state of attached planes
+ 		 * is kept unchanged. Hence we need to enforce removal of the
+ 		 * bandwidths from the ICC paths.
++		 *
++		 * A compositor may also detach the planes in the same commit (a
++		 * full disable: MODE_ID=0 and CRTC_ID=0/FB_ID=0 on the planes,
++		 * as mutter's atomic power save is understood to do). The new
++		 * plane_mask is then empty and the planes' last isochronous
++		 * requests would stay, which keeps the EMC rate up. Release
++		 * every plane attached before or after this commit. This runs
++		 * from post_commit only (atomic_begin is skipped for an
++		 * inactive CRTC), after the controller has stopped fetching.
+ 		 */
+-		drm_atomic_crtc_for_each_plane(plane, crtc) {
++		plane_mask = old_crtc_state->plane_mask | crtc->state->plane_mask;
++
++		drm_for_each_plane_mask(plane, crtc->dev, plane_mask) {
+ 			tegra = to_tegra_plane(plane);
+ 
+ 			icc_set_bw(tegra->icc_mem, 0, 0);
+@@ -2286,6 +2298,14 @@ static void tegra_crtc_atomic_enable(struct drm_crtc *crtc,
+ 	u32 value;
+ 	int err;
+ 
++	/*
++	 * Re-assert the plane bandwidth (released while the CRTC was inactive)
++	 * before the controller is set up and scanout starts. atomic_begin
++	 * repeats the same request (raise-only during the transition), so this
++	 * only moves it ahead of tegra_dc_commit().
++	 */
++	tegra_crtc_update_memory_bandwidth(crtc, state, true);
++
+ 	/* apply PLL changes */
+ 	tegra_dc_set_clock_rate(dc, crtc_state);
+ 

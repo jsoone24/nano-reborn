@@ -1,0 +1,4 @@
+# Tegra210 VI/CSI internal test-pattern generator: exercises the upstream
+# tegra-video capture path (VI, CSI, host1x syncpoints, V4L2) without a
+# camera.
+CONFIG_VIDEO_TEGRA_TPG=y

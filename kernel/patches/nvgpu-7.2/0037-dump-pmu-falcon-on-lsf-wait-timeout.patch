@@ -1,0 +1,15 @@
+--- a/drivers/gpu/nvgpu/gm20b/pmu_gm20b.c
++++ b/drivers/gpu/nvgpu/gm20b/pmu_gm20b.c
+@@ -242,6 +242,12 @@
+ 		/* check again if it still not ready indicate an error */
+ 		if (!g->pmu_lsf_pmu_wpr_init_done) {
+ 			nvgpu_err(g, "PMU not ready to load LSF");
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++			/* Diagnose re-power after railgate on the modern kernel. */
++			nvgpu_err(g, "pmu_state=%d isr_enabled=%d",
++				  g->pmu.pmu_state, g->pmu.isr_enabled);
++			nvgpu_pmu_dump_falcon_stats(&g->pmu);
++#endif
+ 			return -ETIMEDOUT;
+ 		}
+ 	}

@@ -1,0 +1,64 @@
+#!/bin/sh
+# Nano Reborn first-boot setup: end the setup state once an administrator account exists.
+# Run by jnr-oem-config-firstboot after the text setup (--text-setup) and by jnr-oem-config-complete.path whenever
+# /etc/passwd or /etc/group changes (gnome-initial-setup creates the account through AccountsService).
+# Exit 0 only if an account with uid 1000-59999 in group sudo exists; then the pending marker and the
+# default.target override (jnr-oem-config.target) are removed, so later boots use graphical.target, the /run flag
+# that held GDM goes, and graphical.target is started (not isolated: GDM, a gnome-initial-setup session, the USB
+# gadget, Bluetooth and every other running unit stay; a running GDM keeps tty1, a text-setup getty becomes the
+# normal login).
+# Usage: jnr-oem-config-complete [--text-setup]. While a text setup runs (its console holds /run/nano-reborn/oem-config.lock)
+# only that setup ends the state (jnr-oem-config-firstboot, --text-setup), after oem-config has finished: oem-config still
+# installs, configures and copies logs after the account exists, and an early end would lift the GDM hold
+# (gdm.service Conflicts=getty@tty1, whose unit runs the setup) in the middle of the setup. The .path unit and the dispatcher then answer exit 1 (not yet).
+# GUI route (route file `gui`): GDM runs the gnome-initial-setup session that just created the account, and gdm.service
+# Conflicts=getty@tty1.service; the graphical.target start would queue a getty@tty1 start job and with it a stop of GDM
+# (seen in a test); gdm.service also Conflicts=plymouth-quit.service, which multi-user.target
+# Wants= (an earlier test image: one GDM restart from the dispatcher's start). So the tty1 getty and plymouth-quit are
+# held (runtime mask, as the dispatcher holds them) while
+# the graphical.target start job is queued, and released right after: GDM keeps tty1, and GDM's getty fallback
+# (50-jnr-getty-fallback) and later boots get the normal tty1 getty. If the hold fails graphical.target is not started
+# (the next boot uses it as default.target).
+set -u
+PENDING=/var/lib/nano-reborn/oem-config.pending
+LOCK=/run/nano-reborn/oem-config.lock
+HOLD=/run/nano-reborn/oem-config.getty-hold
+ROUTE="$(cat /run/nano-reborn/oem-config.route 2>/dev/null || true)"
+BY=watch
+if [ "${1:-}" = --text-setup ]; then
+	BY=text-setup
+elif [ -e "$PENDING" ] && [ -e "$LOCK" ] && ! flock -n "$LOCK" true 2>/dev/null; then
+	exit 1
+fi
+for u in $(getent group sudo | cut -d: -f4 | tr ',' ' '); do
+	uid="$(getent passwd "$u" | cut -d: -f3)"
+	if [ -n "$uid" ] && [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ]; then
+		# one caller ends the state (the text setup, the .path unit and the dispatcher may run this at the same time):
+		# the one whose unlink removes the marker. The default.target override goes first: a power cut between the two
+		# must not leave jnr-oem-config.target as default without the marker (no login on any console, on every boot);
+		# the marker without the override is ended by jnr-oem-config-console
+		if [ "$(readlink /etc/systemd/system/default.target)" = /etc/systemd/system/jnr-oem-config.target ]; then
+			rm -f /etc/systemd/system/default.target
+		fi
+		if rm "$PENDING" 2>/dev/null; then
+			rm -f /run/nano-reborn/oem-config.text /run/nano-reborn/oem-config.route
+			START=start-graphical.target
+			if [ "$ROUTE" = gui ]; then
+				: > "$HOLD"
+				echo "<1>JNR_OEM_CONFIG route=gui reason=setup-complete action=mask-runtime-getty@tty1.service,plymouth-quit.service" >> /dev/kmsg || true
+				/bin/systemctl mask --runtime getty@tty1.service plymouth-quit.service || START=defer-graphical.target
+			fi
+			echo "<1>JNR_OEM_CONFIG=done user=$u action=daemon-reload,$START by=$BY" >> /dev/kmsg || true
+			/bin/systemctl daemon-reload || true
+			[ "$START" = start-graphical.target ] && /bin/systemctl --no-block start graphical.target || true
+			# the start job is queued (the transaction is built before systemctl returns): release the tty1 getty
+			if [ -e "$HOLD" ]; then
+				echo "<1>JNR_OEM_CONFIG route=$ROUTE reason=setup-complete action=unmask-runtime-getty@tty1.service,plymouth-quit.service" >> /dev/kmsg || true
+				/bin/systemctl unmask --runtime getty@tty1.service plymouth-quit.service || true
+				rm -f "$HOLD"
+			fi
+		fi
+		exit 0
+	fi
+done
+exit 1

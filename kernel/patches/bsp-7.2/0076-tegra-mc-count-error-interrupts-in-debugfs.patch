@@ -1,0 +1,86 @@
+memory: tegra-mc: count MC error interrupts per error and client (debugfs mc/faults)
+
+The MC error log line is rate limited; an engine overrun or an SMMU
+translation-fault flood loses most of the lines. For SMMU qualification
+count every handled error bit by error type and by MC client and expose
+the totals in /sys/kernel/debug/mc/faults (only non-zero rows). Counts are
+handled interrupt status bits, a lower bound on the faulting accesses. No
+behaviour change.
+
+--- a/drivers/memory/tegra/mc.c
++++ b/drivers/memory/tegra/mc.c
+@@ -13,6 +13,7 @@
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/seq_file.h>
+ #include <linux/pm.h>
+ #include <linux/slab.h>
+ #include <linux/sort.h>
+@@ -571,6 +572,48 @@ static u32 mc_channel_to_global_intstatus(const struct tegra_mc *mc,
+ 	return BIT(channel) << mc->soc->global_intstatus_channel_shift;
+ }
+ 
++/*
++ * Counts of handled MC error interrupts, by error bit and by client ID, for
++ * SMMU qualification: the log lines below are rate limited, so a fault flood
++ * loses most of them. Each count is one handled status bit, i.e. a lower
++ * bound on the faulting accesses (the MC latches one error per bit until it
++ * is cleared). Read via debugfs mc/faults.
++ */
++static atomic_t tegra_mc_fault_status[32];
++static atomic_t tegra_mc_fault_client[256];
++
++static int tegra_mc_faults_show(struct seq_file *s, void *data)
++{
++	struct tegra_mc *mc = s->private;
++	unsigned int i, j;
++	int count;
++
++	for (i = 0; i < ARRAY_SIZE(tegra_mc_fault_status); i++) {
++		count = atomic_read(&tegra_mc_fault_status[i]);
++		if (count)
++			seq_printf(s, "status %u %s: %d\n", i,
++				   tegra_mc_status_names[i] ?: "unknown", count);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(tegra_mc_fault_client); i++) {
++		const char *name = "unknown";
++
++		count = atomic_read(&tegra_mc_fault_client[i]);
++		if (!count)
++			continue;
++		for (j = 0; j < mc->soc->num_clients; j++) {
++			if (mc->soc->clients[j].id == i) {
++				name = mc->soc->clients[j].name;
++				break;
++			}
++		}
++		seq_printf(s, "client %u %s: %d\n", i, name, count);
++	}
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(tegra_mc_faults);
++
+ irqreturn_t tegra30_mc_handle_irq(int irq, void *data)
+ {
+ 	struct tegra_mc *mc = data;
+@@ -684,6 +727,8 @@ irqreturn_t tegra30_mc_handle_irq(int irq, void *data)
+ 			secure = "";
+ 
+ 		id = value & mc->soc->client_id_mask;
++		atomic_inc(&tegra_mc_fault_status[bit]);
++		atomic_inc(&tegra_mc_fault_client[id]);
+ 
+ 		for (i = 0; i < mc->soc->num_clients; i++) {
+ 			if (mc->soc->clients[i].id == id) {
+@@ -958,6 +1003,8 @@ static int tegra_mc_probe(struct platform_device *pdev)
+ 		return PTR_ERR(mc->regs);
+ 
+ 	mc->debugfs.root = debugfs_create_dir("mc", NULL);
++	debugfs_create_file("faults", 0444, mc->debugfs.root, mc,
++			    &tegra_mc_faults_fops);
+ 
+ 	if (mc->soc->ops && mc->soc->ops->probe) {
+ 		err = mc->soc->ops->probe(mc);

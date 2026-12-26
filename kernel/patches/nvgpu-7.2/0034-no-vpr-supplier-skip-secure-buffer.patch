@@ -1,0 +1,23 @@
+--- a/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
++++ b/drivers/gpu/nvgpu/os/linux/platform_gk20a_tegra.c
+@@ -760,6 +760,20 @@
+ 	if (nvgpu_is_enabled(g, NVGPU_IS_FMODEL))
+ 		return 0;
+ 
++#ifdef CONFIG_NVGPU_T210_DVFS_PROVIDER
++	/*
++	 * The modern kernel has no protected VPR supplier yet (Full gate):
++	 * tegra_vpr_dev is only nvmap's uninitialised placeholder device and
++	 * must never reach the DMA API (dma_direct_alloc oopses on it).
++	 * Run without VPR, the same path L4T takes
++	 * on platforms with VPR disabled.
++	 */
++	(void)attrs;
++	(void)iova;
++	(void)secure_buffer;
++	nvgpu_info(g, "no VPR supplier: secure buffer and VPR disabled");
++	return 0;
++#endif
+ 	attrs |= DMA_ATTR_NO_KERNEL_MAPPING;
+ 	(void)dma_alloc_attrs(&tegra_vpr_dev, platform->secure_buffer_size, &iova,
+ 				      GFP_KERNEL, attrs);

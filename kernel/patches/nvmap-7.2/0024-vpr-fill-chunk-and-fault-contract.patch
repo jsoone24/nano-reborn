@@ -1,0 +1,22 @@
+--- a/nvmap_ioctl.c
++++ b/nvmap_ioctl.c
+@@ -288,11 +288,16 @@
+ 
+ 	while (!ret && count--) {
+ 		ulong size_to_copy = elem_size;
++		void __user *copy_addr = user_addr;
+ 
+ 		while (!ret && size_to_copy) {
+-			ret = copy_to_user(user_addr, vaddr,
+-				size_to_copy > PAGE_SIZE ? PAGE_SIZE : size_to_copy);
+-			size_to_copy -= (size_to_copy > PAGE_SIZE ? PAGE_SIZE : size_to_copy);
++			ulong chunk = min_t(ulong, size_to_copy, PAGE_SIZE);
++
++			if (copy_to_user(copy_addr, vaddr, chunk))
++				ret = -EFAULT;
++			else
++				copy_addr += chunk;
++			size_to_copy -= chunk;
+ 		}
+ 		user_addr += user_stride;
+ 	}
